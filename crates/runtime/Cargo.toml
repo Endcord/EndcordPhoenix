@@ -1,0 +1,15 @@
+[package]
+name = "endcord-runtime"
+description = "Endcord Native's plugin engine: QuickJS, the endcord API, and a stand-in client for tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "endcord_runtime"
+
+[dependencies]
+rquickjs = "0.14.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

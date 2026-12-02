@@ -1,0 +1,176 @@
+// Endcord Native plugin API.
+// A plugin is an ES module whose default export is definePlugin({ ... }). Bundle TypeScript to one ES module first.
+
+declare global {
+    function definePlugin<S extends SettingsSchema = {}>(plugin: PluginDefinition<S>): PluginDefinition<S>;
+}
+
+export interface Author {
+    name: string;
+    /** Discord user id */
+    id?: string;
+}
+
+export type SettingDefinition =
+    | { type: "boolean"; default: boolean; description: string }
+    | { type: "number"; default: number; description: string; min?: number; max?: number }
+    | { type: "select"; default: string; description: string; options: { label: string; value: string }[] }
+    /** `secret` hides the value in the settings page */
+    | { type: "string"; default: string; description: string; secret?: boolean };
+
+export type SettingsSchema = Record<string, SettingDefinition>;
+
+export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]: S[K]["default"] };
+
+export interface PluginDefinition<S extends SettingsSchema = {}> {
+    name: string;
+    description: string;
+    authors: Author[];
+    version?: string;
+    settings?: S;
+    /** Everything registered through `ctx` is removed again when the plugin stops */
+    start(ctx: PluginContext<S>): void;
+    stop?(): void;
+}
+
+/** Removes what it was returned for */
+export type Dispose = () => void;
+
+export interface PluginContext<S extends SettingsSchema = {}> {
+    readonly id: string;
+    readonly settings: SettingValues<S>;
+    onSettingsChange(listener: (key: keyof S & string, value: unknown) => void): Dispose;
+    readonly log: Log;
+    readonly storage: Storage;
+    readonly gateway: Gateway;
+    readonly http: Http;
+    readonly commands: Commands;
+    readonly discord: DiscordApi;
+    readonly ui: Ui;
+}
+
+export interface Log {
+    info(...values: unknown[]): void;
+    warn(...values: unknown[]): void;
+    error(...values: unknown[]): void;
+}
+
+/** Per-plugin JSON storage, kept across restarts */
+export interface Storage {
+    get<T = unknown>(key: string): T | undefined;
+    set(key: string, value: unknown): void;
+    delete(key: string): void;
+    keys(): string[];
+}
+
+export interface User {
+    id: string;
+    username: string;
+    global_name?: string | null;
+    avatar?: string | null;
+    bot?: boolean;
+}
+
+export interface Message {
+    id: string;
+    channel_id: string;
+    guild_id?: string;
+    author: User;
+    content: string;
+    timestamp: string;
+    edited_timestamp?: string | null;
+    attachments: unknown[];
+    embeds: unknown[];
+    [field: string]: unknown;
+}
+
+/** Gateway events with known payloads; any other event name works too, with an untyped payload */
+export interface GatewayEvents {
+    MESSAGE_CREATE: Message;
+    MESSAGE_UPDATE: Partial<Message> & { id: string; channel_id: string };
+    MESSAGE_DELETE: { id: string; channel_id: string; guild_id?: string };
+    MESSAGE_DELETE_BULK: { ids: string[]; channel_id: string; guild_id?: string };
+    TYPING_START: { channel_id: string; guild_id?: string; user_id: string; timestamp: number };
+    PRESENCE_UPDATE: { user: Pick<User, "id">; guild_id?: string; status: string; activities: unknown[] };
+    RELATIONSHIP_ADD: { id: string; type: number; user: User };
+    RELATIONSHIP_REMOVE: { id: string; type: number };
+}
+
+/** What an intercept hands back to send the event on as a different one; make it with `gateway.retype` */
+export interface Retyped {
+    readonly type: string;
+    readonly payload: unknown;
+}
+
+export interface Gateway {
+    /** Sees each event after all intercepts ran */
+    on<K extends keyof GatewayEvents>(type: K, listener: (payload: GatewayEvents[K]) => void): Dispose;
+    on(type: string, listener: (payload: any) => void): Dispose;
+    /**
+     * Return nothing to keep the payload, a new payload to replace it, null to drop the event, or `retype(...)` to
+     * send it on as another event. A retype or a drop ends the intercepts; nothing after it sees the event.
+     */
+    intercept<K extends keyof GatewayEvents>(type: K, handler: (payload: GatewayEvents[K]) => GatewayEvents[K] | Retyped | null | void): Dispose;
+    intercept(type: string, handler: (payload: any) => any): Dispose;
+    /**
+     * From inside an intercept: send the event on as `type` carrying `payload`, instead of the one that arrived. The
+     * client, and `on` listeners, then see `type`. Used to keep a deleted message on screen by turning its
+     * MESSAGE_DELETE into a MESSAGE_UPDATE.
+     */
+    retype<K extends keyof GatewayEvents>(type: K, payload: GatewayEvents[K]): Retyped;
+    retype(type: string, payload: unknown): Retyped;
+}
+
+/** "/channels/:id/messages", "/guilds/*", a RegExp, or one of those with a method */
+export type Route = string | RegExp | { method?: string; path: string | RegExp };
+
+/** Paths are without the /api/vN prefix. Headers are never shown to plugins. */
+export interface RequestView {
+    method: string;
+    path: string;
+    query: Record<string, string>;
+    body: unknown;
+}
+
+export interface ResponseView {
+    status: number;
+    body: unknown;
+    request: { method: string; path: string };
+}
+
+export interface Http {
+    /** Return nothing to send it as is, a changed request to send that instead, or false to block it */
+    onRequest(route: Route, handler: (request: RequestView) => RequestView | false | void): Dispose;
+    /** Return nothing to keep the answer, or the fields to change */
+    onResponse(route: Route, handler: (response: ResponseView) => Partial<Omit<ResponseView, "request">> | void): Dispose;
+}
+
+export interface CommandOption {
+    name: string;
+    description: string;
+    type: "string" | "number" | "boolean" | "user" | "channel";
+    required?: boolean;
+}
+
+export interface Command {
+    name: string;
+    description: string;
+    options?: CommandOption[];
+    /** Text returned is sent as the message; nothing returned sends nothing */
+    execute(args: Record<string, unknown>, where: { channelId: string; guildId?: string }): string | { content: string } | void;
+}
+
+export interface Commands {
+    register(command: Command): Dispose;
+}
+
+export interface DiscordApi {
+    /** The signed-in user, or null before the client has one (it arrives with READY) */
+    me(): User | null;
+    /** Sent as the signed-in user. The token is added outside JavaScript; plugins never see it. */
+    request(request: { method?: string; path: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
+}
+
+export interface Ui {
+    toast(text: string): void;
+}

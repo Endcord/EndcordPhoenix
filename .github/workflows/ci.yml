@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is the platform the loader, launcher and hook build for; the rest build and test on Linux too, which
+        # catches anything accidentally tied to Windows in the cross-platform crates.
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Test everything (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --all-targets
+      - name: Clippy (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --workspace --all-targets
+      # On Linux the Windows-only crates can't build; test and lint the ones that don't need the client.
+      - name: Test the portable crates (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
+      - name: Clippy the portable crates (Linux)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets

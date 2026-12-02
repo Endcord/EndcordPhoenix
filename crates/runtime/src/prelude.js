@@ -1,0 +1,309 @@
+// Runs in every plugin's context before its module. `__native` is the engine's bridge for this plugin only; it's taken
+// off the global object here, so plugin code reaches the client through `ctx` alone.
+(() => {
+    "use strict";
+    const native = globalThis.__native;
+    delete globalThis.__native;
+
+    const describe = value => {
+        if (typeof value === "string") return value;
+        if (value instanceof Error) return `${value.name}: ${value.message}${value.stack ? `\n${value.stack}` : ""}`;
+        try {
+            return JSON.stringify(value) ?? String(value);
+        } catch {
+            return String(value);
+        }
+    };
+    const text = values => values.map(describe).join(" ");
+    const log = Object.freeze({
+        info: (...values) => native.log("info", text(values)),
+        warn: (...values) => native.log("warn", text(values)),
+        error: (...values) => native.log("error", text(values))
+    });
+    const report = (where, error) => log.error(`${where}: ${describe(error)}`);
+
+    globalThis.console = Object.freeze({ log: log.info, info: log.info, debug: log.info, warn: log.warn, error: log.error });
+    globalThis.definePlugin = definition => definition;
+
+    // What ctx.gateway.retype returns; only the prelude can make one, so a plugin can't forge the marker
+    const retyped = new WeakSet();
+    const RETYPE = "\u0001";
+
+    let definition = null;
+    let schema = {};
+    let values = {};
+    // Set while the plugin runs; stop() drops it, and with it every registration
+    let hooks = null;
+    let stored = null;
+
+    const valid = (setting, value) => {
+        switch (setting.type) {
+            case "boolean": return typeof value === "boolean";
+            case "number":
+                return typeof value === "number" && Number.isFinite(value)
+                    && (setting.min === undefined || value >= setting.min) && (setting.max === undefined || value <= setting.max);
+            case "select": return (setting.options ?? []).some(option => option.value === value);
+            default: return typeof value === "string";
+        }
+    };
+
+    // "/channels/:id/messages" (":x" is one non-empty segment), "/guilds/*" (anything after), or a RegExp
+    function matcher(route) {
+        const spec = typeof route === "string" || route instanceof RegExp ? { path: route } : route ?? {};
+        const method = spec.method ? String(spec.method).toUpperCase() : null;
+        let test;
+        if (spec.path instanceof RegExp) {
+            test = path => spec.path.test(path);
+        } else {
+            const want = String(spec.path ?? "").split("/");
+            test = path => {
+                const got = path.split("/");
+                for (let i = 0; i < want.length; i++) {
+                    if (want[i] === "*") return true;
+                    if (i >= got.length) return false;
+                    if (want[i].startsWith(":") ? !got[i] : want[i] !== got[i]) return false;
+                }
+                return got.length === want.length;
+            };
+        }
+        return (requestMethod, path) => (!method || method === requestMethod) && test(path);
+    }
+
+    function running(what) {
+        if (!hooks) throw new Error(`${what} only works while the plugin runs`);
+        return hooks;
+    }
+    function add(list, item) {
+        list.push(item);
+        return () => {
+            const at = list.indexOf(item);
+            if (at >= 0) list.splice(at, 1);
+        };
+    }
+    function addTo(map, key, item) {
+        if (!map.has(key)) map.set(key, []);
+        return add(map.get(key), item);
+    }
+
+    const store = () => (stored ??= JSON.parse(native.read("data") ?? "{}"));
+    const save = () => native.write("data", JSON.stringify(stored));
+
+    function context(id) {
+        const settings = {};
+        for (const key of Object.keys(schema)) Object.defineProperty(settings, key, { enumerable: true, get: () => values[key] });
+        return Object.freeze({
+            id,
+            settings: Object.freeze(settings),
+            onSettingsChange: listener => add(running("onSettingsChange").settings, listener),
+            log,
+            storage: Object.freeze({
+                get: key => store()[key],
+                set: (key, value) => {
+                    store()[key] = JSON.parse(JSON.stringify(value) ?? "null");
+                    save();
+                },
+                delete: key => {
+                    delete store()[key];
+                    save();
+                },
+                keys: () => Object.keys(store())
+            }),
+            gateway: Object.freeze({
+                on: (type, listener) => {
+                    const dispose = addTo(running("gateway.on").on, String(type), listener);
+                    native.subscribe("on", String(type));
+                    return dispose;
+                },
+                intercept: (type, handler) => {
+                    const dispose = addTo(running("gateway.intercept").intercept, String(type), handler);
+                    native.subscribe("intercept", String(type));
+                    return dispose;
+                },
+                retype: (type, payload) => {
+                    const name = String(type);
+                    if (!/^[A-Z0-9_]{1,64}$/.test(name)) throw new TypeError(`${name} isn't a gateway event name`);
+                    const out = Object.freeze({ type: name, payload });
+                    retyped.add(out);
+                    return out;
+                }
+            }),
+            http: Object.freeze({
+                onRequest: (route, handler) => {
+                    const dispose = add(running("http.onRequest").request, { match: matcher(route), handler });
+                    native.subscribe("request", "");
+                    return dispose;
+                },
+                onResponse: (route, handler) => {
+                    const dispose = add(running("http.onResponse").response, { match: matcher(route), handler });
+                    native.subscribe("response", "");
+                    return dispose;
+                }
+            }),
+            commands: Object.freeze({
+                register: command => {
+                    const commands = running("commands.register").commands;
+                    if (!command || typeof command.name !== "string" || !/^[\w-]{1,32}$/.test(command.name)) throw new TypeError("a command needs a name of 1-32 letters, digits, - or _");
+                    if (typeof command.execute !== "function") throw new TypeError(`command ${command.name} needs execute()`);
+                    if (commands.has(command.name)) throw new Error(`command ${command.name} is already registered`);
+                    native.command(JSON.stringify({ name: command.name, description: String(command.description ?? ""), options: command.options ?? [] }));
+                    commands.set(command.name, command);
+                    return () => {
+                        if (commands.get(command.name) !== command) return;
+                        commands.delete(command.name);
+                        native.uncommand(command.name);
+                    };
+                }
+            }),
+            discord: Object.freeze({
+                me: () => {
+                    const json = native.me();
+                    return json ? JSON.parse(json) : null;
+                },
+                request: request => new Promise((resolve, reject) => {
+                    try {
+                        resolve(JSON.parse(native.api(JSON.stringify(request))));
+                    } catch (error) {
+                        reject(error);
+                    }
+                })
+            }),
+            ui: Object.freeze({
+                toast: message => native.toast(String(message))
+            })
+        });
+    }
+
+    // Each dispatcher takes and gives JSON text. undefined = unchanged, null = drop/block, a string = the replacement.
+    const engine = {
+        register(exported, savedSettings) {
+            if (!exported || typeof exported !== "object" || typeof exported.start !== "function") {
+                throw new TypeError("the module's default export must be definePlugin({ name, description, authors, start })");
+            }
+            for (const key of ["name", "description"]) {
+                if (typeof exported[key] !== "string" || !exported[key]) throw new TypeError(`definePlugin needs a ${key}`);
+            }
+            definition = exported;
+            schema = exported.settings ?? {};
+            const saved = savedSettings ? JSON.parse(savedSettings) : {};
+            values = {};
+            for (const [key, setting] of Object.entries(schema)) values[key] = valid(setting, saved[key]) ? saved[key] : setting.default;
+            return JSON.stringify({
+                name: exported.name,
+                description: exported.description,
+                authors: Array.isArray(exported.authors) ? exported.authors : [],
+                version: typeof exported.version === "string" ? exported.version : null,
+                settings: schema
+            });
+        },
+        start(id) {
+            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [] };
+            definition.start(context(id));
+        },
+        stop() {
+            try {
+                definition.stop?.();
+            } finally {
+                hooks = null;
+            }
+        },
+        intercept(type, payload) {
+            const handlers = hooks?.intercept.get(type);
+            if (!handlers?.length) return undefined;
+            let data = JSON.parse(payload);
+            let changed = false;
+            for (const handler of [...handlers]) {
+                let out;
+                try {
+                    out = handler(data);
+                } catch (error) {
+                    report(`gateway.intercept(${type})`, error);
+                    continue;
+                }
+                if (out === null) return null;
+                if (retyped.has(out)) return `${RETYPE}${out.type}${RETYPE}${JSON.stringify(out.payload)}`;
+                if (out !== undefined) {
+                    data = out;
+                    changed = true;
+                }
+            }
+            return changed ? JSON.stringify(data) : undefined;
+        },
+        observe(type, payload) {
+            const listeners = hooks?.on.get(type);
+            if (!listeners?.length) return;
+            const data = JSON.parse(payload);
+            for (const listener of [...listeners]) {
+                try {
+                    listener(data);
+                } catch (error) {
+                    report(`gateway.on(${type})`, error);
+                }
+            }
+        },
+        request(payload) {
+            if (!hooks?.request.length) return undefined;
+            let request = JSON.parse(payload);
+            let changed = false;
+            for (const { match, handler } of [...hooks.request]) {
+                if (!match(request.method, request.path)) continue;
+                let out;
+                try {
+                    out = handler(request);
+                } catch (error) {
+                    report(`http.onRequest(${request.method} ${request.path})`, error);
+                    continue;
+                }
+                if (out === false || out === null) return null;
+                if (out !== undefined) {
+                    request = out;
+                    changed = true;
+                }
+            }
+            return changed ? JSON.stringify(request) : undefined;
+        },
+        response(payload) {
+            if (!hooks?.response.length) return undefined;
+            let response = JSON.parse(payload);
+            let changed = false;
+            for (const { match, handler } of [...hooks.response]) {
+                if (!match(response.request.method, response.request.path)) continue;
+                let out;
+                try {
+                    out = handler(response);
+                } catch (error) {
+                    report(`http.onResponse(${response.request.method} ${response.request.path})`, error);
+                    continue;
+                }
+                if (out && typeof out === "object") {
+                    response = { ...response, ...out, request: response.request };
+                    changed = true;
+                }
+            }
+            return changed ? JSON.stringify(response) : undefined;
+        },
+        command(name, args, where) {
+            const command = hooks?.commands.get(name);
+            if (!command) return undefined;
+            const out = command.execute(JSON.parse(args), JSON.parse(where));
+            if (out === undefined || out === null) return undefined;
+            return typeof out === "string" ? out : String(out.content ?? "");
+        },
+        setSetting(key, value) {
+            const setting = schema[key];
+            if (!setting) throw new TypeError(`${definition.name} has no setting ${key}`);
+            const parsed = JSON.parse(value);
+            if (!valid(setting, parsed)) throw new TypeError(`${key} doesn't accept ${value}`);
+            values[key] = parsed;
+            native.write("settings", JSON.stringify(values));
+            for (const listener of [...(hooks?.settings ?? [])]) {
+                try {
+                    listener(key, parsed);
+                } catch (error) {
+                    report("onSettingsChange", error);
+                }
+            }
+        }
+    };
+
+    Object.defineProperty(globalThis, "__endcord", { value: Object.freeze(engine), writable: false, configurable: false, enumerable: false });
+})();

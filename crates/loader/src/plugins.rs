@@ -1,0 +1,149 @@
+//! Keeps the engine in step with Endcord's folder: loads every plugin, runs the ones the config turns on, and applies
+//! changes while Discord runs — a plugin switched on or off, a setting changed, a plugin file edited or added.
+
+use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+
+use endcord_common::{Config, Paths, PluginStatus, plugin_sources};
+use endcord_runtime::EngineThread;
+use serde_json::{Map, Value};
+
+use crate::log::Log;
+
+struct Known {
+    hash: u64,
+    name: String,
+    loaded: bool,
+    running: bool,
+    error: Option<String>,
+    /// The settings file as last applied, and its values
+    settings_text: Option<String>,
+    applied: Map<String, Value>,
+}
+
+pub struct Plugins {
+    paths: Paths,
+    known: BTreeMap<String, Known>,
+}
+
+fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn values(text: Option<&str>) -> Map<String, Value> {
+    text.and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|value| value.as_object().cloned()).unwrap_or_default()
+}
+
+impl Plugins {
+    pub fn new(paths: Paths) -> Self {
+        Self { paths, known: BTreeMap::new() }
+    }
+
+    /// Brings the engine in line with the folder. Returns whether anything changed.
+    pub fn sync(&mut self, engine: &EngineThread, log: &Log) -> bool {
+        let sources = plugin_sources(&self.paths);
+        let config = Config::load(&self.paths);
+        let mut changed = false;
+
+        let gone: Vec<String> = self.known.keys().filter(|id| !sources.iter().any(|(source_id, _, _)| source_id == *id)).cloned().collect();
+        for id in gone {
+            if self.known.remove(&id).is_some_and(|known| known.loaded) {
+                _ = engine.unload(id.clone());
+                log.info(&format!("{id} was removed"));
+            }
+            changed = true;
+        }
+
+        for (id, source, _) in &sources {
+            let source_hash = hash(source);
+            if self.known.get(id).is_none_or(|known| known.hash != source_hash) {
+                if self.known.get(id).is_some_and(|known| known.loaded) {
+                    _ = engine.unload(id.clone());
+                    log.info(&format!("{id} changed on disk, reloading"));
+                }
+                let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
+                let known = match engine.load(id.clone(), source.clone()) {
+                    Ok(info) => Known {
+                        hash: source_hash,
+                        name: info.name,
+                        loaded: true,
+                        running: false,
+                        error: None,
+                        applied: values(settings_text.as_deref()),
+                        settings_text,
+                    },
+                    Err(error) => {
+                        log.error(&format!("{id} didn't load: {error}"));
+                        Known {
+                            hash: source_hash,
+                            name: id.clone(),
+                            loaded: false,
+                            running: false,
+                            error: Some(error.to_string()),
+                            settings_text,
+                            applied: Map::new(),
+                        }
+                    }
+                };
+                self.known.insert(id.clone(), known);
+                changed = true;
+            }
+
+            let known = self.known.get_mut(id).expect("inserted above");
+            if !known.loaded {
+                continue;
+            }
+            let wanted = config.enabled(id);
+            if wanted && !known.running {
+                match engine.start(id.clone()) {
+                    Ok(()) => {
+                        known.running = true;
+                        known.error = None;
+                        log.info(&format!("{id} started"));
+                    }
+                    Err(error) => {
+                        known.error = Some(error.to_string());
+                        log.error(&format!("{id} didn't start: {error}"));
+                    }
+                }
+                changed = true;
+            } else if !wanted && known.running {
+                if let Err(error) = engine.stop(id.clone()) {
+                    log.warn(&format!("{id} stopped with an error: {error}"));
+                }
+                known.running = false;
+                log.info(&format!("{id} stopped"));
+                changed = true;
+            }
+
+            let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
+            if settings_text != known.settings_text {
+                for (key, value) in values(settings_text.as_deref()) {
+                    if known.applied.get(&key) == Some(&value) {
+                        continue;
+                    }
+                    match engine.set_setting(id.clone(), key.clone(), value.to_string()) {
+                        Ok(()) => _ = known.applied.insert(key, value),
+                        Err(error) => log.warn(&format!("{id}: setting {key} not applied: {error}")),
+                    }
+                }
+                // The engine writes the file back with every value; read what it wrote so that write isn't news
+                known.settings_text = fs::read_to_string(self.paths.settings(id)).ok();
+                known.applied = values(known.settings_text.as_deref());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn statuses(&self) -> Vec<PluginStatus> {
+        self.known
+            .iter()
+            .map(|(id, known)| PluginStatus { id: id.clone(), name: known.name.clone(), running: known.running, error: known.error.clone() })
+            .collect()
+    }
+}

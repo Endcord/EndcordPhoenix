@@ -1,0 +1,281 @@
+//! What the loader inside Discord and the Endcord app share. They never talk directly: the app writes the config and
+//! plugin settings, the loader watches them and writes its status. Files are the whole contract, so either side can be
+//! restarted, updated or missing without the other one breaking.
+//!
+//! ```text
+//! %APPDATA%\EndcordNative\
+//!   config.json          which plugins are on                      (app writes, loader reads)
+//!   plugins\<id>.js      plugins the user added                    (app writes, loader reads)
+//!   settings\<id>.json   each plugin's settings                    (both write)
+//!   storage\<id>.json    each plugin's own data                    (loader writes)
+//!   status.json          what the loader found, hooked and runs    (loader writes, app reads)
+//!   logs\endcord.log     the loader's log                          (loader writes)
+//!   cache\               locator results per Discord build         (loader)
+//! ```
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Overrides where Endcord keeps its files; the launcher passes it on to Discord
+pub const HOME_VARIABLE: &str = "ENDCORD_HOME";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    pub root: PathBuf,
+}
+
+impl Paths {
+    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordNative`
+    pub fn discover() -> Self {
+        let root = std::env::var_os(HOME_VARIABLE).map(PathBuf::from).unwrap_or_else(|| {
+            let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            appdata.join("EndcordNative")
+        });
+        Self { root }
+    }
+
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn config(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+
+    pub fn status(&self) -> PathBuf {
+        self.root.join("status.json")
+    }
+
+    pub fn plugins(&self) -> PathBuf {
+        self.root.join("plugins")
+    }
+
+    pub fn settings(&self, plugin: &str) -> PathBuf {
+        self.root.join("settings").join(format!("{plugin}.json"))
+    }
+
+    pub fn storage(&self, plugin: &str) -> PathBuf {
+        self.root.join("storage").join(format!("{plugin}.json"))
+    }
+
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    pub fn log(&self) -> PathBuf {
+        self.logs().join("endcord.log")
+    }
+
+    pub fn cache(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+}
+
+/// Writes through a temporary file and a rename, so a reader never sees half a file
+pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temporary, contents)?;
+    fs::rename(&temporary, path).inspect_err(|_| _ = fs::remove_file(&temporary))
+}
+
+/// A plugin id is a file name: lowercase letters, digits and dashes
+pub fn valid_plugin_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Plugin id to on/off. A plugin not listed is off.
+    pub plugins: BTreeMap<String, bool>,
+    /// The Discord.exe to start, if not the usual Phoenix install
+    pub discord: Option<String>,
+}
+
+impl Config {
+    /// The config on disk, or the default when there is none or it doesn't parse
+    pub fn load(paths: &Paths) -> Self {
+        fs::read(paths.config()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, paths: &Paths) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        write_atomic(&paths.config(), &json)
+    }
+
+    pub fn enabled(&self, plugin: &str) -> bool {
+        self.plugins.get(plugin).copied().unwrap_or(false)
+    }
+}
+
+/// What the loader reports about itself. The app shows it; nothing reads it to decide anything inside Discord.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Status {
+    /// Discord's process id; the app checks it is still alive before trusting the rest
+    pub pid: u32,
+    pub loader_version: String,
+    /// Unix milliseconds
+    pub started_at: u64,
+    pub updated_at: u64,
+    pub discord: DiscordBuild,
+    /// "running", or "refused" when the gate kept Endcord out of a build it doesn't know
+    pub state: String,
+    pub problem: Option<String>,
+    pub scan_ms: u64,
+    pub from_cache: bool,
+    pub locators: Vec<LocatorStatus>,
+    pub hooks: Vec<HookStatus>,
+    pub plugins: Vec<PluginStatus>,
+    pub counters: Counters,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiscordBuild {
+    pub path: String,
+    /// The PE header's link time, size of image and checksum: what tells two builds apart
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocatorStatus {
+    pub name: String,
+    pub found: Option<String>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HookStatus {
+    pub name: String,
+    pub active: bool,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginStatus {
+    pub id: String,
+    pub name: String,
+    pub running: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Counters {
+    /// Every gateway frame Discord received
+    pub frames: u64,
+    /// Events handed to plugins
+    pub events: u64,
+    pub replaced: u64,
+    pub dropped: u64,
+}
+
+impl Status {
+    pub fn load(paths: &Paths) -> Option<Self> {
+        fs::read(paths.status()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    }
+
+    pub fn save(&self, paths: &Paths) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        write_atomic(&paths.status(), &json)
+    }
+}
+
+/// A plugin that ships inside Endcord
+#[derive(Debug, Clone, Copy)]
+pub struct Builtin {
+    pub id: &'static str,
+    pub source: &'static str,
+}
+
+macro_rules! builtin {
+    ($($id:literal),* $(,)?) => {
+        &[$(Builtin { id: $id, source: include_str!(concat!("../../../plugins/", $id, ".js")) }),*]
+    };
+}
+
+/// The plugins every install has. A user plugin with the same id replaces one.
+pub const BUILTIN: &[Builtin] = builtin!["message-logger", "hide-typing", "keyword-filter"];
+
+/// Every plugin the loader should know: the built-ins, then `plugins\*.js` (a user file replaces a built-in of the same
+/// id). Unreadable files and invalid ids are skipped.
+pub fn plugin_sources(paths: &Paths) -> Vec<(String, String, bool)> {
+    let mut sources: BTreeMap<String, (String, bool)> = BUILTIN.iter().map(|b| (b.id.to_owned(), (b.source.to_owned(), true))).collect();
+    if let Ok(entries) = fs::read_dir(paths.plugins()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "js") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else { continue };
+            if !valid_plugin_id(&id) {
+                continue;
+            }
+            if let Ok(source) = fs::read_to_string(&path) {
+                sources.insert(id, (source, false));
+            }
+        }
+    }
+    sources.into_iter().map(|(id, (source, builtin))| (id, source, builtin)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> Paths {
+        let root = std::env::temp_dir().join(format!("endcord-common-{name}-{}", std::process::id()));
+        _ = fs::remove_dir_all(&root);
+        Paths::at(root)
+    }
+
+    #[test]
+    fn config_round_trips_and_defaults_when_missing_or_broken() {
+        let paths = scratch("config");
+        assert_eq!(Config::load(&paths), Config::default());
+        let mut config = Config::default();
+        config.plugins.insert("hide-typing".into(), true);
+        config.save(&paths).unwrap();
+        assert!(Config::load(&paths).enabled("hide-typing"));
+        assert!(!Config::load(&paths).enabled("message-logger"));
+        fs::write(paths.config(), b"{ not json").unwrap();
+        assert_eq!(Config::load(&paths), Config::default());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn plugin_ids_are_file_names() {
+        assert!(valid_plugin_id("message-logger"));
+        assert!(!valid_plugin_id("../evil"));
+        assert!(!valid_plugin_id("Upper"));
+        assert!(!valid_plugin_id(""));
+        assert!(!valid_plugin_id("-x"));
+    }
+
+    #[test]
+    fn user_plugins_join_and_override_the_builtins() {
+        let paths = scratch("sources");
+        fs::create_dir_all(paths.plugins()).unwrap();
+        fs::write(paths.plugins().join("mine.js"), "// mine").unwrap();
+        fs::write(paths.plugins().join("hide-typing.js"), "// replaced").unwrap();
+        fs::write(paths.plugins().join("Bad Name.js"), "// skipped").unwrap();
+        let sources = plugin_sources(&paths);
+        let find = |id: &str| sources.iter().find(|(found, _, _)| found == id).cloned();
+        assert_eq!(find("mine"), Some(("mine".into(), "// mine".into(), false)));
+        assert_eq!(find("hide-typing").unwrap().1, "// replaced");
+        assert!(find("message-logger").unwrap().2);
+        assert_eq!(sources.len(), BUILTIN.len() + 1);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+}

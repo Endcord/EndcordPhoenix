@@ -1,0 +1,8 @@
+{
+    "locators": [
+        {
+            "name": "gateway.frame",
+            "uses_str": ["RESUMED", "json"]
+        }
+    ]
+}

@@ -1,0 +1,71 @@
+//! What the engine needs from the client. The loader implements this inside Discord; `StandIn` implements it for tests.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    pub(crate) fn parse(name: &str) -> Self {
+        match name {
+            "warn" => Level::Warn,
+            "error" => Level::Error,
+            _ => Level::Info,
+        }
+    }
+}
+
+/// Per-plugin persisted JSON
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Area {
+    Data,
+    Settings,
+}
+
+impl Area {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "data" => Some(Area::Data),
+            "settings" => Some(Area::Settings),
+            _ => None,
+        }
+    }
+}
+
+/// A call to Discord's API as the signed-in user. `path` is without the /api/vN prefix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiRequest {
+    #[serde(default = "get")]
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub body: Option<Value>,
+}
+
+fn get() -> String {
+    "GET".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
+pub trait Host: Send + Sync + 'static {
+    fn log(&self, plugin: &str, level: Level, message: &str);
+    fn read(&self, plugin: &str, area: Area) -> Option<String>;
+    fn write(&self, plugin: &str, area: Area, json: &str);
+    fn toast(&self, plugin: &str, text: &str);
+    /// The host adds the token; it never reaches JavaScript. Err is shown to the plugin as a rejected promise.
+    fn api(&self, plugin: &str, request: &ApiRequest) -> Result<ApiResponse, String>;
+    /// The signed-in user as JSON (`id`, `username`, ...), once the client has one
+    fn me(&self) -> Option<String> {
+        None
+    }
+}
