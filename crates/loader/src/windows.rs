@@ -238,10 +238,21 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
     let replacement = catch_unwind(AssertUnwindSafe(|| {
         let loader = LOADER.get()?;
+        let bytes = unsafe { frame_bytes(data) };
         if !FRAME_SEEN.swap(true, Ordering::Relaxed) {
-            loader.log.info("first gateway frame intercepted: the hook is live");
+            // One-shot: prove the detour runs and spell out the calling convention for the next live run. Addresses and
+            // lengths only, never the frame's contents, so this keeps the loader's promise not to log what people say.
+            let shape = match bytes {
+                Some(b) => format!("frame_bytes read {} bytes, looks like json={}", b.len(), b.first() == Some(&b'{')),
+                None => "frame_bytes could NOT read the third argument (the calling convention differs)".to_owned(),
+            };
+            let (first, second) = unsafe { data.as_ref() }.map_or((0, 0), |raw| (raw.first, raw.second));
+            loader.log.info(&format!(
+                "first gateway frame intercepted: the hook is live. {shape}; args out={out:#x} session={session:#x} data={:#x} first={first:#x} second={second:#x} a4={a4:#x} a5={a5:#x} a6={a6:#x}",
+                data as usize
+            ));
         }
-        let bytes = unsafe { frame_bytes(data) }?;
+        let bytes = bytes?;
         if matches!(gateway::peek(bytes), gateway::Peek::Event("READY"))
             && let Some(user) = gateway::ready_user(bytes)
         {
