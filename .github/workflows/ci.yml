@@ -36,7 +36,7 @@ jobs:
       # On Linux the Windows-only crates can't build; test and lint the ones that don't need the client.
       - name: Test the portable crates (Linux)
         if: runner.os == 'Linux'
-        run: cargo test -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
+        run: cargo test -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook -p endcord-app --all-targets
       - name: Clippy the portable crates (Linux)
         if: runner.os == 'Linux'
-        run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
+        run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook -p endcord-app --all-targets
