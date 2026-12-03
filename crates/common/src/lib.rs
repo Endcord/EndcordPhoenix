@@ -221,7 +221,7 @@ macro_rules! builtin {
 }
 
 /// The plugins every install has. A user plugin with the same id replaces one.
-pub const BUILTIN: &[Builtin] = builtin!["message-logger", "hide-typing", "keyword-filter"];
+pub const BUILTIN: &[Builtin] = builtin!["message-logger", "hide-typing", "keyword-filter", "silent-typing", "no-track", "no-reply-mention", "clear-urls"];
 
 /// Every plugin the loader should know: the built-ins, then `plugins\*.js` (a user file replaces a built-in of the same
 /// id). Unreadable files and invalid ids are skipped.

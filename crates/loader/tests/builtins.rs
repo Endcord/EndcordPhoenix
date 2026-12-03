@@ -30,6 +30,17 @@ fn gateway(engine: &mut Engine, event: &str, payload: Value) -> Outcome {
     engine.gateway(event, &payload.to_string())
 }
 
+fn request(engine: &mut Engine, method: &str, path: &str, body: Value) -> Outcome {
+    engine.request(&json!({ "method": method, "path": path, "body": body }).to_string())
+}
+
+fn replaced(outcome: Outcome) -> Value {
+    match outcome {
+        Outcome::Replace(json) => serde_json::from_str(&json).unwrap(),
+        other => panic!("expected the request to change, got {other:?}"),
+    }
+}
+
 fn json_of(outcome: Outcome) -> (String, Value) {
     match outcome {
         Outcome::Replace(json) => (String::new(), serde_json::from_str(&json).unwrap()),
@@ -148,4 +159,41 @@ fn keyword_filter_takes_patterns_and_survives_a_bad_one() {
     set(&mut engine, "keyword-filter", "match", json!("anywhere"));
     set(&mut engine, "keyword-filter", "words", json!("oil"));
     assert!(matches!(gateway(&mut engine, "MESSAGE_CREATE", message("3", "2", "spoiled")), Outcome::Replace(_)));
+}
+
+#[test]
+fn silent_typing_drops_only_typing_requests() {
+    let (mut engine, _host) = engine_with("silent-typing");
+    assert_eq!(request(&mut engine, "POST", "/channels/100/typing", json!(null)), Outcome::Drop);
+    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "hi" })), Outcome::Pass);
+}
+
+#[test]
+fn no_track_blocks_telemetry_and_leaves_the_rest() {
+    let (mut engine, _host) = engine_with("no-track");
+    assert_eq!(request(&mut engine, "POST", "/science", json!({ "events": [] })), Outcome::Drop);
+    assert_eq!(request(&mut engine, "POST", "/track", json!({})), Outcome::Drop);
+    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "hi" })), Outcome::Pass);
+}
+
+#[test]
+fn no_reply_mention_unsets_the_ping_only_on_replies() {
+    let (mut engine, _host) = engine_with("no-reply-mention");
+    let reply = json!({ "content": "ok", "message_reference": { "message_id": "9" }, "allowed_mentions": { "replied_user": true } });
+    let out = replaced(request(&mut engine, "POST", "/channels/100/messages", reply));
+    assert_eq!(out["body"]["allowed_mentions"]["replied_user"], false);
+    // a plain message, and a reply that already doesn't ping, are left alone
+    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "hi" })), Outcome::Pass);
+    let quiet = json!({ "content": "ok", "message_reference": { "message_id": "9" }, "allowed_mentions": { "replied_user": false } });
+    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", quiet), Outcome::Pass);
+}
+
+#[test]
+fn clear_urls_strips_tracking_params_only() {
+    let (mut engine, _host) = engine_with("clear-urls");
+    let body = json!({ "content": "see https://example.com/p?id=7&utm_source=x&fbclid=abc#frag and https://ok.test/a" });
+    let out = replaced(request(&mut engine, "POST", "/channels/100/messages", body));
+    assert_eq!(out["body"]["content"], "see https://example.com/p?id=7#frag and https://ok.test/a");
+    // nothing to strip means the request passes through untouched
+    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "https://example.com/p?id=7" })), Outcome::Pass);
 }

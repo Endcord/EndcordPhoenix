@@ -79,18 +79,24 @@ seconds — fine for the tool, hopeless in a loader at startup.
 
 ## Phase 3: the HTTP hook, and the first release
 
-The gateway hook is in. What is left for the behaviour plugins is the request path: `http.onRequest` / `onResponse` and
-`ctx.discord.request`, so the host can sign a call as the user without the token ever reaching JavaScript. Both live in
-`crates/http` (`client.rs`), shared with mobile and far from the UI, so they are among the least likely to move. That
-closes out the behaviour plugins — Silent Typing, No Track, Clear URLs, text commands — and is the first user-visible
-release.
+The gateway hook installs and is now instrumented: the first frame it sees logs the detour's arguments (addresses and
+lengths only), so one clean run confirms whether it is on the live frame path — see `docs/HOOKING-NOTES.md`.
 
-## Phase 4: settings in our own window
+The request-path **API** is in: `http.onRequest` / `onResponse` and `ctx.discord.request` (`crates/runtime`), with the
+behaviour plugins written and tested against `StandIn` — Silent Typing, No Track, Clear URLs, No Reply Mention. What is
+left is the **live half**: locating Discord's request builder (candidates noted in `docs/HOOKING-NOTES.md`), confirming
+its calling convention with a first-call argument dump, then the loader's detour and `PhoenixHost::api`, so the host can
+sign a call as the user without the token ever reaching JavaScript. That path belongs in `crates/http`, shared with
+mobile and far from the UI, so it is among the least likely to move.
 
-Turning plugins on and editing their settings today means hand-editing `config.json` and `settings/<id>.json`. The
-Endcord app is a window of our own that writes those files and reads `status.json` back: plugin cards with a switch, a
-settings form per plugin, and a "start Discord with Endcord" button. Our own window, not Discord's settings pages —
-it needs no GPUI hooks, so a Phoenix update cannot break it, and it wears Endcord's own colours.
+## Phase 4: settings in our own window — done
+
+`crates/app` (the `endcord` CLI) is Endcord's control panel: a local page served to 127.0.0.1 only, with a switch and a
+schema-driven settings form per plugin, the loader's status, counters and log. It writes `config.json` and
+`settings/<id>.json` and reads `status.json` back, so it works whether or not Discord is running and the loader picks
+changes up within a second. It reads each plugin's settings schema through the real engine, so the forms never drift
+from what the plugin accepts. No GPUI hooks, so a Phoenix update cannot break it, and it wears Endcord's own colours.
+Still to add: a "start Discord with Endcord" button.
 
 ## Phase 5: in-client UI, kept small
 
