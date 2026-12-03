@@ -23,6 +23,7 @@ name = "endcord-app"
 version = "0.1.0"
 dependencies = [
  "endcord-common",
+ "endcord-runtime",
  "serde",
  "serde_json",
 ]

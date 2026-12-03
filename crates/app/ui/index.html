@@ -62,6 +62,7 @@
   .pname .badge { font-size: 10.5px; font-weight: 700; letter-spacing: .4px; color: var(--accent); border: 1px solid var(--accent-dim); border-radius: 6px; padding: 1px 6px; margin-left: 8px; vertical-align: 1px; }
   .pname .badge.user { color: var(--dim); border-color: var(--line); }
   .pid { color: var(--faint); font-size: 12px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .pdesc { color: var(--dim); font-size: 12.5px; margin-top: 3px; }
   .perr { color: var(--err); font-size: 12.5px; margin-top: 3px; }
   .gear { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 8px; padding: 6px 11px; cursor: pointer; font-size: 12.5px; }
   .gear:hover { color: var(--text); border-color: var(--faint); }
@@ -75,14 +76,18 @@
 
   .settings { display: none; padding: 4px 16px 18px; border-top: 1px solid var(--line); }
   .settings.open { display: block; }
-  .field { display: grid; grid-template-columns: 180px 1fr; gap: 12px; align-items: center; padding: 8px 0; }
-  .field label { color: var(--dim); font-size: 13px; }
-  .field input[type=text], .field input[type=number], .field textarea {
+  .field { display: grid; grid-template-columns: 210px 1fr; gap: 10px 18px; align-items: start; padding: 11px 0; border-top: 1px solid var(--line); }
+  .field:first-child { border-top: none; }
+  .field label { color: var(--text); font-size: 13.5px; }
+  .field .fdesc { color: var(--faint); font-size: 11.5px; margin-top: 3px; line-height: 1.45; }
+  .field input[type=text], .field input[type=number], .field select, .field textarea {
     width: 100%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
     border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13.5px;
   }
+  .field select { cursor: pointer; }
   .field textarea { min-height: 62px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; resize: vertical; }
-  .field input:focus, .field textarea:focus { outline: none; border-color: var(--accent-dim); }
+  .field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--accent-dim); }
+  .field .boolcell { padding-top: 1px; }
   .saverow { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
   .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   .btn:hover { filter: brightness(1.08); }
@@ -169,39 +174,67 @@ function renderStatus(s) {
   if (st.problem) { const p = el("div", "perr"); p.style.marginTop = "10px"; p.textContent = st.problem; box.appendChild(p); }
 }
 
-function buildSettings(entry, settings) {
+function prettifyKey(k) {
+  return k.replace(/[-_]/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function buildSettings(entry, schema, values) {
   const wrap = entry.settings;
   wrap.innerHTML = "";
-  const keys = Object.keys(settings || {});
-  if (!keys.length) { wrap.appendChild(el("div", "empty", "This plugin has no settings, or hasn't been loaded yet.")); return; }
+  schema = schema || {};
+  values = values || {};
+  const keys = Object.keys(schema).length ? Object.keys(schema) : Object.keys(values);
+  if (!keys.length) { wrap.appendChild(el("div", "empty", "This plugin has no settings.")); return; }
+
   const fields = {};
   for (const key of keys) {
-    const val = settings[key];
+    const def = schema[key] || {};
+    const type = def.type || typeof values[key];
+    const current = (key in values) ? values[key] : def.default;
     const row = el("div", "field");
-    row.appendChild(el("label", null, key));
-    let input, type;
-    if (typeof val === "boolean") { type = "bool"; const sw = el("label", "switch"); input = el("input"); input.type = "checkbox"; input.checked = val; sw.appendChild(input); sw.appendChild(el("span", "slider")); const cell = el("div"); cell.appendChild(sw); row.appendChild(cell); }
-    else if (typeof val === "number") { type = "number"; input = el("input"); input.type = "number"; input.value = val; row.appendChild(input); }
-    else if (typeof val === "string") { type = "string"; input = el("input"); input.type = "text"; input.value = val; row.appendChild(input); }
-    else { type = "json"; input = el("textarea"); input.value = JSON.stringify(val, null, 2); row.appendChild(input); }
-    fields[key] = { input, type };
+    const labelCell = el("div");
+    labelCell.appendChild(el("label", null, def.label || prettifyKey(key)));
+    if (def.description) labelCell.appendChild(el("div", "fdesc", def.description));
+    row.appendChild(labelCell);
+
+    let input, kind;
+    if (type === "boolean") {
+      kind = "bool";
+      const sw = el("label", "switch"); input = el("input"); input.type = "checkbox"; input.checked = !!current;
+      sw.appendChild(input); sw.appendChild(el("span", "slider"));
+      const cell = el("div", "boolcell"); cell.appendChild(sw); row.appendChild(cell);
+    } else if (type === "number") {
+      kind = "number"; input = el("input"); input.type = "number";
+      if (def.min != null) input.min = def.min; if (def.max != null) input.max = def.max;
+      input.value = current ?? 0; row.appendChild(input);
+    } else if (type === "select") {
+      kind = "select"; input = el("select");
+      (def.options || []).forEach(o => { const opt = el("option", null, o.label ?? String(o.value)); opt.value = o.value; input.appendChild(opt); });
+      input.value = current ?? (def.options && def.options[0] && def.options[0].value); row.appendChild(input);
+    } else if (type === "string") {
+      kind = "string"; input = el("input"); input.type = "text"; input.value = current ?? ""; row.appendChild(input);
+    } else {
+      kind = "json"; input = el("textarea"); input.value = JSON.stringify(current ?? null, null, 2); row.appendChild(input);
+    }
+    fields[key] = { input, kind };
     wrap.appendChild(row);
   }
+
   const saverow = el("div", "saverow");
   const btn = el("button", "btn", "Save settings");
   const saved = el("span", "saved", "Saved ✓");
   saverow.appendChild(btn); saverow.appendChild(saved);
   wrap.appendChild(saverow);
   btn.onclick = async () => {
-    const values = {};
+    const out = {};
     for (const key of keys) {
       const f = fields[key];
-      if (f.type === "bool") values[key] = f.input.checked;
-      else if (f.type === "number") values[key] = Number(f.input.value);
-      else if (f.type === "string") values[key] = f.input.value;
-      else { try { values[key] = JSON.parse(f.input.value); } catch { values[key] = f.input.value; } }
+      if (f.kind === "bool") out[key] = f.input.checked;
+      else if (f.kind === "number") out[key] = Number(f.input.value);
+      else if (f.kind === "select" || f.kind === "string") out[key] = f.input.value;
+      else { try { out[key] = JSON.parse(f.input.value); } catch { out[key] = f.input.value; } }
     }
-    const res = await post("/api/settings", { id: entry.id, values });
+    const res = await post("/api/settings", { id: entry.id, values: out });
     if (res.ok) { saved.classList.add("show"); setTimeout(() => saved.classList.remove("show"), 1500); }
     else alert("Couldn't save: " + (res.error || "unknown"));
   };
@@ -216,9 +249,11 @@ function buildPluginCard(p) {
   sw.appendChild(toggle); sw.appendChild(el("span", "slider"));
   const info = el("div", "pinfo");
   const name = el("div", "pname"); name.appendChild(document.createTextNode(p.name)); name.appendChild(el("span", "badge" + (p.builtin ? "" : " user"), p.builtin ? "built-in" : "yours"));
-  const pid = el("div", "pid", p.id);
+  const pid = el("div", "pid", p.id + (p.version ? "  ·  v" + p.version : ""));
   const err = el("div", "perr"); err.style.display = "none";
-  info.appendChild(name); info.appendChild(pid); info.appendChild(err);
+  info.appendChild(name);
+  if (p.description) info.appendChild(el("div", "pdesc", p.description));
+  info.appendChild(pid); info.appendChild(err);
   const gear = el("button", "gear", "Settings");
   row.appendChild(dot); row.appendChild(sw); row.appendChild(info); row.appendChild(gear);
   const settings = el("div", "settings");
@@ -242,7 +277,7 @@ function renderPlugins(s) {
     entry.toggle.checked = p.enabled;
     entry.dot.className = "dot " + (p.running ? "on" : (p.error ? "err" : "off"));
     if (p.error) { entry.err.style.display = ""; entry.err.textContent = p.error; } else { entry.err.style.display = "none"; }
-    if (!entry.settingsBuilt) { buildSettings(entry, p.settings); entry.settingsBuilt = true; }
+    if (!entry.settingsBuilt) { buildSettings(entry, p.schema, p.settings); entry.settingsBuilt = true; }
   }
 }
 

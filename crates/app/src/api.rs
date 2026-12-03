@@ -2,9 +2,14 @@
 //! config and per-plugin settings back. Everything is the file contract in `endcord_common`; nothing here talks to
 //! Discord or the loader directly.
 
+use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use endcord_common::{Config, Paths, Status, plugin_sources, valid_plugin_id, write_atomic};
+use endcord_runtime::{EngineThread, Host, Options, PluginInfo, StandIn};
 use serde_json::{Value, json};
 
 use crate::server::{Request, Response};
@@ -40,19 +45,30 @@ pub fn state(paths: &Paths) -> Value {
     let config = Config::load(paths);
     let status = Status::load(paths);
     let status_plugins = status.as_ref().map(|status| status.plugins.as_slice()).unwrap_or_default();
+    let sources = plugin_sources(paths);
+    let infos = schema_map(&sources);
 
-    let plugins: Vec<Value> = plugin_sources(paths)
-        .into_iter()
+    let plugins: Vec<Value> = sources
+        .iter()
         .map(|(id, _source, builtin)| {
-            let reported = status_plugins.iter().find(|plugin| plugin.id == id);
+            let info = infos.get(id);
+            let reported = status_plugins.iter().find(|plugin| &plugin.id == id);
+            let name = info
+                .map(|info| info.name.clone())
+                .or_else(|| reported.map(|plugin| plugin.name.clone()))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| prettify(id));
             json!({
                 "id": id,
-                "name": reported.map(|plugin| plugin.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| prettify(&id)),
+                "name": name,
+                "description": info.map(|info| info.description.clone()).unwrap_or_default(),
+                "version": info.and_then(|info| info.version.clone()),
                 "builtin": builtin,
-                "enabled": config.enabled(&id),
+                "enabled": config.enabled(id),
                 "running": reported.map(|plugin| plugin.running).unwrap_or(false),
                 "error": reported.and_then(|plugin| plugin.error.clone()),
-                "settings": settings_of(paths, &id),
+                "schema": info.map(|info| info.settings.clone()).unwrap_or_else(|| json!({})),
+                "settings": settings_of(paths, id),
             })
         })
         .collect();
@@ -64,6 +80,46 @@ pub fn state(paths: &Paths) -> Value {
         "plugins": plugins,
         "log": log_tail(paths),
     })
+}
+
+/// Each plugin's declared metadata and settings schema, read through the real engine so the panel never drifts from
+/// what the plugin says. Loading only evaluates the plugin to read its definition; it never runs the plugin's `start`.
+/// Cached and only recomputed when a plugin's source changes, since spawning the engine isn't free.
+type SchemaCache = Mutex<Option<(u64, BTreeMap<String, PluginInfo>)>>;
+
+fn schema_map(sources: &[(String, String, bool)]) -> BTreeMap<String, PluginInfo> {
+    static CACHE: OnceLock<SchemaCache> = OnceLock::new();
+    let mut hasher = DefaultHasher::new();
+    for (id, source, _) in sources {
+        id.hash(&mut hasher);
+        source.hash(&mut hasher);
+    }
+    let hash = hasher.finish();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached, map)) = guard.as_ref()
+        && *cached == hash
+    {
+        return map.clone();
+    }
+    let map = introspect(sources);
+    *guard = Some((hash, map.clone()));
+    map
+}
+
+fn introspect(sources: &[(String, String, bool)]) -> BTreeMap<String, PluginInfo> {
+    let host: Arc<dyn Host> = StandIn::new();
+    let Ok(engine) = EngineThread::spawn(host, Options::default()) else {
+        return BTreeMap::new();
+    };
+    let mut map = BTreeMap::new();
+    for (id, source, _) in sources {
+        if let Ok(info) = engine.load(id.clone(), source.clone()) {
+            map.insert(id.clone(), info);
+        }
+    }
+    map
 }
 
 fn settings_of(paths: &Paths, id: &str) -> Value {
@@ -143,6 +199,9 @@ mod tests {
         assert_eq!(hide["enabled"], true);
         assert_eq!(hide["name"], "Hide Typing");
         assert_eq!(hide["settings"]["where"], "servers");
+        // the schema comes from the real engine loading the plugin, so the panel can render typed, labelled fields
+        assert_eq!(hide["schema"]["where"]["type"], "select");
+        assert_eq!(hide["description"], "Stops showing who is typing, everywhere or only in servers or DMs.");
         let logger = plugins.iter().find(|plugin| plugin["id"] == "message-logger").unwrap();
         assert_eq!(logger["enabled"], false);
         _ = fs::remove_dir_all(&paths.root);
