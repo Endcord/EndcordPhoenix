@@ -12,6 +12,8 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub body: Vec<u8>,
+    /// The browser's Origin header, when present: used to refuse cross-site requests to the mutating endpoints
+    pub origin: Option<String>,
 }
 
 /// A response to write back
@@ -87,6 +89,7 @@ pub fn parse_request(reader: &mut impl BufRead) -> io::Result<Option<Request>> {
     }
 
     let mut content_length = 0usize;
+    let mut origin = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 {
@@ -96,10 +99,13 @@ pub fn parse_request(reader: &mut impl BufRead) -> io::Result<Option<Request>> {
         if header.is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = header.split_once(':') {
+            let name = name.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("origin") {
+                origin = Some(value.trim().to_owned());
+            }
         }
     }
 
@@ -107,13 +113,14 @@ pub fn parse_request(reader: &mut impl BufRead) -> io::Result<Option<Request>> {
     content_length = content_length.min(1 << 20);
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body)?;
-    Ok(Some(Request { method, path, body }))
+    Ok(Some(Request { method, path, body, origin }))
 }
 
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Error",

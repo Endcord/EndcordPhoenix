@@ -26,8 +26,10 @@ pub fn handle(paths: &Paths, request: &Request) -> Response {
     match (request.method.as_str(), path) {
         ("GET", "/" | "/index.html") => Response::html(INDEX_HTML),
         ("GET", "/api/state") => Response::json(200, serde_json::to_vec(&state(paths)).unwrap_or_default()),
+        ("POST", _) if !local_origin(&request.origin) => Response::text(403, "cross-origin request refused"),
         ("POST", "/api/plugin") => act(set_plugin(paths, &request.body)),
         ("POST", "/api/settings") => act(set_settings(paths, &request.body)),
+        ("POST", "/api/launch") => act(launch(paths)),
         ("GET", _) | ("POST", _) => Response::text(404, "not found"),
         _ => Response::text(405, "method not allowed"),
     }
@@ -120,6 +122,31 @@ fn introspect(sources: &[(String, String, bool)]) -> BTreeMap<String, PluginInfo
         }
     }
     map
+}
+
+/// True when the request is same-origin (the panel's own page) or carries no Origin (a local tool like curl). This
+/// keeps a page on another site from using the browser to drive the panel's mutating endpoints.
+fn local_origin(origin: &Option<String>) -> bool {
+    match origin {
+        None => true,
+        Some(origin) => origin.strip_prefix("http://").is_some_and(|rest| rest.starts_with("127.0.0.1") || rest.starts_with("localhost")),
+    }
+}
+
+/// Starts Discord with Endcord by running the launcher that sits next to this program; restarts Discord if it is up.
+#[cfg(windows)]
+fn launch(paths: &Paths) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let launcher = exe.with_file_name("endcord-launch.exe");
+    if !launcher.is_file() {
+        return Err("endcord-launch.exe isn't next to the control panel".into());
+    }
+    std::process::Command::new(&launcher).arg("--restart").arg("--home").arg(&paths.root).spawn().map(|_| ()).map_err(|error| error.to_string())
+}
+
+#[cfg(not(windows))]
+fn launch(_paths: &Paths) -> Result<(), String> {
+    Err("launching Discord is only supported on Windows".into())
 }
 
 fn settings_of(paths: &Paths, id: &str) -> Value {
@@ -233,10 +260,29 @@ mod tests {
     #[test]
     fn routes_unknown_paths_to_404() {
         let paths = scratch("routes");
-        let request = Request { method: "GET".into(), path: "/nope".into(), body: Vec::new() };
+        let request = Request { method: "GET".into(), path: "/nope".into(), body: Vec::new(), origin: None };
         assert_eq!(handle(&paths, &request).status, 404);
-        let home = Request { method: "GET".into(), path: "/".into(), body: Vec::new() };
+        let home = Request { method: "GET".into(), path: "/".into(), body: Vec::new(), origin: None };
         assert_eq!(handle(&paths, &home).status, 200);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn cross_origin_posts_are_refused() {
+        assert!(local_origin(&None));
+        assert!(local_origin(&Some("http://127.0.0.1:8787".into())));
+        assert!(local_origin(&Some("http://localhost:8787".into())));
+        assert!(!local_origin(&Some("https://evil.example".into())));
+
+        let paths = scratch("csrf");
+        let evil = Request {
+            method: "POST".into(),
+            path: "/api/plugin".into(),
+            body: br#"{"id":"hide-typing","enabled":true}"#.to_vec(),
+            origin: Some("https://evil.example".into()),
+        };
+        assert_eq!(handle(&paths, &evil).status, 403);
+        assert!(!Config::load(&paths).enabled("hide-typing"), "a cross-site request changes nothing");
         _ = fs::remove_dir_all(&paths.root);
     }
 }
