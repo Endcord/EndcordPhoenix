@@ -17,6 +17,7 @@ at a time. Endcord keeps running on the web client.
 | `crates/hook` | x86-64 inline hooks for Windows: the first instructions move to a trampoline, a jump to the detour takes their place |
 | `crates/loader` | The `endcord.dll` loaded into Discord: finds its code, gates on it, hooks the gateway, runs the engine |
 | `crates/launcher` | Starts Discord with the loader. `endcord-launch` is the CLI |
+| `crates/app` | Endcord's control panel: a local page to turn plugins on and off, edit their settings, and watch what the loader found, hooked and runs. `endcord` is the CLI |
 | `crates/common` | The files the loader and the Endcord app share: config, status, the built-in plugins |
 | `plugins/` | The built-in plugins, as plain JS |
 | `manifests/phoenix.json` | The locators the loader resolves in a build |
@@ -53,6 +54,15 @@ cargo build --release -p endcord-launcher -p endcord-loader
 target\release\endcord-launch --restart --dll target\release\endcord.dll
 ```
 
-`endcord-launch` prints what the loader found and hooked. Turn plugins on by editing `%APPDATA%\EndcordNative\config.json`
-(the Endcord app that does this for you is next). `--plain` starts Phoenix without Endcord; `--dry-run` checks a build
-in a Discord that never runs.
+`endcord-launch` prints what the loader found and hooked. `--plain` starts Phoenix without Endcord; `--dry-run` checks
+a build in a Discord that never runs.
+
+To turn plugins on and off, edit their settings, and watch what the loader found, hooked and runs, open the control
+panel — a local page served to this machine only:
+
+```
+cargo run -p endcord-app
+```
+
+It opens `http://127.0.0.1:8787` in your browser. `--home <dir>` points it at another Endcord folder, `--port <n>`
+picks the port, `--no-open` leaves the browser alone.

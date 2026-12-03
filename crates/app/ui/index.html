@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Endcord</title>
+<style>
+  :root {
+    --bg: #0e0f13; --panel: #161821; --panel-2: #1d2029; --line: #272b37;
+    --text: #e7e9ef; --dim: #9aa0b0; --faint: #6b7183;
+    --accent: #8b7cff; --accent-dim: #4a3fb0;
+    --on: #46d19e; --off: #5a6072; --err: #ff6b6b; --warn: #ffc24b;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 20px 80px; }
+
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
+  .mark {
+    width: 34px; height: 34px; border-radius: 9px; flex: none;
+    background: linear-gradient(135deg, var(--accent), #5b8cff);
+    display: grid; place-items: center; font-weight: 800; color: #fff; font-size: 19px;
+    box-shadow: 0 4px 18px rgba(139,124,255,.35);
+  }
+  h1 { font-size: 21px; margin: 0; letter-spacing: .2px; font-weight: 700; }
+  .sub { color: var(--faint); font-size: 12.5px; margin-top: 1px; }
+  .pill {
+    margin-left: auto; font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--dim); background: var(--panel);
+  }
+  .pill.running { color: var(--on); border-color: rgba(70,209,158,.4); background: rgba(70,209,158,.08); }
+  .pill.refused { color: var(--warn); border-color: rgba(255,194,75,.35); background: rgba(255,194,75,.08); }
+  .pill.offline { color: var(--faint); }
+
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .9px; color: var(--faint); margin: 30px 0 12px; font-weight: 700; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .status { padding: 16px 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px 22px; }
+  .stat .k { font-size: 11.5px; color: var(--faint); text-transform: uppercase; letter-spacing: .6px; }
+  .stat .v { font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .meta { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px 20px; }
+  .meta code { color: var(--text); background: var(--panel-2); padding: 1px 6px; border-radius: 6px; font-size: 12px; }
+  .hooks { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { font-size: 12px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: var(--dim); }
+  .chip.on { color: var(--on); border-color: rgba(70,209,158,.35); }
+  .chip.bad { color: var(--err); border-color: rgba(255,107,107,.35); }
+
+  .plugin { padding: 0; margin-bottom: 12px; overflow: hidden; }
+  .prow { display: flex; align-items: center; gap: 13px; padding: 14px 16px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--off); }
+  .dot.on { background: var(--on); box-shadow: 0 0 0 4px rgba(70,209,158,.14); }
+  .dot.err { background: var(--err); box-shadow: 0 0 0 4px rgba(255,107,107,.14); }
+  .pinfo { flex: 1; min-width: 0; }
+  .pname { font-weight: 650; }
+  .pname .badge { font-size: 10.5px; font-weight: 700; letter-spacing: .4px; color: var(--accent); border: 1px solid var(--accent-dim); border-radius: 6px; padding: 1px 6px; margin-left: 8px; vertical-align: 1px; }
+  .pname .badge.user { color: var(--dim); border-color: var(--line); }
+  .pid { color: var(--faint); font-size: 12px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .perr { color: var(--err); font-size: 12.5px; margin-top: 3px; }
+  .gear { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 8px; padding: 6px 11px; cursor: pointer; font-size: 12.5px; }
+  .gear:hover { color: var(--text); border-color: var(--faint); }
+
+  .switch { position: relative; width: 42px; height: 24px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: var(--off); border-radius: 999px; transition: .18s; cursor: pointer; }
+  .slider::before { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .18s; }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  .settings { display: none; padding: 4px 16px 18px; border-top: 1px solid var(--line); }
+  .settings.open { display: block; }
+  .field { display: grid; grid-template-columns: 180px 1fr; gap: 12px; align-items: center; padding: 8px 0; }
+  .field label { color: var(--dim); font-size: 13px; }
+  .field input[type=text], .field input[type=number], .field textarea {
+    width: 100%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13.5px;
+  }
+  .field textarea { min-height: 62px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; resize: vertical; }
+  .field input:focus, .field textarea:focus { outline: none; border-color: var(--accent-dim); }
+  .saverow { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
+  .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+  .btn:hover { filter: brightness(1.08); }
+  .saved { color: var(--on); font-size: 12.5px; opacity: 0; transition: opacity .2s; }
+  .saved.show { opacity: 1; }
+  .empty { color: var(--faint); font-size: 13px; padding: 4px 0; }
+
+  .log { background: #0a0b0e; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; max-height: 320px; overflow: auto; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; line-height: 1.65; }
+  .log div { white-space: pre-wrap; word-break: break-word; color: var(--dim); }
+  .log .ERROR { color: var(--err); }
+  .log .WARN { color: var(--warn); }
+  .log .INFO { color: var(--dim); }
+  .nolog { color: var(--faint); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="mark">E</div>
+    <div>
+      <h1>Endcord</h1>
+      <div class="sub" id="home">—</div>
+    </div>
+    <div class="pill" id="pill">connecting…</div>
+  </header>
+
+  <h2>Discord</h2>
+  <div class="card status" id="status"><div class="empty">Loading…</div></div>
+
+  <h2>Plugins</h2>
+  <div id="plugins"></div>
+
+  <h2>Log</h2>
+  <div class="log" id="log"><div class="nolog">No log yet.</div></div>
+</div>
+
+<script>
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const plugins = {}; // id -> { card, toggle, dot, err, settingsBuilt }
+
+function fmtTime(ms) { if (!ms) return "—"; try { return new Date(ms).toLocaleString(); } catch { return "—"; } }
+
+function post(path, body) {
+  return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
+}
+
+function renderHeader(s) {
+  $("#home").textContent = s.home || "";
+  const pill = $("#pill");
+  const st = s.status && s.status.state;
+  if (!s.status) { pill.textContent = "Discord not running"; pill.className = "pill offline"; }
+  else if (st === "running") { pill.textContent = "● running"; pill.className = "pill running"; }
+  else if (st === "refused") { pill.textContent = "refused"; pill.className = "pill refused"; }
+  else { pill.textContent = st || "—"; pill.className = "pill"; }
+}
+
+function renderStatus(s) {
+  const box = $("#status");
+  if (!s.status) { box.innerHTML = ""; box.appendChild(el("div", "empty", "Discord isn't running with Endcord right now. Start it with endcord-launch.")); return; }
+  const st = s.status, c = st.counters || {};
+  box.innerHTML = "";
+  const grid = el("div", "grid");
+  const stat = (k, v) => { const d = el("div", "stat"); d.appendChild(el("div", "k", k)); d.appendChild(el("div", "v", v)); return d; };
+  grid.appendChild(stat("Frames", (c.frames ?? 0).toLocaleString()));
+  grid.appendChild(stat("Events", (c.events ?? 0).toLocaleString()));
+  grid.appendChild(stat("Replaced", (c.replaced ?? 0).toLocaleString()));
+  grid.appendChild(stat("Dropped", (c.dropped ?? 0).toLocaleString()));
+  box.appendChild(grid);
+
+  const hooks = el("div", "hooks");
+  (st.hooks || []).forEach(h => { const chip = el("span", "chip " + (h.active ? "on" : "bad"), (h.active ? "✓ " : "✕ ") + h.name); if (h.problem) chip.title = h.problem; hooks.appendChild(chip); });
+  (st.locators || []).filter(l => !l.found).forEach(l => hooks.appendChild(el("span", "chip bad", "unresolved: " + l.name)));
+  if (hooks.children.length) box.appendChild(hooks);
+
+  const meta = el("div", "meta");
+  const build = (st.discord && st.discord.fingerprint) || "unknown";
+  const add = (label, codeText) => { const span = el("span"); span.append(label + " "); span.appendChild(el("code", null, codeText)); meta.appendChild(span); };
+  add("build", build);
+  add("scan", (st.scanMs ?? 0) + " ms" + (st.fromCache ? " (cached)" : ""));
+  add("pid", String(st.pid ?? 0));
+  meta.appendChild(el("span", null, "updated " + fmtTime(st.updatedAt)));
+  box.appendChild(meta);
+  if (st.problem) { const p = el("div", "perr"); p.style.marginTop = "10px"; p.textContent = st.problem; box.appendChild(p); }
+}
+
+function buildSettings(entry, settings) {
+  const wrap = entry.settings;
+  wrap.innerHTML = "";
+  const keys = Object.keys(settings || {});
+  if (!keys.length) { wrap.appendChild(el("div", "empty", "This plugin has no settings, or hasn't been loaded yet.")); return; }
+  const fields = {};
+  for (const key of keys) {
+    const val = settings[key];
+    const row = el("div", "field");
+    row.appendChild(el("label", null, key));
+    let input, type;
+    if (typeof val === "boolean") { type = "bool"; const sw = el("label", "switch"); input = el("input"); input.type = "checkbox"; input.checked = val; sw.appendChild(input); sw.appendChild(el("span", "slider")); const cell = el("div"); cell.appendChild(sw); row.appendChild(cell); }
+    else if (typeof val === "number") { type = "number"; input = el("input"); input.type = "number"; input.value = val; row.appendChild(input); }
+    else if (typeof val === "string") { type = "string"; input = el("input"); input.type = "text"; input.value = val; row.appendChild(input); }
+    else { type = "json"; input = el("textarea"); input.value = JSON.stringify(val, null, 2); row.appendChild(input); }
+    fields[key] = { input, type };
+    wrap.appendChild(row);
+  }
+  const saverow = el("div", "saverow");
+  const btn = el("button", "btn", "Save settings");
+  const saved = el("span", "saved", "Saved ✓");
+  saverow.appendChild(btn); saverow.appendChild(saved);
+  wrap.appendChild(saverow);
+  btn.onclick = async () => {
+    const values = {};
+    for (const key of keys) {
+      const f = fields[key];
+      if (f.type === "bool") values[key] = f.input.checked;
+      else if (f.type === "number") values[key] = Number(f.input.value);
+      else if (f.type === "string") values[key] = f.input.value;
+      else { try { values[key] = JSON.parse(f.input.value); } catch { values[key] = f.input.value; } }
+    }
+    const res = await post("/api/settings", { id: entry.id, values });
+    if (res.ok) { saved.classList.add("show"); setTimeout(() => saved.classList.remove("show"), 1500); }
+    else alert("Couldn't save: " + (res.error || "unknown"));
+  };
+}
+
+function buildPluginCard(p) {
+  const card = el("div", "card plugin");
+  const row = el("div", "prow");
+  const dot = el("span", "dot");
+  const sw = el("label", "switch");
+  const toggle = el("input"); toggle.type = "checkbox";
+  sw.appendChild(toggle); sw.appendChild(el("span", "slider"));
+  const info = el("div", "pinfo");
+  const name = el("div", "pname"); name.appendChild(document.createTextNode(p.name)); name.appendChild(el("span", "badge" + (p.builtin ? "" : " user"), p.builtin ? "built-in" : "yours"));
+  const pid = el("div", "pid", p.id);
+  const err = el("div", "perr"); err.style.display = "none";
+  info.appendChild(name); info.appendChild(pid); info.appendChild(err);
+  const gear = el("button", "gear", "Settings");
+  row.appendChild(dot); row.appendChild(sw); row.appendChild(info); row.appendChild(gear);
+  const settings = el("div", "settings");
+  card.appendChild(row); card.appendChild(settings);
+
+  toggle.onchange = async () => {
+    const res = await post("/api/plugin", { id: p.id, enabled: toggle.checked });
+    if (!res.ok) { alert("Couldn't change: " + (res.error || "unknown")); toggle.checked = !toggle.checked; }
+  };
+  gear.onclick = () => settings.classList.toggle("open");
+
+  const entry = { id: p.id, card, toggle, dot, err, settings, settingsBuilt: false };
+  return entry;
+}
+
+function renderPlugins(s) {
+  const container = $("#plugins");
+  for (const p of s.plugins) {
+    let entry = plugins[p.id];
+    if (!entry) { entry = buildPluginCard(p); plugins[p.id] = entry; container.appendChild(entry.card); }
+    entry.toggle.checked = p.enabled;
+    entry.dot.className = "dot " + (p.running ? "on" : (p.error ? "err" : "off"));
+    if (p.error) { entry.err.style.display = ""; entry.err.textContent = p.error; } else { entry.err.style.display = "none"; }
+    if (!entry.settingsBuilt) { buildSettings(entry, p.settings); entry.settingsBuilt = true; }
+  }
+}
+
+function renderLog(s) {
+  const box = $("#log");
+  const lines = s.log || [];
+  if (!lines.length) { box.innerHTML = '<div class="nolog">No log yet.</div>'; return; }
+  box.innerHTML = "";
+  for (const line of lines) {
+    const m = line.match(/\b(ERROR|WARN|INFO)\b/);
+    box.appendChild(el("div", m ? m[1] : null, line));
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+let failures = 0;
+async function poll() {
+  try {
+    const s = await fetch("/api/state").then(r => r.json());
+    failures = 0;
+    renderHeader(s); renderStatus(s); renderPlugins(s); renderLog(s);
+  } catch (e) {
+    if (++failures > 3) { $("#pill").textContent = "panel disconnected"; $("#pill").className = "pill offline"; }
+  }
+}
+poll();
+setInterval(poll, 2500);
+</script>
+</body>
+</html>

@@ -13,6 +13,7 @@ Electron and web client lives in Endcord/Endcord; nothing here is shared with it
 | `common` | What the loader inside Discord and the Endcord app share through files: paths, the config, the status report, the built-in plugins. The two sides never talk directly | no |
 | `loader` | The `endcord.dll` loaded into Discord. Finds the manifest's functions in the live image, gates on them, hooks the gateway, and runs `EngineThread` with a Phoenix `Host` | yes |
 | `launcher` | Starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, then resumes. Ships the `endcord-launch` CLI | barely |
+| `app` | Endcord's control panel: a std-only localhost web server and page to turn plugins on and off, edit settings, and read the loader's status and log. Only reads and writes the `common` file contract. Ships the `endcord` CLI | no |
 
 `runtime` ships with `StandIn`, a fake client: plugins, the API and the tests run without Discord. The built-in plugins
 (`plugins/*.js`) are tested against it with the payloads Discord sends.

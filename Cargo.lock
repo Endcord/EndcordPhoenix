@@ -19,6 +19,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "endcord-app"
+version = "0.1.0"
+dependencies = [
+ "endcord-common",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "endcord-common"
 version = "0.1.0"
 dependencies = [

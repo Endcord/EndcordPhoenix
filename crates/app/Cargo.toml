@@ -1,0 +1,16 @@
+[package]
+name = "endcord-app"
+description = "Endcord's control panel: turn plugins on and off, edit their settings, and watch what the loader found, hooked and runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "endcord"
+path = "src/main.rs"
+
+[dependencies]
+endcord-common = { path = "../common" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
