@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -35,6 +35,13 @@ struct Loader {
 
 static LOADER: OnceLock<Loader> = OnceLock::new();
 static FRAME_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+/// Set the first time the frame detour runs, so the log says plainly whether the hook is actually on the live path
+static FRAME_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Up to 16 bytes as space-separated hex, for the log
+fn hex16(bytes: &[u8]) -> String {
+    bytes.iter().take(16).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+}
 
 impl Plugins for EngineThread {
     fn wants(&self, event: &str) -> bool {
@@ -135,8 +142,20 @@ fn init() -> Result<(), ()> {
         match unsafe { Hook::install(code, detour) } {
             Ok(hook) => {
                 FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
+                // Read the patched bytes back from our own image: the log then shows the jump physically landed, so a
+                // later "no frames" can only mean the function is never called on the live path (inlined or not the one).
+                let now = unsafe { std::slice::from_raw_parts(hook.target() as *const u8, code.len().min(16)) };
+                log.info(&format!(
+                    "hooked {name} at {:#x} ({:#x}..{:#x}, {} bytes), trampoline {:#x}; first bytes were [{}], now [{}]",
+                    hook.target(),
+                    function.begin,
+                    function.end,
+                    function.end - function.begin,
+                    hook.original(),
+                    hex16(code),
+                    hex16(now)
+                ));
                 status.hooks.push(HookStatus { name: name.clone(), active: true, problem: None });
-                log.info(&format!("hooked {name}"));
                 hooks.push(hook);
             }
             Err(error) => {
@@ -173,7 +192,14 @@ fn watch() {
             let changed = folder.sync(&loader.engine, &loader.log);
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let counters = loader.stats.snapshot();
-            if changed || ticks.is_multiple_of(5) && counters != status.counters {
+            let counters_changed = counters != status.counters;
+            if changed || (ticks.is_multiple_of(5) && counters_changed) {
+                if counters_changed {
+                    loader.log.info(&format!(
+                        "gateway: {} frames, {} events to plugins, {} replaced, {} dropped",
+                        counters.frames, counters.events, counters.replaced, counters.dropped
+                    ));
+                }
                 status.plugins = folder.statuses();
                 status.counters = counters;
                 status.updated_at = unix_millis(SystemTime::now());
@@ -212,6 +238,9 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
     let replacement = catch_unwind(AssertUnwindSafe(|| {
         let loader = LOADER.get()?;
+        if !FRAME_SEEN.swap(true, Ordering::Relaxed) {
+            loader.log.info("first gateway frame intercepted: the hook is live");
+        }
         let bytes = unsafe { frame_bytes(data) }?;
         if matches!(gateway::peek(bytes), gateway::Peek::Event("READY"))
             && let Some(user) = gateway::ready_user(bytes)
@@ -253,4 +282,31 @@ unsafe fn main_image() -> Option<&'static [u8]> {
         at = info.BaseAddress as usize + info.RegionSize;
     }
     Some(unsafe { std::slice::from_raw_parts(base as *const u8, size) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_bytes_reads_both_shapes() {
+        let data = b"{\"t\":null}".to_vec();
+        // Direct (pointer, length)
+        let direct = FrameBytes { first: data.as_ptr() as usize, second: data.len() };
+        assert_eq!(unsafe { frame_bytes(&direct) }, Some(data.as_slice()));
+        // Borrowed: first == 0, second points at the owner's three words [ignored, pointer, length]
+        let words: [usize; 3] = [0xdead, data.as_ptr() as usize, data.len()];
+        let borrowed = FrameBytes { first: 0, second: words.as_ptr() as usize };
+        assert_eq!(unsafe { frame_bytes(&borrowed) }, Some(data.as_slice()));
+        // A null pointer in either shape yields nothing rather than a bad read
+        let empty: [usize; 3] = [0, 0, 0];
+        let null = FrameBytes { first: 0, second: empty.as_ptr() as usize };
+        assert_eq!(unsafe { frame_bytes(&null) }, None);
+    }
+
+    #[test]
+    fn hex16_stops_at_sixteen_bytes() {
+        assert_eq!(hex16(&[0x00, 0xff, 0x25]), "00 ff 25");
+        assert_eq!(hex16(&[0xab; 20]).split(' ').count(), 16);
+    }
 }

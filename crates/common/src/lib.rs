@@ -113,6 +113,21 @@ impl Config {
     pub fn enabled(&self, plugin: &str) -> bool {
         self.plugins.get(plugin).copied().unwrap_or(false)
     }
+
+    /// Writes a config listing the built-in plugins, all off, when none exists yet, so the folder and the plugin list
+    /// are there for the user to turn on. The app side owns this file; the loader only reads it. Returns whether it
+    /// wrote one.
+    pub fn seed_if_missing(paths: &Paths) -> io::Result<bool> {
+        if paths.config().exists() {
+            return Ok(false);
+        }
+        let mut config = Config::default();
+        for builtin in BUILTIN {
+            config.plugins.insert(builtin.id.to_owned(), false);
+        }
+        config.save(paths)?;
+        Ok(true)
+    }
 }
 
 /// What the loader reports about itself. The app shows it; nothing reads it to decide anything inside Discord.
@@ -251,6 +266,18 @@ mod tests {
         assert!(!Config::load(&paths).enabled("message-logger"));
         fs::write(paths.config(), b"{ not json").unwrap();
         assert_eq!(Config::load(&paths), Config::default());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn seeds_a_default_config_once() {
+        let paths = scratch("seed");
+        assert!(Config::seed_if_missing(&paths).unwrap(), "writes one when none exists");
+        let seeded = Config::load(&paths);
+        assert_eq!(seeded.plugins.len(), BUILTIN.len());
+        assert!(seeded.plugins.values().all(|&on| !on), "every built-in starts off");
+        assert!(seeded.plugins.contains_key("hide-typing"));
+        assert!(!Config::seed_if_missing(&paths).unwrap(), "never overwrites an existing config");
         _ = fs::remove_dir_all(&paths.root);
     }
 

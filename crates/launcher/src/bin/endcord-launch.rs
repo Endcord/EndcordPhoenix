@@ -9,7 +9,7 @@ use std::time::Duration;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
-    use endcord_common::{Paths, Status};
+    use endcord_common::{Config, Paths, Status};
     use endcord_launcher::{Init, Launch, bundled_dll, launch, phoenix_exe, running, stop};
 
     let mut args = std::env::args().skip(1);
@@ -62,6 +62,12 @@ fn main() -> ExitCode {
         eprintln!("endcord.dll isn't next to this program; pass --dll");
         return ExitCode::from(1);
     };
+    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    match Config::seed_if_missing(&paths) {
+        Ok(true) => println!("set up {} with the built-in plugins (all off); turn one on in config.json", paths.root.display()),
+        Ok(false) => {}
+        Err(error) => eprintln!("couldn't write the default config: {error}"),
+    }
     let launched = match launch(&Launch { exe: &exe, dll: &dll, home: home.as_deref(), args: &[], init_timeout: Duration::from_secs(30), dry_run }) {
         Ok(launched) => launched,
         Err(error) => {
@@ -70,7 +76,6 @@ fn main() -> ExitCode {
         }
     };
     println!("Discord pid {}: {:?}", launched.pid, launched.init);
-    let paths = home.map(Paths::at).unwrap_or_else(Paths::discover);
     if let Some(status) = Status::load(&paths).filter(|status| status.pid == launched.pid) {
         println!("state {}, scan {} ms{}", status.state, status.scan_ms, if status.from_cache { " (cached)" } else { "" });
         if let Some(problem) = status.problem {
