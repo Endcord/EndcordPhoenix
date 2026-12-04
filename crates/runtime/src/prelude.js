@@ -192,6 +192,9 @@
                 description: exported.description,
                 authors: Array.isArray(exported.authors) ? exported.authors : [],
                 version: typeof exported.version === "string" ? exported.version : null,
+                category: typeof exported.category === "string" && exported.category ? exported.category.toLowerCase() : "utility",
+                tags: Array.isArray(exported.tags) ? exported.tags.filter(tag => typeof tag === "string" && tag) : [],
+                warning: typeof exported.warning === "string" && exported.warning ? exported.warning : null,
                 settings: schema
             });
         },

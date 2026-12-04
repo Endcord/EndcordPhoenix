@@ -1,12 +1,40 @@
 //! Runs a locator manifest over a whole build: `cargo run --release --example report -- <exe> <manifest.json>`.
 //!
 //! Builds the cross-reference index once, resolves every locator, and prints the single function each found or why it
-//! didn't. Exits non-zero if any locator failed, so it can gate a new build in CI. Reads the files only.
+//! didn't. Gate locators are reported separately: they are optional patches, so their misses don't gate a build.
+//! Exits non-zero if any main locator failed. Reads the files only.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
-use endcord_sigscan::{Image, Layout, Manifest, Outcome, XrefIndex};
+use endcord_sigscan::{Image, Layout, Manifest, Outcome, Resolved, XrefIndex};
+
+fn print_entry(entry: &Resolved<'_>) -> bool {
+    match &entry.outcome {
+        Outcome::Found(function) => {
+            let guessed = if function.guessed { " (guessed bounds)" } else { "" };
+            println!("  ok    {:<28} {:#x}..{:#x}{guessed}", entry.name, function.begin, function.end);
+            true
+        }
+        Outcome::Empty => {
+            println!("  EMPTY {:<28} no constraints", entry.name);
+            false
+        }
+        Outcome::None => {
+            println!("  NONE  {:<28} nothing matched", entry.name);
+            false
+        }
+        Outcome::Many(hits) => {
+            let where_ = hits.iter().take(8).map(|f| format!("{:#x}", f.begin)).collect::<Vec<_>>().join(", ");
+            println!("  MANY  {:<28} {} matched: {where_}", entry.name, hits.len());
+            false
+        }
+        Outcome::Dependency(caller) => {
+            println!("  DEP   {:<28} needs {caller}, which didn't resolve", entry.name);
+            false
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -47,29 +75,27 @@ fn main() -> ExitCode {
     let started = Instant::now();
     let table = image.str_table();
     let resolved = manifest.resolve(&image, &index, &table);
+    let gates = manifest.resolve_gates(&image, &index, &table, &resolved);
     let took = started.elapsed();
-    println!("{} &str in data; {} locator(s) resolved in {took:?}\n", table.len(), resolved.len());
+    println!("{} &str in data; {} locator(s) and {} gate locator(s) resolved in {took:?}\n", table.len(), resolved.len(), gates.len());
 
     let mut failures = 0;
     for entry in &resolved {
-        match &entry.outcome {
-            Outcome::Found(function) => {
-                let guessed = if function.guessed { " (guessed bounds)" } else { "" };
-                println!("  ok    {:<28} {:#x}..{:#x}{guessed}", entry.name, function.begin, function.end);
+        if !print_entry(entry) {
+            failures += 1;
+        }
+    }
+
+    if !gates.is_empty() {
+        println!("\ngates (optional: a miss costs that patch, not the loader)");
+        let mut missed = 0;
+        for entry in &gates {
+            if !print_entry(entry) {
+                missed += 1;
             }
-            Outcome::Empty => {
-                failures += 1;
-                println!("  EMPTY {:<28} no constraints", entry.name);
-            }
-            Outcome::None => {
-                failures += 1;
-                println!("  NONE  {:<28} nothing matched", entry.name);
-            }
-            Outcome::Many(hits) => {
-                failures += 1;
-                let where_ = hits.iter().take(8).map(|f| format!("{:#x}", f.begin)).collect::<Vec<_>>().join(", ");
-                println!("  MANY  {:<28} {} matched: {where_}", entry.name, hits.len());
-            }
+        }
+        if missed > 0 {
+            println!("{missed} gate locator(s) missed");
         }
     }
 

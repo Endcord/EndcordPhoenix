@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use endcord_common::{Config, Paths, Status, plugin_sources, valid_plugin_id, write_atomic};
+use endcord_common::{BUILTIN, Config, Paths, Status, plugin_sources, valid_plugin_id, write_atomic};
 use endcord_runtime::{EngineThread, Host, Options, PluginInfo, StandIn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +27,14 @@ const LOG_LINES: usize = 400;
 
 /// A storage file bigger than this is not sent to the page; the panel shows its size instead
 const DATA_LIMIT: u64 = 4 << 20;
+
+/// The largest plugin file the panel will import. Real plugins are a few tens of KB; this only stops a stray huge file.
+const IMPORT_LIMIT: usize = 256 << 10;
+
+/// Plugins that act on deleted messages or bans. Plugins like these often keep copies of what other people deleted or
+/// hid, so importing one is allowed, but the panel says so once.
+const CONSENT_KEYWORDS: &[&str] = &["MESSAGE_DELETE", "GUILD_BAN_ADD"];
+const CONSENT_NOTE: &str = "This plugin reacts to deleted messages or bans. Plugins like it often keep copies of what other people deleted or hid, so check that you are comfortable with that before you turn it on.";
 
 /// Starter packs: the same shape as the Popular row in the panel. A pack turns its plugins on and leaves the rest alone.
 struct Pack {
@@ -119,6 +127,7 @@ pub fn handle(paths: &Paths, request: &Request) -> Response {
         ("POST", "/api/profile") => act(create_profile(paths, &request.body)),
         ("POST", "/api/profile/apply") => act(apply_profile(paths, &request.body)),
         ("POST", "/api/profile/delete") => act(delete_profile(paths, &request.body)),
+        ("POST", "/api/plugin/import") => import_plugin(paths, &request.body),
         ("POST", "/api/launch") => act(launch(paths)),
         ("POST", "/api/open-home") => act(open_home(paths)),
         ("GET", _) | ("POST", _) => Response::text(404, "not found"),
@@ -427,6 +436,62 @@ fn apply_pack(paths: &Paths, body: &[u8]) -> Result<(), String> {
     config.save(paths).map_err(|error| error.to_string())
 }
 
+/// `My Plugin.js` -> `my-plugin`. Only the characters a plugin id may hold survive, so a file name can't point outside the
+/// plugins folder: `../../evil.js` becomes `evil`.
+fn plugin_id_from_file(name: &str) -> Option<String> {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".js")?;
+    let id: String = stem
+        .chars()
+        .map(|c| if c == ' ' || c == '_' { '-' } else { c })
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .collect();
+    let id = id.trim_matches('-');
+    valid_plugin_id(id).then(|| id.to_owned())
+}
+
+/// Loads a plugin file through the real engine, the way the panel reads every plugin, so a file that would not load is
+/// never written. Returns what the plugin declares about itself.
+fn check_plugin(id: &str, source: &str) -> Result<PluginInfo, String> {
+    let host: Arc<dyn Host> = StandIn::new();
+    let engine = EngineThread::spawn(host, Options::default()).map_err(|error| error.to_string())?;
+    engine.load(id.to_owned(), source.to_owned()).map_err(|error| error.to_string())
+}
+
+/// `{ "name": "My Plugin.js", "source": "...", "overwrite": false }` -> a new plugin file in the plugins folder. It starts
+/// off, because a plugin that isn't in the config is off. Refused: a built-in's name (it would shadow the built-in), a
+/// file that doesn't load, and an existing file unless `overwrite` is set. That last one answers 409 so the page can ask.
+fn import_plugin(paths: &Paths, body: &[u8]) -> Response {
+    let refuse = |status: u16, error: String| Response::json(status, serde_json::to_vec(&json!({ "ok": false, "error": error })).unwrap_or_default());
+    let Ok(value) = serde_json::from_slice::<Value>(body) else { return refuse(400, "the request isn't JSON".into()) };
+    let Some(name) = value.get("name").and_then(Value::as_str) else { return refuse(400, "missing name".into()) };
+    let Some(source) = value.get("source").and_then(Value::as_str) else { return refuse(400, "missing source".into()) };
+    let overwrite = value.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+
+    if source.len() > IMPORT_LIMIT {
+        return refuse(413, format!("{name} is bigger than {} KB. A plugin is a few tens of KB.", IMPORT_LIMIT >> 10));
+    }
+    let Some(id) = plugin_id_from_file(name) else {
+        return refuse(400, format!("{name:?} needs to be a .js file whose name has letters, digits or dashes"));
+    };
+    if BUILTIN.iter().any(|builtin| builtin.id == id.as_str()) {
+        return refuse(400, format!("{id} is a built-in plugin. Save the file under another name."));
+    }
+    let target = paths.plugins().join(format!("{id}.js"));
+    if target.exists() && !overwrite {
+        return refuse(409, format!("{id}.js is already in the plugins folder"));
+    }
+    let info = match check_plugin(&id, source) {
+        Ok(info) => info,
+        Err(error) => return refuse(400, format!("{name} didn't load: {error}")),
+    };
+    if let Err(error) = write_atomic(&target, source.as_bytes()) {
+        return refuse(500, error.to_string());
+    }
+    let note = CONSENT_KEYWORDS.iter().any(|word| source.contains(*word)).then_some(CONSENT_NOTE);
+    Response::json(200, serde_json::to_vec(&json!({ "ok": true, "id": id, "name": info.name, "note": note })).unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Profile {
@@ -681,6 +746,85 @@ mod tests {
         assert!(!host.toasts().is_empty(), "at least the notification plugins raised something");
     }
 
+    /// A minimal plugin, in the same shape as the built-ins
+    const SAMPLE: &str = r#"export default definePlugin({
+        name: "Hello",
+        description: "Says hello.",
+        authors: [{ name: "Me" }],
+        category: "utility",
+        start(ctx) {},
+    });"#;
+
+    fn import_body(name: &str, source: &str, overwrite: bool) -> Vec<u8> {
+        json!({ "name": name, "source": source, "overwrite": overwrite }).to_string().into_bytes()
+    }
+
+    #[test]
+    fn import_adds_a_plugin_that_starts_off_and_shows_in_the_panel() {
+        let paths = scratch("import");
+        let reply = import_plugin(&paths, &import_body("My Hello.JS", SAMPLE, false));
+        assert_eq!(reply.status, 200);
+        let answer: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(answer["id"], "my-hello");
+        assert_eq!(answer["name"], "Hello");
+        assert!(answer["note"].is_null());
+        assert!(paths.plugins().join("my-hello.js").is_file());
+        assert!(!Config::load(&paths).enabled("my-hello"), "an imported plugin starts off");
+
+        let state = state(&paths);
+        let imported = state["plugins"].as_array().unwrap().iter().find(|plugin| plugin["id"] == "my-hello").unwrap();
+        assert_eq!(imported["builtin"], false);
+        assert_eq!(imported["name"], "Hello");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn import_refuses_what_would_not_load_or_would_clobber() {
+        let paths = scratch("import-refuse");
+        // a file that doesn't define a plugin is never written
+        assert_eq!(import_plugin(&paths, &import_body("broken.js", "export default 5;", false)).status, 400);
+        assert!(!paths.plugins().join("broken.js").exists());
+        // not a .js file, and nothing left of the name once cleaned up
+        assert_eq!(import_plugin(&paths, &import_body("notes.txt", SAMPLE, false)).status, 400);
+        assert_eq!(import_plugin(&paths, &import_body("!!!.js", SAMPLE, false)).status, 400);
+        // a built-in's name would shadow the built-in
+        assert_eq!(import_plugin(&paths, &import_body("hide-typing.js", SAMPLE, false)).status, 400);
+        assert!(!paths.plugins().join("hide-typing.js").exists());
+        // too big
+        let huge = format!("{SAMPLE}\n// {}", "x".repeat(IMPORT_LIMIT));
+        assert_eq!(import_plugin(&paths, &import_body("huge.js", &huge, false)).status, 413);
+        // a second import under the same name needs overwrite; the refusal is 409 so the page can ask first
+        assert_eq!(import_plugin(&paths, &import_body("hello.js", SAMPLE, false)).status, 200);
+        assert_eq!(import_plugin(&paths, &import_body("hello.js", SAMPLE, false)).status, 409);
+        assert_eq!(import_plugin(&paths, &import_body("hello.js", SAMPLE, true)).status, 200);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn import_names_become_plugin_ids_that_cannot_leave_the_folder() {
+        assert_eq!(plugin_id_from_file("My Plugin.js").as_deref(), Some("my-plugin"));
+        assert_eq!(plugin_id_from_file("Under_Score.JS").as_deref(), Some("under-score"));
+        assert_eq!(plugin_id_from_file("../../evil.js").as_deref(), Some("evil"));
+        assert_eq!(plugin_id_from_file("C:\\x\\y.js").as_deref(), Some("cxy"));
+        assert_eq!(plugin_id_from_file("-.js"), None);
+        assert_eq!(plugin_id_from_file("plain"), None);
+
+        let paths = scratch("import-traversal");
+        assert_eq!(import_plugin(&paths, &import_body("../../evil.js", SAMPLE, false)).status, 200);
+        assert!(paths.plugins().join("evil.js").is_file(), "the file lands inside the plugins folder");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn imports_that_act_on_deleted_messages_carry_a_note() {
+        let paths = scratch("import-note");
+        let keeper = SAMPLE.replace("start(ctx) {}", r#"start(ctx) { ctx.gateway.on("MESSAGE_DELETE", () => {}); }"#);
+        let reply = import_plugin(&paths, &import_body("keeper.js", &keeper, false));
+        let answer: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert!(answer["note"].as_str().is_some_and(|note| note.contains("deleted")));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
     #[test]
     fn routes_unknown_paths_to_404() {
         let paths = scratch("routes");
@@ -707,6 +851,15 @@ mod tests {
         };
         assert_eq!(handle(&paths, &evil).status, 403);
         assert!(!Config::load(&paths).enabled("hide-typing"), "a cross-site request changes nothing");
+
+        let import = Request {
+            method: "POST".into(),
+            path: "/api/plugin/import".into(),
+            body: import_body("evil.js", SAMPLE, false),
+            origin: Some("https://evil.example".into()),
+        };
+        assert_eq!(handle(&paths, &import).status, 403);
+        assert!(!paths.plugins().join("evil.js").exists(), "a cross-site import writes nothing");
         _ = fs::remove_dir_all(&paths.root);
     }
 }

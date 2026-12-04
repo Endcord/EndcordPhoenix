@@ -22,11 +22,19 @@ export type SettingsSchema = Record<string, SettingDefinition>;
 
 export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]: S[K]["default"] };
 
+export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility";
+
 export interface PluginDefinition<S extends SettingsSchema = {}> {
     name: string;
     description: string;
     authors: Author[];
     version?: string;
+    /** The catalog section this plugin appears under; defaults to `utility` */
+    category?: PluginCategory;
+    /** Free-form labels; the catalog highlights `popular` and `new` */
+    tags?: string[];
+    /** Shown before someone turns this on, when the plugin can surprise them */
+    warning?: string;
     settings?: S;
     /** Everything registered through `ctx` is removed again when the plugin stops */
     start(ctx: PluginContext<S>): void;

@@ -5,6 +5,8 @@ export default definePlugin({
     description: "Hides messages that contain words or patterns you pick.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
+    category: "filters",
+    tags: ["popular"],
     settings: {
         words: { type: "string", default: "", description: "Words to filter, one per line or separated by commas" },
         match: {

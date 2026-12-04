@@ -1,0 +1,17 @@
+{
+  "locators": [
+    {
+      "name": "settings.sections",
+      "uses_str": ["Gift Inventory", "Server Boost", "Activity Privacy"]
+    },
+    {
+      "name": "settings.sidebar",
+      "in_file": "user\\host\\sidebar.rs",
+      "uses_string": ["logout_sidebar_item"]
+    },
+    {
+      "name": "settings.section_view",
+      "in_file": "user\\host\\section.rs"
+    }
+  ]
+}

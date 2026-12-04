@@ -26,6 +26,7 @@ const S = {
     live: localStorage.getItem("endcord.live") !== "off",
     loading: false,
     error: null,
+    importNote: null,
 };
 
 document.documentElement.dataset.theme = S.theme;
@@ -82,7 +83,9 @@ async function api(path, body) {
     let answer = {};
     try { answer = await response.json(); } catch { /* an empty body is fine for some routes */ }
     if (!response.ok || answer.ok === false) {
-        throw new Error(answer.error || `request failed (${response.status})`);
+        const error = new Error(answer.error || `request failed (${response.status})`);
+        error.status = response.status;
+        throw error;
     }
     return answer;
 }
@@ -305,7 +308,11 @@ function renderPlugins() {
     for (const plugin of plugins) counts[plugin.category] = (counts[plugin.category] ?? 0) + 1;
     const categories = ["all", "popular", ...Object.keys(CATEGORY_LABELS).filter(category => counts[category])];
 
+    const note = S.importNote
+        ? `<div class="warnline" style="margin:0 0 14px"><span>⚠</span><span>${esc(S.importNote.name)} is in your plugins and starts off. ${esc(S.importNote.note)}</span><button class="btn small ghost" data-action="dismiss-import" style="margin-left:auto">Dismiss</button></div>`
+        : "";
     return `<div class="page">
+        ${note}
         <div class="toolbar">
             <div class="filters">${categories.map(category => `<button class="chipbtn ${S.category === category ? "on" : ""}" data-action="category" data-category="${attr(category)}">${esc(category === "all" ? "All" : category === "popular" ? "Popular" : CATEGORY_LABELS[category] ?? category)}<span class="n">${counts[category] ?? 0}</span></button>`).join("")}</div>
         </div>
@@ -319,6 +326,7 @@ function renderPlugins() {
             </select>
             <span class="grow" style="flex:1"></span>
             <span class="note">${list.length} shown</span>
+            <button class="btn small" data-action="import">Import plugin…</button>
             <button class="btn small danger" data-action="all-off">Turn all off</button>
         </div>
         ${list.length ? `<div class="plist">${list.map(renderPlugin).join("")}</div>` : `<div class="card"><div class="empty">Nothing matches. Clear the search or pick another category.</div></div>`}
@@ -519,6 +527,11 @@ async function act(action, element) {
             flash("Copied to the clipboard");
         } else if (action === "open-home") {
             await api("/api/open-home", {});
+        } else if (action === "import") {
+            document.getElementById("import-file").click();
+        } else if (action === "dismiss-import") {
+            S.importNote = null;
+            renderPage();
         } else if (action === "reload") {
             await load(true);
             flash("Reloaded");
@@ -528,6 +541,38 @@ async function act(action, element) {
             localStorage.setItem("endcord.theme", S.theme);
             renderPage();
         }
+    } catch (error) {
+        flash(String(error.message || error), true);
+    }
+}
+
+/* ---------- import ---------- */
+
+/* The same limit the panel enforces on the server; a plugin is a few tens of KB. */
+const IMPORT_LIMIT = 256 << 10;
+
+/* Sends the chosen .js file to the plugins folder. A file that is already there is replaced only after the user says so. */
+async function importFile(input) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+        if (!file.name.toLowerCase().endsWith(".js")) throw new Error("Pick a .js plugin file");
+        if (file.size > IMPORT_LIMIT) throw new Error("That file is over 256 KB. A plugin is a few tens of KB.");
+        const source = await file.text();
+        let answer;
+        try {
+            answer = await api("/api/plugin/import", { name: file.name, source });
+        } catch (error) {
+            if (error.status !== 409 || !confirm(`${error.message}\n\nReplace it with this file?`)) throw error;
+            answer = await api("/api/plugin/import", { name: file.name, source, overwrite: true });
+        }
+        S.importNote = answer.note ? { name: answer.name, note: answer.note } : null;
+        S.tab = "plugins";
+        renderChrome();
+        renderPage();
+        flash(`${answer.name} is in your plugins. It starts off until you turn it on.`);
+        await load(true);
     } catch (error) {
         flash(String(error.message || error), true);
     }
@@ -626,6 +671,8 @@ document.getElementById("nav").addEventListener("click", event => {
 });
 
 document.getElementById("theme").addEventListener("click", () => act("theme", document.getElementById("theme")));
+
+document.getElementById("import-file").addEventListener("change", event => importFile(event.target));
 
 document.addEventListener("keydown", event => {
     if (event.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {

@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod tab;
+
 /// Overrides where Endcord keeps its files; the launcher passes it on to Discord
 pub const HOME_VARIABLE: &str = "ENDCORD_HOME";
 
@@ -128,6 +130,19 @@ impl Config {
         config.save(paths)?;
         Ok(true)
     }
+
+    /// Adds built-ins that appeared after this config was written, all off. Returns whether anything was added; the app
+    /// calls this on every start so a new release's plugins show up in the panel without touching the ones already on.
+    pub fn sync_builtins(&mut self) -> bool {
+        let mut changed = false;
+        for builtin in BUILTIN {
+            if !self.plugins.contains_key(builtin.id) {
+                self.plugins.insert(builtin.id.to_owned(), false);
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// What the loader reports about itself. The app shows it; nothing reads it to decide anything inside Discord.
@@ -221,7 +236,58 @@ macro_rules! builtin {
 }
 
 /// The plugins every install has. A user plugin with the same id replaces one.
-pub const BUILTIN: &[Builtin] = builtin!["message-logger", "hide-typing", "keyword-filter", "silent-typing", "no-track", "no-reply-mention", "clear-urls"];
+pub const BUILTIN: &[Builtin] = builtin![
+    "activity-heatmap",
+    "attachment-hider",
+    "avatar-logger",
+    "ban-logger",
+    "boost-logger",
+    "bot-filter",
+    "bulk-delete-logger",
+    "call-logger",
+    "channel-filter",
+    "channel-logger",
+    "clear-urls",
+    "dm-notifier",
+    "edit-tracker",
+    "embed-blocker",
+    "emoji-library",
+    "friend-online",
+    "gateway-inspector",
+    "ghost-ping",
+    "guild-role-logger",
+    "hide-typing",
+    "invite-logger",
+    "keyword-filter",
+    "keyword-notifier",
+    "link-filter",
+    "member-counter",
+    "member-logger",
+    "mention-filter",
+    "mention-notifier",
+    "message-logger",
+    "message-search",
+    "message-stats",
+    "nickname-logger",
+    "pin-tracker",
+    "reaction-tracker",
+    "relationship-notifier",
+    "role-change-logger",
+    "secret-guard",
+    "server-directory",
+    "session-summary",
+    "spam-blocker",
+    "status-tracker",
+    "streamer-shield",
+    "suspicious-links",
+    "thread-logger",
+    "user-filter",
+    "username-logger",
+    "voice-logger",
+    "word-frequency",
+    "zalgo-cleaner",
+    "zero-width-cleaner",
+];
 
 /// Every plugin the loader should know: the built-ins, then `plugins\*.js` (a user file replaces a built-in of the same
 /// id). Unreadable files and invalid ids are skipped.

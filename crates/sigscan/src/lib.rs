@@ -8,7 +8,7 @@ mod xref;
 use std::collections::BTreeSet;
 use std::fmt;
 
-pub use locator::{Locator, Manifest, Outcome, Resolved, resolve_all};
+pub use locator::{Locator, Manifest, Outcome, Resolved, ViaStub, resolve_all};
 pub use pe::{Error, Function, Image, Layout, Section};
 pub use xref::XrefIndex;
 

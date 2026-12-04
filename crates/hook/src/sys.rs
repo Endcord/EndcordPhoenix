@@ -6,8 +6,8 @@ use std::ptr;
 
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_FREE, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
-    VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
+    MEM_COMMIT, MEM_FREE, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+    PAGE_PROTECTION_FLAGS, PAGE_READWRITE, PAGE_WRITECOPY, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -100,13 +100,24 @@ unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), Error> {
     if unsafe { VirtualProtect(at as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
         return Err(Error::Memory("making the function writable"));
     }
+    // Image pages can come back copy-on-write, which is writable. Anything else must not be written, or the copy faults.
+    let writable = unsafe { query(at) }
+        .is_some_and(|info| matches!(info.Protect, PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READWRITE | PAGE_WRITECOPY));
+    if !writable {
+        let mut ignored: PAGE_PROTECTION_FLAGS = 0;
+        unsafe { VirtualProtect(at as *const c_void, bytes.len(), old, &mut ignored) };
+        return Err(Error::Memory("making the function writable"));
+    }
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+    // The patch must read back as written before the protection goes back. If it doesn't, nothing was patched, and the
+    // caller must not treat the function as hooked.
+    let landed = unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) } == bytes;
     let mut ignored: PAGE_PROTECTION_FLAGS = 0;
     unsafe {
         VirtualProtect(at as *const c_void, bytes.len(), old, &mut ignored);
         FlushInstructionCache(GetCurrentProcess(), at as *const c_void, bytes.len());
     }
-    Ok(())
+    if landed { Ok(()) } else { Err(Error::Memory("the patch landing in memory")) }
 }
 
 unsafe fn query(at: usize) -> Option<MEMORY_BASIC_INFORMATION> {

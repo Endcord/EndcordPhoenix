@@ -9,6 +9,8 @@ export default definePlugin({
     description: "Keeps messages others delete on screen, marked as deleted, and shows what edited messages said before.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
+    category: "messages",
+    tags: ["popular"],
     settings: {
         keepDeleted: { type: "boolean", default: true, description: "Keep deleted messages on screen, marked as deleted" },
         showEdits: { type: "boolean", default: true, description: "Show the earlier text under an edited message" },

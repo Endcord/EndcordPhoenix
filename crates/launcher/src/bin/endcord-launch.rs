@@ -1,7 +1,9 @@
-//! Starts Discord Phoenix with Endcord from a terminal: `endcord-launch [--restart] [--plain] [--exe <Discord.exe>]
-//! [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first; `--plain` starts it
-//! without Endcord; `--dry-run` loads and initialises Endcord in a Discord that never runs, then ends it, to check a
-//! build while the real one keeps running. Prints what the loader said and its status.
+//! Starts Discord Phoenix with Endcord from a terminal: `endcord-launch [--restart] [--plain] [--no-panel] [--panel-only]
+//! [--exe <Discord.exe>] [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first;
+//! `--plain` starts it without Endcord; `--no-panel` leaves the control panel alone; `--panel-only` starts just the panel
+//! in the tray; `--dry-run` loads and initialises Endcord in a Discord that never runs, then ends it, to check a build
+//! while the real one keeps running. Prints what the loader said and its status. Unless told otherwise, the panel is
+//! started in the tray when Discord is up.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,13 +15,15 @@ fn main() -> ExitCode {
     use endcord_launcher::{Init, Launch, bundled_dll, launch, phoenix_exe, running, stop};
 
     let mut args = std::env::args().skip(1);
-    let (mut restart, mut plain, mut dry_run) = (false, false, false);
+    let (mut restart, mut plain, mut dry_run, mut no_panel, mut panel_only) = (false, false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--restart" => restart = true,
             "--plain" => plain = true,
             "--dry-run" => dry_run = true,
+            "--no-panel" => no_panel = true,
+            "--panel-only" => panel_only = true,
             "--exe" => exe = args.next().map(PathBuf::from),
             "--dll" => dll = args.next().map(PathBuf::from),
             "--home" => home = args.next().map(PathBuf::from),
@@ -28,6 +32,12 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    if panel_only {
+        _ = Config::seed_if_missing(&paths);
+        start_panel(&paths.root);
+        return ExitCode::SUCCESS;
     }
     let Some(exe) = exe.or_else(phoenix_exe) else {
         eprintln!("Discord Phoenix isn't installed where its installer puts it; pass --exe");
@@ -76,6 +86,9 @@ fn main() -> ExitCode {
         }
     };
     println!("Discord pid {}: {:?}", launched.pid, launched.init);
+    if !no_panel && !dry_run {
+        start_panel(&paths.root);
+    }
     if let Some(status) = Status::load(&paths).filter(|status| status.pid == launched.pid) {
         println!("state {}, scan {} ms{}", status.state, status.scan_ms, if status.from_cache { " (cached)" } else { "" });
         if let Some(problem) = status.problem {
@@ -92,4 +105,17 @@ fn main() -> ExitCode {
 fn main() -> ExitCode {
     eprintln!("Endcord Native's launcher runs on Windows");
     ExitCode::from(1)
+}
+
+/// Starts the control panel next to this program in the tray. A panel that is already running makes the new process
+/// leave immediately, so this is safe to call on every launch.
+#[cfg(windows)]
+fn start_panel(home: &std::path::Path) {
+    let Some(panel) = std::env::current_exe().ok().map(|exe| exe.with_file_name("endcord.exe")).filter(|exe| exe.is_file()) else {
+        return;
+    };
+    match std::process::Command::new(&panel).arg("--hidden").arg("--home").arg(home).spawn() {
+        Ok(_) => println!("control panel in the tray: Ctrl+Shift+E"),
+        Err(error) => eprintln!("couldn't start the control panel: {error}"),
+    }
 }

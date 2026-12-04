@@ -14,11 +14,14 @@ use endcord_sigscan::{Image, Layout};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
 
+#[cfg(gate)]
+use crate::gate;
 use crate::gateway::{self, Plugins, Stats};
 use crate::host::PhoenixHost;
 use crate::log::{Log, unix_millis};
 use crate::plugins::Plugins as PluginFolder;
 use crate::scan;
+use crate::settings;
 
 /// Everything the hook and the watcher share, set once by init
 struct Loader {
@@ -37,6 +40,22 @@ static LOADER: OnceLock<Loader> = OnceLock::new();
 static FRAME_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// Set the first time the frame detour runs, so the log says plainly whether the hook is actually on the live path
 static FRAME_SEEN: AtomicBool = AtomicBool::new(false);
+/// How often the frame detour has been entered at all, whether or not the loader is up yet
+static FRAME_ENTERED: AtomicUsize = AtomicUsize::new(0);
+/// Set in init, so the detour can log its counter before `LOADER` exists
+static FRAME_LOG: OnceLock<Arc<Log>> = OnceLock::new();
+
+/// The memory region at `address`, for the log: where it starts, its size, state, protection and type
+fn describe_region(address: usize) -> String {
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+    if unsafe { VirtualQuery(address as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+        return "VirtualQuery failed".into();
+    }
+    format!(
+        "base {:#x}, allocation {:#x}, region {:#x} bytes, state {:#x}, protect {:#x}, type {:#x}",
+        info.BaseAddress as usize, info.AllocationBase as usize, info.RegionSize, info.State, info.Protect, info.Type
+    )
+}
 
 /// Up to 16 bytes as space-separated hex, for the log
 fn hex16(bytes: &[u8]) -> String {
@@ -70,6 +89,7 @@ fn init() -> Result<(), ()> {
     }
     let paths = Paths::discover();
     let log = Arc::new(Log::open(&paths.log()));
+    _ = FRAME_LOG.set(log.clone());
     let started = SystemTime::now();
     log.info(&format!("Endcord Native {} in Discord (pid {})", env!("CARGO_PKG_VERSION"), std::process::id()));
 
@@ -116,9 +136,14 @@ fn init() -> Result<(), ()> {
         }
     };
     status.locators = located.statuses.clone();
+    status.locators.extend(located.gate_statuses.iter().cloned());
     status.scan_ms = located.millis;
     status.from_cache = located.from_cache;
     log.info(&format!("located {} function(s) in {} ms{}", located.functions.len(), located.millis, if located.from_cache { " (cached)" } else { "" }));
+    // The gate is its own folder (`src/gate`): present, it is opened here; delete the folder and this call — and the
+    // gate — compile out, since `build.rs` only sets `cfg(gate)` when the folder is there.
+    #[cfg(gate)]
+    gate::open(bytes.as_ptr() as usize, &located, &log, &mut status);
 
     let host = Arc::new(PhoenixHost::new(paths.clone(), log.clone()));
     let engine = match EngineThread::spawn(host.clone(), Options::default()) {
@@ -139,15 +164,19 @@ fn init() -> Result<(), ()> {
             "gateway.frame" => on_frame as *const () as usize,
             _ => continue,
         };
+        let before = describe_region(code.as_ptr() as usize);
         match unsafe { Hook::install(code, detour) } {
             Ok(hook) => {
+                log.info(&format!("{name} region before the write: {before}; after: {}", describe_region(hook.target())));
                 FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
                 // Read the patched bytes back from our own image: the log then shows the jump physically landed, so a
                 // later "no frames" can only mean the function is never called on the live path (inlined or not the one).
                 let now = unsafe { std::slice::from_raw_parts(hook.target() as *const u8, code.len().min(16)) };
                 log.info(&format!(
-                    "hooked {name} at {:#x} ({:#x}..{:#x}, {} bytes), trampoline {:#x}; first bytes were [{}], now [{}]",
+                    "hooked {name} at {:#x} (image {:#x}, code slice {:#x}, function {:#x}..{:#x}, {} bytes), trampoline {:#x}; first bytes were [{}], now [{}]",
                     hook.target(),
+                    bytes.as_ptr() as usize,
+                    code.as_ptr() as usize,
                     function.begin,
                     function.end,
                     function.end - function.begin,
@@ -163,6 +192,11 @@ fn init() -> Result<(), ()> {
                 log.error(&format!("couldn't hook {name}: {error}"));
             }
         }
+    }
+
+    if settings::enabled() {
+        // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it.
+        unsafe { settings::install(&image, &log, &mut hooks, &mut status.hooks) };
     }
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };
@@ -236,6 +270,12 @@ unsafe fn frame_bytes<'a>(data: *const FrameBytes) -> Option<&'a [u8]> {
 /// Stands in for Phoenix's gateway frame handler: (out, session, frame bytes, and three more passed through)
 unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const FrameBytes, a4: usize, a5: usize, a6: usize) -> usize {
     let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
+    let entered = FRAME_ENTERED.fetch_add(1, Ordering::Relaxed) + 1;
+    if entered.is_power_of_two()
+        && let Some(log) = FRAME_LOG.get()
+    {
+        log.info(&format!("gateway detour entered {entered} time(s), loader set: {}", LOADER.get().is_some()));
+    }
     let replacement = catch_unwind(AssertUnwindSafe(|| {
         let loader = LOADER.get()?;
         let bytes = unsafe { frame_bytes(data) };

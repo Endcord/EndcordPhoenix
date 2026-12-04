@@ -5,6 +5,8 @@ export default definePlugin({
     description: "Stops showing who is typing, everywhere or only in servers or DMs.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
+    category: "privacy",
+    tags: ["popular"],
     settings: {
         where: {
             type: "select",

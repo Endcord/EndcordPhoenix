@@ -2,14 +2,15 @@
 //!
 //! The manifest is resolved once per Discord build. The answer is cached under the build's fingerprint with the first
 //! bytes of each function, so the next start of the same build skips the scan, and a cache that doesn't match what is
-//! in memory is ignored rather than trusted.
+//! in memory is ignored rather than trusted. Gate locators are optional: a build where one misses still runs the plugin
+//! engine, and only that gate patch stays off.
 
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
 use endcord_common::{LocatorStatus, write_atomic};
-use endcord_sigscan::{Function, Image, Manifest, Outcome, XrefIndex};
+use endcord_sigscan::{Function, Image, Manifest, Outcome, Resolved, XrefIndex};
 use serde::{Deserialize, Serialize};
 
 pub const MANIFEST: &str = include_str!("../../../manifests/phoenix.json");
@@ -17,10 +18,16 @@ pub const MANIFEST: &str = include_str!("../../../manifests/phoenix.json");
 /// How many bytes of each function the cache keeps to check it against memory
 const HEAD: usize = 32;
 
+/// A manifest name and the function it resolved to
+type NamedFunctions = Vec<(String, Function)>;
+
 #[derive(Debug, Clone)]
 pub struct Located {
-    pub functions: Vec<(String, Function)>,
+    pub functions: NamedFunctions,
+    /// The optional gate patches. A miss here costs the gate, not the plugin engine.
+    pub gates: NamedFunctions,
     pub statuses: Vec<LocatorStatus>,
+    pub gate_statuses: Vec<LocatorStatus>,
     pub from_cache: bool,
     pub millis: u64,
 }
@@ -29,6 +36,8 @@ pub struct Located {
 struct Cached {
     manifest: String,
     functions: Vec<CachedFunction>,
+    #[serde(default)]
+    gates: Vec<CachedFunction>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,17 +69,29 @@ pub fn fingerprint(image: &[u8]) -> Option<String> {
     Some(format!("{stamp:08x}-{size:08x}-{checksum:08x}"))
 }
 
-fn read_cache(path: &Path, manifest_hash: &str, image: &Image<'_>) -> Option<Vec<(String, Function)>> {
+fn read_cache(path: &Path, manifest_hash: &str, image: &Image<'_>) -> Option<(NamedFunctions, NamedFunctions)> {
     let cached: Cached = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     if cached.manifest != manifest_hash {
         return None;
     }
-    cached
-        .functions
+    Some((read_cached(cached.functions, image)?, read_cached(cached.gates, image)?))
+}
+
+fn read_cached(entries: Vec<CachedFunction>, image: &Image<'_>) -> Option<NamedFunctions> {
+    entries
         .into_iter()
         .map(|entry| {
             let head = image.read(entry.begin, HEAD)?;
             (hex(head) == entry.head).then_some((entry.name, Function { begin: entry.begin, end: entry.end, guessed: false }))
+        })
+        .collect()
+}
+
+fn write_cached(functions: &[(String, Function)], image: &Image<'_>) -> Option<Vec<CachedFunction>> {
+    functions
+        .iter()
+        .map(|(name, function)| {
+            Some(CachedFunction { name: name.clone(), begin: function.begin, end: function.end, head: hex(image.read(function.begin, HEAD)?) })
         })
         .collect()
 }
@@ -82,47 +103,61 @@ pub fn locate(image: &Image<'_>, cache_dir: &Path, fingerprint: &str) -> Result<
     let manifest_hash = fnv(MANIFEST);
     let cache = cache_dir.join(format!("{fingerprint}.json"));
 
-    if let Some(functions) = read_cache(&cache, &manifest_hash, image)
+    if let Some((functions, gates)) = read_cache(&cache, &manifest_hash, image)
         && functions.len() == manifest.locators.len()
     {
         let statuses = functions.iter().map(|(name, function)| found(name, function)).collect();
-        return Ok(Located { functions, statuses, from_cache: true, millis: started.elapsed().as_millis() as u64 });
+        let gate_statuses = gate_statuses(&manifest, &gates);
+        return Ok(Located { functions, gates, statuses, gate_statuses, from_cache: true, millis: started.elapsed().as_millis() as u64 });
     }
 
     let index = XrefIndex::build(image);
     let table = image.str_table();
     let resolved = manifest.resolve(image, &index, &table);
-    let statuses: Vec<LocatorStatus> = resolved
-        .iter()
-        .map(|entry| match &entry.outcome {
-            Outcome::Found(function) => found(entry.name, function),
-            Outcome::None => missing(entry.name, "nothing in this build matches"),
-            Outcome::Empty => missing(entry.name, "the locator has no constraints"),
-            Outcome::Many(hits) => missing(entry.name, &format!("{} functions match, so none is trusted", hits.len())),
-        })
-        .collect();
+    let statuses: Vec<LocatorStatus> = resolved.iter().map(status).collect();
     let functions: Vec<(String, Function)> =
         resolved.iter().filter_map(|entry| entry.outcome.found().map(|function| (entry.name.to_owned(), function))).collect();
+    let resolved_gates = manifest.resolve_gates(image, &index, &table, &resolved);
+    let gate_statuses: Vec<LocatorStatus> = resolved_gates.iter().map(status).collect();
+    let gates: Vec<(String, Function)> =
+        resolved_gates.iter().filter_map(|entry| entry.outcome.found().map(|function| (entry.name.to_owned(), function))).collect();
     let millis = started.elapsed().as_millis() as u64;
-    let located = Located { functions, statuses, from_cache: false, millis };
+    let located = Located { functions, gates, statuses, gate_statuses, from_cache: false, millis };
     if located.functions.len() != manifest.locators.len() {
         return Err(located);
     }
 
-    let cached = Cached {
-        manifest: manifest_hash,
-        functions: located
-            .functions
-            .iter()
-            .filter_map(|(name, function)| {
-                Some(CachedFunction { name: name.clone(), begin: function.begin, end: function.end, head: hex(image.read(function.begin, HEAD)?) })
-            })
-            .collect(),
-    };
-    if let Ok(json) = serde_json::to_vec_pretty(&cached) {
-        _ = write_atomic(&cache, &json);
+    if let Some(functions) = write_cached(&located.functions, image)
+        && let Some(gates) = write_cached(&located.gates, image)
+    {
+        let cached = Cached { manifest: manifest_hash, functions, gates };
+        if let Ok(json) = serde_json::to_vec_pretty(&cached) {
+            _ = write_atomic(&cache, &json);
+        }
     }
     Ok(located)
+}
+
+fn status(entry: &Resolved<'_>) -> LocatorStatus {
+    match &entry.outcome {
+        Outcome::Found(function) => found(entry.name, function),
+        Outcome::None => missing(entry.name, "nothing in this build matches"),
+        Outcome::Empty => missing(entry.name, "the locator has no constraints"),
+        Outcome::Many(hits) => missing(entry.name, &format!("{} functions match, so none is trusted", hits.len())),
+        Outcome::Dependency(caller) => missing(entry.name, &format!("it needs {caller}, which didn't resolve")),
+    }
+}
+
+/// The gate statuses for a cache hit, where a gate that is absent didn't resolve on the scan that wrote the cache
+fn gate_statuses(manifest: &Manifest, gates: &[(String, Function)]) -> Vec<LocatorStatus> {
+    manifest
+        .gates
+        .iter()
+        .map(|gate| match gates.iter().find(|(name, _)| name == &gate.name) {
+            Some((name, function)) => found(name, function),
+            None => missing(&gate.name, "nothing in this build matches"),
+        })
+        .collect()
 }
 
 fn found(name: &str, function: &Function) -> LocatorStatus {
@@ -135,14 +170,33 @@ fn missing(name: &str, why: &str) -> LocatorStatus {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
     fn the_manifest_parses_and_every_locator_has_a_constraint() {
         let manifest = Manifest::parse(MANIFEST).unwrap();
         assert!(manifest.locators.iter().any(|locator| locator.name == "gateway.frame"));
-        for locator in &manifest.locators {
-            assert!(!locator.uses_str.is_empty() || !locator.uses_string.is_empty() || locator.in_file.is_some(), "{} matches nothing", locator.name);
+        assert!(manifest.gates.iter().any(|locator| locator.name == "client.access.read"));
+        for locator in manifest.locators.iter().chain(&manifest.gates) {
+            assert!(
+                !locator.uses_str.is_empty() || !locator.uses_string.is_empty() || locator.in_file.is_some() || locator.via_stub.is_some(),
+                "{} matches nothing",
+                locator.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_via_stub_names_a_locator_that_resolves_before_it() {
+        let manifest = Manifest::parse(MANIFEST).unwrap();
+        let mut known = BTreeSet::new();
+        for locator in manifest.locators.iter().chain(&manifest.gates) {
+            if let Some(stub) = &locator.via_stub {
+                assert!(known.contains(stub.caller.as_str()), "{} needs {} before it", locator.name, stub.caller);
+            }
+            known.insert(locator.name.as_str());
         }
     }
 

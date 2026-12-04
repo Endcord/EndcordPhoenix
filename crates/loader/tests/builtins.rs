@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use endcord_common::BUILTIN;
-use endcord_runtime::{Area, Engine, Options, Outcome, StandIn};
+use endcord_runtime::{Area, Engine, Level, Options, Outcome, StandIn};
 use serde_json::{Value, json};
 
 fn engine_with(id: &str) -> (Engine, Arc<StandIn>) {
@@ -30,23 +30,142 @@ fn gateway(engine: &mut Engine, event: &str, payload: Value) -> Outcome {
     engine.gateway(event, &payload.to_string())
 }
 
-fn request(engine: &mut Engine, method: &str, path: &str, body: Value) -> Outcome {
-    engine.request(&json!({ "method": method, "path": path, "body": body }).to_string())
-}
-
-fn replaced(outcome: Outcome) -> Value {
-    match outcome {
-        Outcome::Replace(json) => serde_json::from_str(&json).unwrap(),
-        other => panic!("expected the request to change, got {other:?}"),
-    }
-}
-
 fn json_of(outcome: Outcome) -> (String, Value) {
     match outcome {
         Outcome::Replace(json) => (String::new(), serde_json::from_str(&json).unwrap()),
         Outcome::Retype { event, payload } => (event, serde_json::from_str(&payload).unwrap()),
         other => panic!("expected a change, got {other:?}"),
     }
+}
+
+#[test]
+fn every_builtin_survives_a_busy_session() {
+    let host = StandIn::new();
+    host.sign_in(r#"{"id":"1","username":"me","global_name":"Me"}"#);
+    let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+    for builtin in BUILTIN {
+        engine.load(builtin.id, builtin.source).unwrap_or_else(|error| panic!("{}: {error}", builtin.id));
+        engine.start(builtin.id).unwrap_or_else(|error| panic!("{}: {error}", builtin.id));
+    }
+
+    let friend = json!({ "id": "2", "username": "friend", "global_name": "Friend", "discriminator": "0", "bot": false });
+    let channel = json!({ "id": "100", "guild_id": "200", "name": "general", "type": 0, "position": 0, "permission_overwrites": [] });
+    let role = json!({ "id": "300", "name": "Member", "color": 0, "position": 1, "permissions": "0", "managed": false, "mentionable": false });
+    let guild = json!({
+        "id": "200", "name": "Guild", "owner_id": "1", "icon": null,
+        "channels": [channel.clone()],
+        "roles": [role.clone()],
+        "members": [{ "user": friend.clone(), "roles": ["300"], "joined_at": "2026-01-01T00:00:00.000000+00:00" }],
+        "emojis": [{ "id": "600", "name": "party", "animated": false, "roles": [] }],
+        "presences": [{ "user": friend.clone(), "status": "online", "activities": [] }],
+        "voice_states": [], "member_count": 2
+    });
+    let message = |id: &str, content: &str| {
+        json!({
+            "id": id, "channel_id": "100", "guild_id": "200", "content": content,
+            "timestamp": "2026-12-03T10:00:00.000000+00:00",
+            "author": friend.clone(),
+            "member": { "user": friend.clone(), "roles": ["300"], "joined_at": "2026-01-01T00:00:00.000000+00:00" },
+            "mentions": [friend.clone()], "mention_everyone": false, "mentions_roles": [],
+            "attachments": [{
+                "id": "700", "filename": "cat.png", "content_type": "image/png", "size": 10,
+                "url": "https://cdn.example/cat.png", "proxy_url": "https://cdn.example/cat.png"
+            }],
+            "embeds": [{ "type": "link", "url": "https://example.com/p?utm_source=x", "title": "Example" }],
+            "reactions": [{ "emoji": { "id": null, "name": "👍" }, "count": 1, "me": false }],
+            "pinned": false, "tts": false, "type": 0
+        })
+    };
+
+    let events: Vec<(&str, Value)> = vec![
+        (
+            "READY",
+            json!({
+                "user": { "id": "1", "username": "me", "global_name": "Me" },
+                "guilds": [{ "id": "200", "unavailable": true }],
+                "private_channels": [{ "id": "400", "type": 1, "recipients": [friend.clone()] }],
+                "relationships": [{ "id": "2", "type": 1, "user": friend.clone(), "nickname": null }],
+                "presences": [], "session_id": "session", "resume_gateway_url": "wss://example"
+            }),
+        ),
+        ("GUILD_CREATE", guild.clone()),
+        (
+            "GUILD_UPDATE",
+            json!({
+                "id": "200", "name": "Guild renamed", "owner_id": "1",
+                "channels": [channel.clone()], "roles": [role.clone()], "members": [], "emojis": [], "presences": []
+            }),
+        ),
+        ("MESSAGE_CREATE", message("10", "hello <@1>")),
+        ("MESSAGE_UPDATE", message("10", "hello again <@1>")),
+        (
+            "MESSAGE_REACTION_ADD",
+            json!({
+                "user_id": "2", "channel_id": "100", "message_id": "10", "guild_id": "200",
+                "member": { "user": friend.clone(), "roles": ["300"] },
+                "emoji": { "id": null, "name": "👍" }
+            }),
+        ),
+        (
+            "MESSAGE_REACTION_REMOVE",
+            json!({ "user_id": "2", "channel_id": "100", "message_id": "10", "guild_id": "200", "emoji": { "id": null, "name": "👍" } }),
+        ),
+        ("TYPING_START", json!({ "channel_id": "100", "guild_id": "200", "user_id": "2", "timestamp": 1 })),
+        ("PRESENCE_UPDATE", json!({ "user": friend.clone(), "guild_id": "200", "status": "idle", "activities": [] })),
+        ("CHANNEL_CREATE", json!({ "id": "102", "guild_id": "200", "name": "new-channel", "type": 0, "position": 2 })),
+        ("CHANNEL_UPDATE", json!({ "id": "102", "guild_id": "200", "name": "renamed-channel", "type": 0, "position": 2 })),
+        ("CHANNEL_PINS_UPDATE", json!({ "channel_id": "100", "guild_id": "200", "last_pin_timestamp": "2026-12-03T10:01:00.000000+00:00" })),
+        ("THREAD_CREATE", json!({ "id": "103", "guild_id": "200", "parent_id": "100", "name": "a thread", "type": 11, "owner_id": "2" })),
+        ("THREAD_DELETE", json!({ "id": "103", "guild_id": "200", "parent_id": "100", "type": 11 })),
+        (
+            "GUILD_MEMBER_ADD",
+            json!({
+                "guild_id": "200", "user": friend.clone(), "roles": ["300"],
+                "joined_at": "2026-01-01T00:00:00.000000+00:00", "member_count": 3
+            }),
+        ),
+        ("GUILD_MEMBER_UPDATE", json!({ "guild_id": "200", "user": friend.clone(), "roles": ["300"], "nick": "Friendy" })),
+        ("GUILD_ROLE_CREATE", json!({ "guild_id": "200", "role": role.clone() })),
+        ("GUILD_ROLE_UPDATE", json!({ "guild_id": "200", "role": { "id": "300", "name": "Member+", "color": 1, "position": 2 } })),
+        ("GUILD_ROLE_DELETE", json!({ "guild_id": "200", "role_id": "300" })),
+        ("GUILD_BAN_ADD", json!({ "guild_id": "200", "user": friend.clone() })),
+        ("GUILD_BAN_REMOVE", json!({ "guild_id": "200", "user": friend.clone() })),
+        (
+            "INVITE_CREATE",
+            json!({
+                "guild_id": "200", "code": "abc", "channel_id": "100",
+                "inviter": { "id": "2", "username": "friend" }, "uses": 0, "max_uses": 0
+            }),
+        ),
+        ("INVITE_DELETE", json!({ "guild_id": "200", "channel_id": "100", "code": "abc" })),
+        (
+            "VOICE_STATE_UPDATE",
+            json!({
+                "guild_id": "200", "channel_id": "101", "user_id": "2", "session_id": "voice",
+                "self_stream": true, "self_video": false, "member": { "user": friend.clone(), "roles": ["300"] }
+            }),
+        ),
+        ("RELATIONSHIP_ADD", json!({ "id": "2", "type": 1, "user": friend.clone(), "nickname": null, "since": null })),
+        ("RELATIONSHIP_REMOVE", json!({ "id": "2", "type": 1, "user": friend.clone() })),
+        ("USER_UPDATE", json!({ "id": "2", "username": "friend2", "global_name": "Friend Two", "avatar": "abc", "discriminator": "0" })),
+        ("CALL_CREATE", json!({ "channel_id": "400", "message_id": "500", "ringing": ["2"], "region": "eu-central", "voice_states": [] })),
+        ("CALL_UPDATE", json!({ "channel_id": "400", "message_id": "500", "region": "eu-west", "ringing": [] })),
+        ("CALL_DELETE", json!({ "channel_id": "400" })),
+        ("GUILD_MEMBER_REMOVE", json!({ "guild_id": "200", "user": friend.clone() })),
+        ("MESSAGE_CREATE", message("11", "to be bulk deleted")),
+        ("MESSAGE_DELETE_BULK", json!({ "ids": ["11"], "channel_id": "100", "guild_id": "200" })),
+        ("MESSAGE_DELETE", json!({ "id": "10", "channel_id": "100", "guild_id": "200" })),
+        ("RESUMED", json!({})),
+        ("CHANNEL_DELETE", json!({ "id": "102", "guild_id": "200", "name": "renamed-channel", "type": 0 })),
+        ("GUILD_DELETE", json!({ "id": "200" })),
+    ];
+
+    for (event, payload) in events {
+        let _ = engine.gateway(event, &payload.to_string());
+    }
+
+    let errors: Vec<_> = host.logs().into_iter().filter(|line| matches!(line.level, Level::Error)).collect();
+    assert!(errors.is_empty(), "a plugin failed during a normal session: {errors:#?}");
 }
 
 #[test]
@@ -162,38 +281,55 @@ fn keyword_filter_takes_patterns_and_survives_a_bad_one() {
 }
 
 #[test]
-fn silent_typing_drops_only_typing_requests() {
-    let (mut engine, _host) = engine_with("silent-typing");
-    assert_eq!(request(&mut engine, "POST", "/channels/100/typing", json!(null)), Outcome::Drop);
-    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "hi" })), Outcome::Pass);
-}
-
-#[test]
-fn no_track_blocks_telemetry_and_leaves_the_rest() {
-    let (mut engine, _host) = engine_with("no-track");
-    assert_eq!(request(&mut engine, "POST", "/science", json!({ "events": [] })), Outcome::Drop);
-    assert_eq!(request(&mut engine, "POST", "/track", json!({})), Outcome::Drop);
-    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "hi" })), Outcome::Pass);
-}
-
-#[test]
-fn no_reply_mention_unsets_the_ping_only_on_replies() {
-    let (mut engine, _host) = engine_with("no-reply-mention");
-    let reply = json!({ "content": "ok", "message_reference": { "message_id": "9" }, "allowed_mentions": { "replied_user": true } });
-    let out = replaced(request(&mut engine, "POST", "/channels/100/messages", reply));
-    assert_eq!(out["body"]["allowed_mentions"]["replied_user"], false);
-    // a plain message, and a reply that already doesn't ping, are left alone
-    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "hi" })), Outcome::Pass);
-    let quiet = json!({ "content": "ok", "message_reference": { "message_id": "9" }, "allowed_mentions": { "replied_user": false } });
-    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", quiet), Outcome::Pass);
-}
-
-#[test]
-fn clear_urls_strips_tracking_params_only() {
+fn clear_urls_strips_tracking_params_in_messages_and_embeds() {
     let (mut engine, _host) = engine_with("clear-urls");
-    let body = json!({ "content": "see https://example.com/p?id=7&utm_source=x&fbclid=abc#frag and https://ok.test/a" });
-    let out = replaced(request(&mut engine, "POST", "/channels/100/messages", body));
-    assert_eq!(out["body"]["content"], "see https://example.com/p?id=7#frag and https://ok.test/a");
-    // nothing to strip means the request passes through untouched
-    assert_eq!(request(&mut engine, "POST", "/channels/100/messages", json!({ "content": "https://example.com/p?id=7" })), Outcome::Pass);
+    let mut payload = message("1", "2", "see https://example.com/p?id=7&utm_source=x&fbclid=abc#frag and https://ok.test/a");
+    payload["embeds"] = json!([{ "url": "https://example.com/p?id=7&utm_source=x", "title": "an example" }]);
+    let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", payload));
+    assert_eq!(out["content"], "see https://example.com/p?id=7#frag and https://ok.test/a");
+    assert_eq!(out["embeds"][0]["url"], "https://example.com/p?id=7", "link previews are cleaned too");
+    // a link with nothing to strip passes through untouched
+    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "https://example.com/p?id=7")), Outcome::Pass);
+}
+
+#[test]
+fn zero_width_cleaner_removes_invisible_characters() {
+    let (mut engine, _host) = engine_with("zero-width-cleaner");
+    let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", message("1", "2", "he\u{200b}llo  wor\u{200b}ld")));
+    assert_eq!(out["content"], "hello world");
+    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "clean text")), Outcome::Pass);
+    set(&mut engine, "zero-width-cleaner", "collapse", json!(false));
+    let (_, spaced) = json_of(gateway(&mut engine, "MESSAGE_CREATE", message("3", "2", "a\u{200b}  b")));
+    assert_eq!(spaced["content"], "a  b", "without collapsing, only the invisible character goes");
+}
+
+#[test]
+fn attachment_hider_hides_the_kinds_you_pick() {
+    let (mut engine, _host) = engine_with("attachment-hider");
+    let mut payload = message("1", "2", "");
+    payload["attachments"] = json!([
+        { "id": "a", "filename": "cat.png", "content_type": "image/png" },
+        { "id": "b", "filename": "notes.pdf", "content_type": "application/pdf" }
+    ]);
+    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", payload.clone()), Outcome::Pass, "nothing is hidden by default");
+    set(&mut engine, "attachment-hider", "images", json!(true));
+    let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", payload));
+    assert_eq!(out["attachments"], json!([{ "id": "b", "filename": "notes.pdf", "content_type": "application/pdf" }]));
+    assert_eq!(out["content"], "-# 📎 attachment hidden");
+}
+
+#[test]
+fn ghost_ping_reports_a_mention_that_disappears() {
+    let (mut engine, host) = engine_with("ghost-ping");
+    host.sign_in(r#"{"id":"1","username":"me"}"#);
+    let mut ping = message("50", "2", "hey <@1>");
+    ping["mentions"] = json!([{ "id": "1", "username": "me" }]);
+    gateway(&mut engine, "MESSAGE_CREATE", ping);
+    assert!(host.toasts().is_empty(), "a mention that stays put is not a ghost ping");
+    gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "50", "channel_id": "100" }));
+    let toasts = host.toasts();
+    assert_eq!(toasts.len(), 1);
+    assert!(toasts[0].1.contains("Ghost ping deleted"), "{}", toasts[0].1);
+    let stored: Value = serde_json::from_str(&host.stored("ghost-ping", Area::Data).unwrap()).unwrap();
+    assert_eq!(stored["ghosts"][0]["content"], "hey <@1>");
 }

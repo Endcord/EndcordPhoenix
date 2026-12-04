@@ -8,15 +8,28 @@ Electron and web client lives in Endcord/Endcord; nothing here is shared with it
 | Crate | Role | Needs the client |
 |---|---|---|
 | `runtime` | QuickJS plugin engine and the `endcord` API. Talks to the client only through the `Host` trait | no |
-| `sigscan` | Finds code in a client build by strings and code shape, never by fixed offsets. One-pass `XrefIndex`, locators as a JSON manifest, a `report` tool that gates a build | no |
+| `sigscan` | Finds code in a client build by strings, call shape and panic paths, never by fixed offsets. One-pass `XrefIndex`, locators as a JSON manifest, a `report` tool that gates a build | no |
 | `hook` | x86-64 inline hooks for Windows: moves a function's first whole instructions to a trampoline (relative branches and RIP-relative operands fixed up) and writes a jump to the detour. The planner is pure and tested anywhere; installing needs Windows | no |
 | `common` | What the loader inside Discord and the Endcord app share through files: paths, the config, the status report, the built-in plugins. The two sides never talk directly | no |
-| `loader` | The `endcord.dll` loaded into Discord. Finds the manifest's functions in the live image, gates on them, hooks the gateway, and runs `EngineThread` with a Phoenix `Host` | yes |
+| `loader` | The `endcord.dll` loaded into Discord. Finds the manifest's main functions in the live image, refuses the build if any is missing, hooks the gateway, and runs `EngineThread` with a Phoenix `Host` | yes |
 | `launcher` | Starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, then resumes. Ships the `endcord-launch` CLI | barely |
-| `app` | Endcord's control panel: a std-only localhost web server and page to turn plugins on and off, edit settings, and read the loader's status and log. Only reads and writes the `common` file contract. Ships the `endcord` CLI | no |
+| `app` | Endcord's control panel: a native WebView2 window over a std-only localhost server, with a tray icon and a global `Ctrl+Shift+E`, to turn plugins on and off, edit settings, apply packs and profiles, and read the loader's status and log. Only reads and writes the `common` file contract. Ships the `endcord` CLI | no |
 
 `runtime` ships with `StandIn`, a fake client: plugins, the API and the tests run without Discord. The built-in plugins
 (`plugins/*.js`) are tested against it with the payloads Discord sends.
+
+## The panel window
+
+`crates/app` serves the page from a loopback-only server and shows it in its own WebView2 control inside a plain Win32
+frame (`window.rs`). The native window is not a second implementation of the UI: the HTML/CSS/JS in `crates/app/ui` is
+the same page `--browser` opens, and the API behind it is the same file contract. A tray icon keeps it one click away,
+`Ctrl+Shift+E` toggles it from any app, and closing the window hides it rather than quitting. If WebView2 cannot start,
+the panel falls back to the default browser instead of failing. A second `endcord` start posts a message to the open
+window instead of starting a second server.
+
+The launcher starts the panel with `--hidden` after Discord is up, so the tray icon and the shortcut exist without a
+window appearing on every launch. `WebView2Loader.dll` is Microsoft's redistributable loader, vendored under
+`crates/app/vendor` and copied next to the executable by `crates/app/build.rs`.
 
 ## The file contract
 
@@ -39,7 +52,8 @@ missing without breaking the other. `ENDCORD_HOME` overrides the folder, which i
 - **Client binaries only from Discord's own servers.** No reuploads, no offsets in the repo: `sigscan` locators run
   against each build, and CI runs them on every new one.
 - **A locator finds exactly one function or it fails.** Locators are data (a JSON manifest), not code. Several matches
-  is a failure, not a guess, and the loader refuses a build where any locator fails rather than hooking the wrong code.
+  is a failure, not a guess, and the loader refuses a build where any main locator fails rather than hooking the wrong
+  code.
 
 ## Event flow
 
@@ -80,9 +94,11 @@ Endcord were not there. A build we do not recognise gets a plain Discord, never 
 
 ## Phases
 
-1. **Done:** runtime, API, sigscan, the stand-in host, and tests. No client needed.
-2. **Done:** `hook`, `loader`, `launcher`, the gate, the file contract, and the gateway hook. Dropping, replacing and
-   retyping events; three built-in plugins. Verified against the real Phoenix build.
-3. **Next:** the HTTP hook (`ctx.discord.request` and request/response rewriting), and the Endcord app — a window of our
-   own for turning plugins on and editing their settings, with Endcord's own look.
-4. **Later:** installer integration, a plugin catalogue, and the Endcord plugins worth re-implementing.
+1. **Done:** runtime, API, sigscan with call-shape locators, the stand-in host, and tests. No client needed.
+2. **Done:** `hook`, `loader`, `launcher`, the gate, the file contract, and the gateway hook.
+   Dropping, replacing and retyping events; 50 built-in plugins. Verified against the real Phoenix build.
+3. **Done:** the Endcord panel — its own WebView2 window, tray icon, `Ctrl+Shift+E`, plugin settings, packs, profiles,
+   notifications and log — plus a "start Discord with Endcord" button and launcher auto-start.
+4. **Next:** the HTTP hook (`ctx.discord.request` and request/response rewriting), which brings back the outgoing half
+   (silent typing, no track, no reply mention) as real plugins.
+5. **Later:** installer integration, and more of the Endcord plugins worth re-implementing.

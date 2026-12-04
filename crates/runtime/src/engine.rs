@@ -64,8 +64,22 @@ pub struct PluginInfo {
     pub description: String,
     pub authors: Vec<Author>,
     pub version: Option<String>,
+    /// One of Endcord's catalog sections: `messages`, `notifications`, `social`, `servers`, `privacy`, `filters`,
+    /// `data`, `utility`
+    #[serde(default = "default_category")]
+    pub category: String,
+    /// Free-form labels; the catalog reads `popular` and `new`
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Shown in the catalog and the plugin page when a plugin can surprise someone
+    #[serde(default)]
+    pub warning: Option<String>,
     /// The plugin's settings schema, as declared
     pub settings: serde_json::Value,
+}
+
+fn default_category() -> String {
+    "utility".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

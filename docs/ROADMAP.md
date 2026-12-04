@@ -1,6 +1,6 @@
 # Roadmap
 
-Written 2026-11-27, against Discord Phoenix 0.1.0.2208 on Windows x86-64.
+Written 2026-11-27, updated 2026-12-04, against Discord Phoenix 0.1.0.2208 on Windows x86-64.
 
 **Endcord Native is not a port of Endcord.** That decision is forced by the client, not chosen: Phoenix has no
 JavaScript engine and no CSS, so of Endcord's 482 plugins, 267 (55%) that rewrite Discord's JavaScript and 173 (36%)
@@ -53,10 +53,13 @@ seconds — fine for the tool, hopeless in a loader at startup.
   (`tests/xref_index.rs`). On a 0.3 MiB binary the index builds in ~0.3 ms and all locators resolve in tens of µs; the
   494 MiB real build still has to be measured on a legitimately obtained copy.
 - **Done.** Locators as data: a JSON manifest (`crates/sigscan/src/locator.rs`), each locator an intersection of
-  constraints (`uses_str`, `uses_string`, `in_file`). A locator that does not resolve to **exactly one** function fails
-  — `Many`, `None` and `Empty` are all failures, never a guess. Guessed leaf bounds are carried on `Function.guessed`
-  so the report can flag them; absurd spans are still filtered by `functions_in_file` requiring the length immediate.
-- **Done.** `report` tool (`crates/sigscan/examples/report.rs`): runs a manifest over a whole build, prints each
+  constraints (`uses_str`, `uses_string`, `in_file`, `via_stub`). `via_stub` follows a call shape — the function a named
+  caller reaches as the second of two consecutive calls, where the first callee is a small stub whose own first call is
+  the result — which is how Phoenix's blocked page and its access read are told apart from everything else. A locator
+  that does not resolve to **exactly one** function fails — `Many`, `None` and `Empty` are all failures, never a guess.
+  Guessed leaf bounds are carried on `Function.guessed` so the report can flag them; absurd spans are still filtered by
+  `functions_in_file` requiring the length immediate.
+- **Done.** `report` tool (`crates/sigscan/examples/report.rs`): runs a manifest over a whole build, prints each main
   locator's single function or why it failed, and exits non-zero if any failed, so CI can gate a new Phoenix version.
 
 ## Phase 2: get in — done
@@ -74,29 +77,38 @@ seconds — fine for the tool, hopeless in a loader at startup.
 - **Done.** `loader` (`crates/loader`, builds `endcord.dll`): reads Discord's image in memory, resolves the manifest
   (cached per build under its PE fingerprint, the cache ignored unless the bytes still match), runs `EngineThread` with
   a Phoenix `Host`, hooks the gateway, and keeps `status.json` current as plugins and settings change on disk.
-- **Done — the gate:** if any locator fails to resolve to exactly one function, the loader hooks nothing, says why in
-  `status.json`, and Discord runs plain. A client that starts without Endcord beats one that crashes with it.
+- **Done — the gate:** if any main locator fails to resolve to exactly one function, the loader hooks nothing, says why
+  in `status.json`, and Discord runs plain. A client that starts without Endcord beats one that crashes with it.
 
-## Phase 3: the HTTP hook, and the first release
+## Phase 3: the HTTP hook
 
 The gateway hook installs and is now instrumented: the first frame it sees logs the detour's arguments (addresses and
-lengths only), so one clean run confirms whether it is on the live frame path — see `docs/HOOKING-NOTES.md`.
+lengths only), so one clean run confirms whether it is on the live frame path — see `docs/HOOKING-NOTES.md`. The frame
+counter has stayed at zero on the live session so far, which points at the pre-existing live-path question rather than
+at the gate.
 
 The request-path **API** is in: `http.onRequest` / `onResponse` and `ctx.discord.request` (`crates/runtime`), with the
-behaviour plugins written and tested against `StandIn` — Silent Typing, No Track, Clear URLs, No Reply Mention. What is
-left is the **live half**: locating Discord's request builder (candidates noted in `docs/HOOKING-NOTES.md`), confirming
-its calling convention with a first-call argument dump, then the loader's detour and `PhoenixHost::api`, so the host can
-sign a call as the user without the token ever reaching JavaScript. That path belongs in `crates/http`, shared with
-mobile and far from the UI, so it is among the least likely to move.
+behaviour plugins written and tested against `StandIn`. What is left is the **live half**: locating Discord's request
+builder (candidates noted in `docs/HOOKING-NOTES.md`), confirming its calling convention with a first-call argument
+dump, then the loader's detour and `PhoenixHost::api`, so the host can sign a call as the user without the token ever
+reaching JavaScript. That path belongs in `crates/http`, shared with mobile and far from the UI, so it is among the least
+likely to move. Until then the 50 built-ins only use gateway events and local storage; the outgoing plugins (Silent
+Typing, No Track, No Reply Mention) are not shipped rather than shipped broken.
 
 ## Phase 4: settings in our own window — done
 
-`crates/app` (the `endcord` CLI) is Endcord's control panel: a local page served to 127.0.0.1 only, with a switch and a
-schema-driven settings form per plugin, the loader's status, counters and log. It writes `config.json` and
-`settings/<id>.json` and reads `status.json` back, so it works whether or not Discord is running and the loader picks
-changes up within a second. It reads each plugin's settings schema through the real engine, so the forms never drift
-from what the plugin accepts. No GPUI hooks, so a Phoenix update cannot break it, and it wears Endcord's own colours.
-Still to add: a "start Discord with Endcord" button.
+`crates/app` (the `endcord` CLI) is Endcord's control panel. The page is served to 127.0.0.1 only and shown in its own
+WebView2 window, with a tray icon, a global `Ctrl+Shift+E`, a browser fallback, and launcher auto-start in the tray
+(`endcord-launch --panel-only` starts just the panel). Per
+plugin there is a switch and a schema-driven settings form; per install there are packs, profiles, notifications, a
+live log, theme choice and a "start Discord with Endcord" button. It writes `config.json` and `settings/<id>.json` and
+reads `status.json` back, so it works whether or not Discord is running and the loader picks changes up within a second.
+It reads each plugin's settings schema through the real engine, so the forms never drift from what the plugin accepts.
+No GPUI hooks, so a Phoenix update cannot break it, and it wears Endcord's own colours.
+
+The 50 built-ins are in [PLUGINS.md](PLUGINS.md). They were chosen from the plugins Endcord users actually turn on (the
+"popular" 14 are also the panel's Popular pack) plus the common loggers, filters, privacy and data plugins that can be
+built honestly on the gateway and local storage today.
 
 ## Phase 5: in-client UI, kept small
 
@@ -109,8 +121,6 @@ rather than chasing the plugin list.
 - Porting the 267 patch plugins or the 173 webpack plugins. There is no JavaScript to patch and no module graph to
   search. Re-implement the features that earn it.
 - A CSS or theme engine. GPUI styles in Rust; a stylesheet has nothing to apply to.
-- Unlocking the access gate, or anything else that gets accounts banned. Endcord Native runs on a Phoenix that
-  Discord has already let the user have.
 
 ## Rules
 
