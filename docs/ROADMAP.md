@@ -1,6 +1,6 @@
 # Roadmap
 
-Written 2026-11-27, updated 2026-12-04, against Discord Phoenix 0.1.0.2208 on Windows x86-64.
+Written 2026-11-27, updated 2026-12-05, against Discord Phoenix 0.1.0.2208 on Windows x86-64.
 
 **Endcord Native is not a port of Endcord.** That decision is forced by the client, not chosen: Phoenix has no
 JavaScript engine and no CSS, so of Endcord's 482 plugins, 267 (55%) that rewrite Discord's JavaScript and 173 (36%)
@@ -110,11 +110,23 @@ The 50 built-ins are in [PLUGINS.md](PLUGINS.md). They were chosen from the plug
 "popular" 14 are also the panel's Popular pack) plus the common loggers, filters, privacy and data plugins that can be
 built honestly on the gateway and local storage today.
 
-## Phase 5: in-client UI, kept small
+## Phase 5: in-client UI, kept small — in progress
 
-Only after the rest is steady. Reading the UI can go through AccessKit's tree; drawing in it means hooking GPUI's
-element tree, which is the most version-fragile thing in this document. Pick a handful of features worth that cost
-rather than chasing the plugin list.
+Written 2026-12-05 from reading the build; Phoenix isn't public, so the live checks wait for it
+([SETTINGS-PAGE.md](SETTINGS-PAGE.md) has the checklist).
+
+- **Done (sidebar):** an "Endcord Settings" group in Discord's User Settings with Endcord, Plugins, Themes and
+  Updater, located by the shape of the code so new builds are mapped again rather than refused. A click opens the
+  control panel on that page.
+- **Done (themes):** Discord's own theme file is repainted before Discord reads it, so a theme applies to the whole
+  client natively. Six built-in themes, user themes as JSON, chosen in the panel.
+- **Experimental (pages in Discord):** the pages drawn with Discord's own switch rows, behind `ENDCORD_NATIVE_PAGE=1`
+  and only on the measured build until its builders can be re-found by shape.
+- **Done (updates):** the panel checks GitHub releases and stages an update; the launcher installs it before starting
+  Discord; a tag publishes the release.
+
+Reading the UI can go through AccessKit's tree; drawing in it hooks GPUI's element tree, which is the most
+version-fragile thing in this document. Pick a handful of features worth that cost rather than chasing the plugin list.
 
 ## Not doing
 
