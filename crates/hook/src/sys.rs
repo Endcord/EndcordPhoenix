@@ -101,8 +101,8 @@ unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), Error> {
         return Err(Error::Memory("making the function writable"));
     }
     // Image pages can come back copy-on-write, which is writable. Anything else must not be written, or the copy faults.
-    let writable = unsafe { query(at) }
-        .is_some_and(|info| matches!(info.Protect, PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READWRITE | PAGE_WRITECOPY));
+    let writable =
+        unsafe { query(at) }.is_some_and(|info| matches!(info.Protect, PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READWRITE | PAGE_WRITECOPY));
     if !writable {
         let mut ignored: PAGE_PROTECTION_FLAGS = 0;
         unsafe { VirtualProtect(at as *const c_void, bytes.len(), old, &mut ignored) };

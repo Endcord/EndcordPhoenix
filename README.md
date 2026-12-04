@@ -75,3 +75,22 @@ Endcord folder and `--port <n>` picks the port.
 
 The panel needs the WebView2 runtime (already installed with Edge on current Windows). `WebView2Loader.dll` is copied
 next to `endcord.exe` at build time; if the window cannot start, the panel falls back to the browser instead of failing.
+
+Pages: **Overview**, **Plugins** (switches, settings, import), **Packs**, **Themes** (built-in and imported colour
+themes, previewed), **Updates** (checks GitHub releases, downloads and stages an update that `endcord-launch` installs
+on its next start), **Notifications**, **Log** and **Settings** (profiles, folders). `--page <name>` opens it on a page.
+
+## Inside Discord
+
+Discord's own **User Settings** sidebar gets an **Endcord Settings** section with **Endcord**, **Plugins**, **Themes**
+and **Updater**, wearing icons from Discord's own set. Clicking one brings the control panel forward on that page;
+Discord stays on the page it was showing. Where those rows go is worked out from the shape of each build's code
+(`crates/loader/src/settings_map.rs`) and cached, so a new Phoenix build is mapped again rather than needing new
+addresses. `ENDCORD_SIDEBAR=0` leaves the sidebar alone. Drawing the pages inside Discord's settings view is
+experimental (`ENDCORD_NATIVE_PAGE=1`); see [docs/SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md).
+
+## Releases
+
+Pushing a tag `vX.Y.Z` (matching the workspace version) runs `.github/workflows/release.yml`: it tests, builds, and
+publishes `endcord-native-windows-x64.zip` with `endcord.dll`, `endcord.exe`, `endcord-launch.exe` and
+`WebView2Loader.dll`. That archive is what the panel's updater downloads.

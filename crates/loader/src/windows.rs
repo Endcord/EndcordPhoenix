@@ -22,6 +22,7 @@ use crate::log::{Log, unix_millis};
 use crate::plugins::Plugins as PluginFolder;
 use crate::scan;
 use crate::settings;
+use crate::theme;
 
 /// Everything the hook and the watcher share, set once by init
 struct Loader {
@@ -44,6 +45,13 @@ static FRAME_SEEN: AtomicBool = AtomicBool::new(false);
 static FRAME_ENTERED: AtomicUsize = AtomicUsize::new(0);
 /// Set in init, so the detour can log its counter before `LOADER` exists
 static FRAME_LOG: OnceLock<Arc<Log>> = OnceLock::new();
+
+/// The plugins' names and descriptions for the in-Discord page, when the folder isn't busy (never blocks the UI thread)
+pub(crate) fn plugin_names() -> Option<endcord_common::page::Names> {
+    let loader = LOADER.get()?;
+    let folder = loader.folder.try_lock().ok()?;
+    Some(folder.names())
+}
 
 /// The memory region at `address`, for the log: where it starts, its size, state, protection and type
 fn describe_region(address: usize) -> String {
@@ -194,9 +202,14 @@ fn init() -> Result<(), ()> {
         }
     }
 
+    // The sidebar map and the theme file share one xref index, built only if one of them misses its cache.
+    let lazy = scan::LazyIndex::new(&image);
+    // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it, so the theme
+    // file is rewritten before Discord first parses it.
+    unsafe { theme::install(&lazy, &fingerprint, &paths, &log, &mut status.hooks) };
     if settings::enabled() {
-        // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it.
-        unsafe { settings::install(&image, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
+        // SAFETY: as above.
+        unsafe { settings::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     }
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };

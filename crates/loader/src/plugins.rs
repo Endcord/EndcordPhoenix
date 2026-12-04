@@ -15,6 +15,7 @@ use crate::log::Log;
 struct Known {
     hash: u64,
     name: String,
+    description: String,
     loaded: bool,
     running: bool,
     error: Option<String>,
@@ -70,6 +71,7 @@ impl Plugins {
                     Ok(info) => Known {
                         hash: source_hash,
                         name: info.name,
+                        description: info.description,
                         loaded: true,
                         running: false,
                         error: None,
@@ -81,6 +83,7 @@ impl Plugins {
                         Known {
                             hash: source_hash,
                             name: id.clone(),
+                            description: String::new(),
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
@@ -138,6 +141,11 @@ impl Plugins {
             }
         }
         changed
+    }
+
+    /// Each plugin's display name and description, as the engine read them
+    pub fn names(&self) -> endcord_common::page::Names {
+        self.known.iter().map(|(id, known)| (id.clone(), (known.name.clone(), known.description.clone()))).collect()
     }
 
     pub fn statuses(&self) -> Vec<PluginStatus> {

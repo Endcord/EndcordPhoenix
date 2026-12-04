@@ -1,6 +1,8 @@
 //! Themes: a named set of colours for Discord's own design tokens, the native stand-in for a CSS theme. Phoenix has no
-//! stylesheet, so a theme here is data: token name to colour. The loader maps each token it knows onto Discord's colour
-//! data at startup (see `crates/loader/src/theme.rs`); a token it doesn't know is skipped and reported, never guessed.
+//! stylesheet, so a theme here is data: token name to colour. The loader writes it into Discord's own theme file before
+//! Discord reads it (`theme_patch` says how; `crates/loader/src/theme.rs` does it); a token the build doesn't have is
+//! skipped and reported, never guessed. Besides the friendly tokens below, a theme may set any of Discord's own design
+//! tokens by name (`text-default`, `background-base-lower`, …).
 //!
 //! Built-in themes ship inside Endcord; a user theme is `themes\<id>.json` and replaces a built-in of the same id. The
 //! active theme is `theme` in `config.json`; none means Discord's own colours.
@@ -119,22 +121,30 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// The colours that parse and name a known token, and the problems with the rest
-    pub fn resolved(&self) -> (Vec<(&'static str, Rgba)>, Vec<String>) {
+    /// The colours that parse: Endcord's friendly tokens, and names that look like one of Discord's own design tokens
+    /// (`text-default`, `background-base-lower`; checked against the build when the loader applies the theme). Then
+    /// the problems with the rest.
+    pub fn resolved(&self) -> (Vec<(String, Rgba)>, Vec<String>) {
         let mut good = Vec::new();
         let mut problems = Vec::new();
         for (token, value) in &self.colors {
-            let Some(&(known, _)) = TOKENS.iter().find(|(name, _)| name == token) else {
-                problems.push(format!("{token}: not a token Endcord knows"));
+            let named = TOKENS.iter().any(|(name, _)| name == token) || valid_token_name(token);
+            if !named {
+                problems.push(format!("{token}: not a token name"));
                 continue;
-            };
+            }
             match Rgba::parse(value) {
-                Some(color) => good.push((known, color)),
+                Some(color) => good.push((token.clone(), color)),
                 None => problems.push(format!("{token}: {value:?} isn't a #rrggbb colour")),
             }
         }
         (good, problems)
     }
+}
+
+/// A design-token name: lowercase letters, digits and dashes
+pub fn valid_token_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 96 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !name.starts_with('-')
 }
 
 /// A theme with where it came from, for listing
@@ -420,6 +430,13 @@ mod tests {
     }
 
     #[test]
+    fn the_friendly_tokens_are_the_ones_the_patcher_maps() {
+        let friendly: Vec<&str> = crate::theme_patch::FRIENDLY.iter().map(|(name, _, _)| *name).collect();
+        let tokens: Vec<&str> = TOKENS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(friendly, tokens);
+    }
+
+    #[test]
     fn every_builtin_is_valid() {
         let all = builtins();
         assert!(all.len() >= 5);
@@ -440,12 +457,13 @@ mod tests {
         select(&paths, Some("nord")).unwrap();
         assert_eq!(active(&paths).unwrap().id, "nord");
 
-        let json = r##"{"name":"Mine","colors":{"brand":"#ff00ff","not-a-token":"#000000"}}"##;
+        let json = r##"{"name":"Mine","colors":{"brand":"#ff00ff","Not A Token":"#000000"}}"##;
         let entry = import(&paths, "mine", json, false).unwrap();
         assert!(!entry.builtin);
         assert!(import(&paths, "mine", json, false).is_err(), "no silent overwrite");
         assert!(import(&paths, "../x", json, false).is_err());
-        assert!(import(&paths, "empty", r##"{"colors":{"x":"#000"}}"##, false).is_err());
+        assert!(import(&paths, "empty", r##"{"colors":{"Bad Name":"#000"}}"##, false).is_err());
+        assert!(import(&paths, "raw", r##"{"colors":{"text-default":"#123"}}"##, false).is_ok(), "Discord's own token names are accepted");
         assert!(themes(&paths).iter().any(|entry| entry.id == "mine"));
 
         select(&paths, Some("mine")).unwrap();

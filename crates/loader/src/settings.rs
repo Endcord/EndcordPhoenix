@@ -27,9 +27,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use endcord_common::{HookStatus, Paths};
 use endcord_hook::Hook;
-use endcord_sigscan::{Image, XrefIndex};
+use endcord_sigscan::Image;
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, FlushInstructionCache};
-use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
     VirtualProtect, VirtualQuery,
@@ -37,6 +39,7 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::log::Log;
+use crate::scan::LazyIndex;
 use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
 
 /// `0` leaves Discord's sidebar as it is
@@ -124,7 +127,8 @@ fn now_millis() -> u64 {
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before Discord's main thread runs its code.
-pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    let image = index.image();
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
     IMAGE_BASE.store(image.image_base as usize, Ordering::Relaxed);
@@ -135,7 +139,7 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
         return;
     }
 
-    let map = match map_for(image, fingerprint, paths, log) {
+    let map = match map_for(index, fingerprint, paths, log) {
         Ok(map) => map,
         Err(problem) => {
             log.warn(&format!("settings: the sidebar section is off on this build: {problem}"));
@@ -145,7 +149,11 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
     };
     let first = PREFERRED_FIRST_ID.max(map.max_section_id.saturating_add(1));
     if first as usize + ENTRIES.len() > FLAG_COUNT {
-        statuses.push(HookStatus { name: "settings.sidebar".into(), active: false, problem: Some(format!("Discord's section ids reach {:#x}", map.max_section_id)) });
+        statuses.push(HookStatus {
+            name: "settings.sidebar".into(),
+            active: false,
+            problem: Some(format!("Discord's section ids reach {:#x}", map.max_section_id)),
+        });
         return;
     }
     FIRST_ID.store(first, Ordering::Relaxed);
@@ -166,20 +174,28 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
 
     let listed = unsafe { install_group(image, &map, log) };
     GROUP_ON.store(listed, Ordering::Relaxed);
-    statuses.push(HookStatus { name: "settings.sidebar".into(), active: listed, problem: (!listed).then(|| "the group table couldn't be extended; see the log".into()) });
+    statuses.push(HookStatus {
+        name: "settings.sidebar".into(),
+        active: listed,
+        problem: (!listed).then(|| "the group table couldn't be extended; see the log".into()),
+    });
     if !listed {
         return;
     }
     unsafe { install_flags(image, &map, log) };
 
     if native_requested() {
-        let ready = unsafe { crate::native_page::prepare(image, fingerprint, paths, log) };
+        let ready = unsafe { crate::native_page::prepare(image, fingerprint, &map, first, paths, log) };
+        if let Err(problem) = &ready {
+            log.warn(&format!("settings: the in-Discord page is off, the rows open the control panel: {problem}"));
+        }
         statuses.push(HookStatus { name: "settings.native_page".into(), active: ready.is_ok(), problem: ready.err() });
     }
 }
 
 /// The build's settings map: from the cache when it is there and still checks out, else derived and cached
-fn map_for(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Log) -> Result<SettingsMap, String> {
+fn map_for(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Log) -> Result<SettingsMap, String> {
+    let image = index.image();
     let cache = paths.cache().join(format!("settings-{fingerprint}.json"));
     if let Some(map) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<SettingsMap>(&bytes).ok())
         && map.version == settings_map::MAP_VERSION
@@ -188,10 +204,14 @@ fn map_for(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Log) -> Re
         return Ok(map);
     }
     let started = std::time::Instant::now();
-    let index = XrefIndex::build(image);
-    let table = image.str_table();
-    let map = settings_map::derive(image, &index, &table)?;
-    log.info(&format!("settings: mapped the sidebar in {} ms (load {:#x}, section byte +{:#x})", started.elapsed().as_millis(), map.section_load.0, map.section_offset));
+    let (xrefs, table) = index.get();
+    let map = settings_map::derive(image, xrefs, table)?;
+    log.info(&format!(
+        "settings: mapped the sidebar in {} ms (load {:#x}, section byte +{:#x})",
+        started.elapsed().as_millis(),
+        map.section_load.0,
+        map.section_offset
+    ));
     if let Ok(json) = serde_json::to_vec_pretty(&map) {
         _ = endcord_common::write_atomic(&cache, &json);
     }
@@ -316,6 +336,14 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         unsafe { write_answer(out, ENTRIES[index].label) };
         return out;
     }
+    // While our page is open in Discord the selected section is 0, which no row uses: its label is the page title.
+    if out != 0
+        && id & 0xff == 0
+        && let Some(title) = crate::native_page::title()
+    {
+        unsafe { write_answer(out, title) };
+        return out;
+    }
     let original: Call = unsafe { std::mem::transmute(SECTIONS_ORIGINAL.load(Ordering::Relaxed)) };
     let result = unsafe { original(out, id, c, d, e, f) };
     if out != 0 {
@@ -359,8 +387,10 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
         }
         if current != 0 {
             LAST_REAL.store(current, Ordering::Relaxed);
-        }
-        if let Some(result) = unsafe { crate::native_page::draw(original, out, state, c, d, e, f) } {
+            // A real section is showing, however it got there: our page is no longer open.
+            crate::native_page::close();
+        } else if let Some(result) = unsafe { crate::native_page::draw(out, f) } {
+            // Section 0 while our page is open: draw it. `f` is the view's `&mut Context`.
             return result;
         }
     }
@@ -377,6 +407,11 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     let Some(slot) = section_slot(state) else { return unsafe { original(state, b, c, d, e, f) } };
     let current = unsafe { *slot };
     match entry_index(current) {
+        Some(index) if crate::native_page::open(index) => {
+            // Drawn inside Discord: section 0 is selected (an empty page no row uses) and our page draws over it.
+            unsafe { *slot = 0 };
+            unsafe { original(state, b, c, d, e, f) }
+        }
         Some(index) => {
             let previous = LAST_REAL.load(Ordering::Relaxed);
             unsafe { *slot = previous };
@@ -394,11 +429,8 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     }
 }
 
-/// Opens entry `index`'s page: inside Discord when the native page is ready, else the control panel
+/// Opens entry `index`'s page in the control panel
 fn open_entry(index: usize) {
-    if crate::native_page::open(index) {
-        return;
-    }
     let now = now_millis();
     let last = LAST_OPEN.swap(now, Ordering::Relaxed);
     if now.saturating_sub(last) < OPEN_DEBOUNCE {
@@ -569,7 +601,7 @@ pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
 /// # Safety
 /// Only queries memory; reads nothing at `address`.
 pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
-    if address < 0x1_0000 || address > 0x7fff_ffff_ffff {
+    if !(0x1_0000..=0x7fff_ffff_ffff).contains(&address) {
         return false;
     }
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };

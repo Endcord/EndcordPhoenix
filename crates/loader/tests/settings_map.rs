@@ -55,6 +55,8 @@ fn derives_the_addresses_measured_on_the_installed_build() {
     assert_eq!(map.flag_lea, (0x0028_2ae0, 7));
     assert_eq!(map.section_offset, 0x5d3);
     assert_eq!(map.max_section_id, 0x1d);
+    assert_eq!(map.selected_call, Some((0x0028_29b9, 0x0830_010f)));
+    assert_eq!(map.title, Some((0x0028_966f, 0x0028_9878)));
 }
 
 #[test]
@@ -71,4 +73,45 @@ fn the_borrowed_icons_are_the_ones_measured() {
             assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), flag, "icon flag of section {id:#x}");
         }
     });
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn finds_discords_theme_file() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let index = XrefIndex::build(&image);
+    let table = image.str_table();
+    let text = endcord::theme_locate::locate(&image, &index, &table).unwrap_or_else(|error| panic!("{error}"));
+    println!("theme file at {:#x}, {:#x} bytes; fingerprint {:?}", text.rva, text.length, endcord::scan::fingerprint(&bytes));
+    let (file_bytes, file) = endcord::theme_locate::read(&image, text).unwrap();
+    assert_eq!(file.slots.iter().map(|slot| slot.id.as_str()).collect::<Vec<_>>(), ["dark", "light", "midnight", "darker"]);
+    assert!(file.slots.iter().all(|slot| slot.colors.len() > 500));
+    // Every built-in Endcord theme plans cleanly against the real file, and its friendly tokens all land.
+    for entry in endcord_common::theme::builtins() {
+        let plan = endcord_common::theme_patch::plan(file_bytes, &file, &entry.theme).unwrap();
+        assert!(plan.skipped.is_empty(), "{}: {:?}", entry.id, plan.skipped);
+        assert!(!plan.writes.is_empty());
+        let mut copy = file_bytes.to_vec();
+        endcord_common::theme_patch::apply_to(&mut copy, &plan);
+        assert_eq!(endcord_common::theme_patch::scan(std::str::from_utf8(&copy).unwrap()).unwrap(), file);
+        println!("{}: {} tokens, {} writes", entry.id, plan.tokens_set, plan.writes.len());
+    }
+    if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
+        assert_eq!((text.rva, text.length), (0x16de_b1b8, 0x3_6652));
+    }
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn the_native_page_builders_are_where_they_were_measured() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    if endcord::scan::fingerprint(&bytes).as_deref() != Some(endcord::native_map::MEASURED_BUILD) {
+        println!("not the measured build; the native page stays off there");
+        return;
+    }
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    endcord::native_map::verify(&image).unwrap_or_else(|error| panic!("{error}"));
 }

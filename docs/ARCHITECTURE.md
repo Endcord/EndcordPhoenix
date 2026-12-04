@@ -38,6 +38,21 @@ writes `config.json` (which plugins are on) and `settings/<id>.json`; the loader
 and writes `status.json` (what it found, hooked and runs) and `logs/endcord.log`. Either side can restart, update or be
 missing without breaking the other. `ENDCORD_HOME` overrides the folder, which is how the tests give each run its own.
 
+The same contract carries the newer pieces: `themes/<id>.json` and `theme` in the config (the active colour theme),
+`updates/` (the last update check, and a staged update the launcher installs before it next starts Discord), and
+`panel-request.json` (the page Discord's sidebar asked the panel to show; the loader writes it and starts
+`endcord.exe --page`, and the page follows a fresh request once).
+
+## Discord's settings sidebar
+
+`crates/loader/src/settings_map.rs` finds the sidebar's moving parts by the shape of the code: three functions come from
+`manifests/phoenix-settings.json` (sidebar host, label lookup, section view), and the rest is derived from them — the
+group table and its loop bound, the icon-flag table, the per-id filter (the one small function that tail-jumps to the
+key lookup), the load path and the offset of the selected-section byte (from the small page-switch functions that store
+it and call the load path). Every step is checked, and the result is cached per build. `settings.rs` then adds a group
+to a copy of the table, hooks the filter, label lookup, section view and load path, and on a click on an Endcord row
+puts the previous section back before Discord's load path runs, so no Discord code sees an id it doesn't know.
+
 ## Rules
 
 - **Plugins never see the token.** Requests reach plugins as `{ method, path, query, body }` without headers.

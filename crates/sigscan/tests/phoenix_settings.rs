@@ -12,11 +12,8 @@ use endcord_sigscan::{Image, Layout, Manifest, Outcome, XrefIndex};
 const MANIFEST: &str = include_str!("../../../manifests/phoenix-settings.json");
 
 /// The RVA ranges measured on the build with fingerprint `dc603c93-1ef36000-1ee6c2a8`
-const MEASURED: [(&str, u32, u32); 3] = [
-    ("settings.sections", 0x0830_0137, 0x0830_08ce),
-    ("settings.sidebar", 0x0028_139a, 0x0028_4207),
-    ("settings.section_view", 0x0027_86fb, 0x0027_aacb),
-];
+const MEASURED: [(&str, u32, u32); 3] =
+    [("settings.sections", 0x0830_0137, 0x0830_08ce), ("settings.sidebar", 0x0028_139a, 0x0028_4207), ("settings.section_view", 0x0027_86fb, 0x0027_aacb)];
 
 fn installed_exe() -> std::path::PathBuf {
     if let Some(path) = std::env::var_os("ENDCORD_PHOENIX_EXE") {

@@ -168,6 +168,28 @@ fn missing(name: &str, why: &str) -> LocatorStatus {
     LocatorStatus { name: name.into(), found: None, problem: Some(why.into()) }
 }
 
+/// The image's xref index and `&str` table, built the first time something needs them. The sidebar map and the theme
+/// file share it, and a start where both come from their caches never builds it.
+pub struct LazyIndex<'i, 'a> {
+    image: &'i Image<'a>,
+    cell: std::sync::OnceLock<(XrefIndex, Vec<endcord_sigscan::StrRef>)>,
+}
+
+impl<'i, 'a> LazyIndex<'i, 'a> {
+    pub fn new(image: &'i Image<'a>) -> Self {
+        Self { image, cell: std::sync::OnceLock::new() }
+    }
+
+    pub fn image(&self) -> &'i Image<'a> {
+        self.image
+    }
+
+    pub fn get(&self) -> (&XrefIndex, &[endcord_sigscan::StrRef]) {
+        let (index, table) = self.cell.get_or_init(|| (XrefIndex::build(self.image), self.image.str_table()));
+        (index, table)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

@@ -134,7 +134,9 @@ pub fn handle(paths: &Paths, request: &Request) -> Response {
         ("POST", "/api/theme/import") => import_theme(paths, &request.body),
         ("POST", "/api/theme/delete") => act(delete_theme(paths, &request.body)),
         ("POST", "/api/theme/open-folder") => act(open_folder(&paths.themes())),
-        ("POST", "/api/update/check") => Response::json(200, serde_json::to_vec(&json!({ "ok": true, "check": crate::updater::check(paths) })).unwrap_or_default()),
+        ("POST", "/api/update/check") => {
+            Response::json(200, serde_json::to_vec(&json!({ "ok": true, "check": crate::updater::check(paths) })).unwrap_or_default())
+        }
         ("POST", "/api/update/download") => match crate::updater::download(paths) {
             Ok(staged) => Response::json(200, serde_json::to_vec(&json!({ "ok": true, "staged": staged })).unwrap_or_default()),
             Err(error) => Response::json(400, serde_json::to_vec(&json!({ "ok": false, "error": error })).unwrap_or_default()),
@@ -295,7 +297,8 @@ fn import_theme(paths: &Paths, body: &[u8]) -> Response {
     }
     let lower = name.trim().to_ascii_lowercase();
     let stem = lower.strip_suffix(".json").unwrap_or(&lower);
-    let id: String = stem.chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+    let id: String =
+        stem.chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
     let id = id.trim_matches('-').to_owned();
     if !valid_plugin_id(&id) {
         return refuse(400, format!("{name:?} needs a name with letters, digits or dashes"));
@@ -558,11 +561,8 @@ fn apply_pack(paths: &Paths, body: &[u8]) -> Result<(), String> {
 fn plugin_id_from_file(name: &str) -> Option<String> {
     let lower = name.trim().to_ascii_lowercase();
     let stem = lower.strip_suffix(".js")?;
-    let id: String = stem
-        .chars()
-        .map(|c| if c == ' ' || c == '_' { '-' } else { c })
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
-        .collect();
+    let id: String =
+        stem.chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
     let id = id.trim_matches('-');
     valid_plugin_id(id).then(|| id.to_owned())
 }

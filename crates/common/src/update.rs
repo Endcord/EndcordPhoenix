@@ -135,7 +135,12 @@ impl Release {
 /// The newest usable release from a list (GitHub's `releases` endpoint): drafts are skipped, and pre-releases are
 /// skipped unless `pre` is set
 pub fn newest(releases: &[Release], pre: bool) -> Option<&Release> {
-    releases.iter().filter(|release| !release.draft && (pre || !release.prerelease)).filter_map(|release| release.version().map(|version| (version, release))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, release)| release)
+    releases
+        .iter()
+        .filter(|release| !release.draft && (pre || !release.prerelease))
+        .filter_map(|release| release.version().map(|version| (version, release)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, release)| release)
 }
 
 /// What a check found, for the panel and the in-client page

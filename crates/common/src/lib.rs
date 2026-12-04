@@ -23,9 +23,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod page;
 pub mod request;
 pub mod tab;
 pub mod theme;
+pub mod theme_patch;
 pub mod update;
 
 /// Overrides where Endcord keeps its files; the launcher passes it on to Discord

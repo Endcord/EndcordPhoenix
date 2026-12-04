@@ -1,0 +1,49 @@
+name: Release
+
+# Pushing a tag like v0.2.0 builds the Windows binaries and publishes them as a GitHub release. The control panel's
+# updater looks for exactly this: a release whose tag is a version, with an `endcord-native-windows-x64.zip` holding
+# endcord.dll, endcord.exe, endcord-launch.exe and WebView2Loader.dll at its top level.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the tag matches the workspace version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $version) { throw "tag $tag doesn't match the workspace version $version" }
+      - name: Test
+        run: cargo test --workspace --release
+      - name: Build
+        run: cargo build --release -p endcord-loader -p endcord-launcher -p endcord-app
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "endcord-native-windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($file in "endcord.dll", "endcord.exe", "endcord-launch.exe", "WebView2Loader.dll") {
+            Copy-Item "target/release/$file" $out
+          }
+          Copy-Item README.md, LICENSE $out
+          Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: endcord-native-windows-x64.zip
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

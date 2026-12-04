@@ -21,7 +21,9 @@ const ARCHIVE_LIMIT: u64 = 200 << 20;
 pub fn valid_repository(repository: &str) -> bool {
     let mut parts = repository.split('/');
     let ok = |part: Option<&str>| {
-        part.is_some_and(|part| !part.is_empty() && part.len() <= 100 && part != "." && part != ".." && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        part.is_some_and(|part| {
+            !part.is_empty() && part.len() <= 100 && part != "." && part != ".." && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
     };
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }

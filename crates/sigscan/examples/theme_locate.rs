@@ -60,7 +60,9 @@ fn main() {
             if lea.mnemonic() != Mnemonic::Lea || lea.op0_register() != Register::RDX || !lea.is_ip_rel_memory_operand() {
                 continue;
             }
-            let Some(mov) = pair[1..].iter().find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::R8D && ins.op1_kind() == OpKind::Immediate32) else {
+            let Some(mov) =
+                pair[1..].iter().find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::R8D && ins.op1_kind() == OpKind::Immediate32)
+            else {
                 continue;
             };
             let target = lea.ip_rel_memory_address() as u32;
@@ -95,7 +97,7 @@ fn main() {
         let Some(state) = state else { continue };
         let state_rva = state.ip_rel_memory_address() as u32;
         // the Once state sits right after [Theme; N]
-        if (state_rva - themes_rva) % stride != 0 {
+        if !(state_rva - themes_rva).is_multiple_of(stride) {
             continue;
         }
         let count = (state_rva - themes_rva) / stride;
@@ -117,19 +119,17 @@ fn main() {
             continue;
         }
         let code = decode(&image, function.begin, function.end);
-        if let Some(add) = code.iter().find(|ins| ins.mnemonic() == Mnemonic::Add && ins.op0_register() == Register::RAX && ins.op1_kind() == OpKind::Immediate8to64) {
+        if let Some(add) =
+            code.iter().find(|ins| ins.mnemonic() == Mnemonic::Add && ins.op0_register() == Register::RAX && ins.op1_kind() == OpKind::Immediate8to64)
+        {
             println!("colors(id) wrapper at {:#x}: colours at Theme + {:#x}", function.begin, add.immediate(1));
         }
     }
 
     // 4. The generated name -> &mut u32 lookup: a chain of (lea r8,[name]; mov r9d,len; call eq; ...; add rsi,off)
     let first = themes.first().and_then(|keys| keys.first()).expect("a first key");
-    let mut lookups: Vec<u32> = image
-        .find_string(first)
-        .into_iter()
-        .flat_map(|rva| index.functions_referencing(&image, rva))
-        .map(|function| function.begin)
-        .collect();
+    let mut lookups: Vec<u32> =
+        image.find_string(first).into_iter().flat_map(|rva| index.functions_referencing(&image, rva)).map(|function| function.begin).collect();
     lookups.sort_unstable();
     lookups.dedup();
     for begin in lookups {
@@ -157,7 +157,10 @@ fn main() {
                 }
                 Mnemonic::Sub if ins.op0_register() == Register::RSI => {
                     if let Some((rva, length)) = name.take() {
-                        entries.push((String::from_utf8_lossy(image.read(rva, length as usize).unwrap_or_default()).into_owned(), ins.immediate(1).wrapping_neg()));
+                        entries.push((
+                            String::from_utf8_lossy(image.read(rva, length as usize).unwrap_or_default()).into_owned(),
+                            ins.immediate(1).wrapping_neg(),
+                        ));
                     }
                 }
                 _ => {}
@@ -169,7 +172,9 @@ fn main() {
         let keys = &themes[0];
         let matches = entries.len() == keys.len() && entries.iter().enumerate().all(|(at, (name, offset))| *name == keys[at] && *offset == 4 * at as u64);
         if !matches {
-            for (at, (name, offset)) in entries.iter().enumerate().filter(|(at, (name, offset))| keys.get(*at) != Some(name) || *offset != 4 * *at as u64).take(3) {
+            for (at, (name, offset)) in
+                entries.iter().enumerate().filter(|(at, (name, offset))| keys.get(*at) != Some(name) || *offset != 4 * *at as u64).take(3)
+            {
                 println!("  mismatch at {at}: lookup {name:?} @ {offset:#x}, json {:?}", keys.get(at));
             }
         }

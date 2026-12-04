@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub const MANIFEST: &str = include_str!("../../../manifests/phoenix-settings.json");
 
 /// Bump when the derivation changes, so a cached map from an older loader is redone
-pub const MAP_VERSION: u32 = 1;
+pub const MAP_VERSION: u32 = 2;
 
 /// Every address the sidebar section needs, as RVAs
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,13 @@ pub struct SettingsMap {
     pub section_offset: u32,
     /// The largest section id any group lists, so ours can sit above it
     pub max_section_id: u8,
+    /// For the in-Discord page only (absent: that page stays off). The sidebar's `call` that maps the selected section
+    /// before rows compare against it, and the function it calls.
+    #[serde(default)]
+    pub selected_call: Option<(u32, u32)>,
+    /// The content header builder that titles the page from the selected section
+    #[serde(default)]
+    pub title: Option<(u32, u32)>,
 }
 
 pub const GROUP_STRIDE: u32 = 0x40;
@@ -118,7 +125,11 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
     let loop_bound = bound.ip() as u32;
     let loop_bound_imm = loop_bound + bound.len() as u32 - 4;
     let group_table = code[bound_at + 1..].iter().find_map(lea_target).ok_or("no table load after the group walk bound")?;
-    let table_leas: Vec<(u32, u32)> = code.iter().filter(|instruction| lea_target(instruction) == Some(group_table)).map(|instruction| (instruction.ip() as u32, instruction.len() as u32)).collect();
+    let table_leas: Vec<(u32, u32)> = code
+        .iter()
+        .filter(|instruction| lea_target(instruction) == Some(group_table))
+        .map(|instruction| (instruction.ip() as u32, instruction.len() as u32))
+        .collect();
     if table_leas.is_empty() || table_leas.len() > 4 {
         return Err(format!("the group table is loaded {} times in the sidebar, want 1..=4", table_leas.len()));
     }
@@ -171,6 +182,9 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         return Err(format!("the section view doesn't read the section byte at +{section_offset:#x}"));
     }
 
+    let selected_call = find_selected_call(image, &code, section_offset);
+    let title = find_title(image, index, table, sidebar, sections, section_offset);
+
     Ok(SettingsMap {
         version: MAP_VERSION,
         sidebar,
@@ -188,7 +202,59 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         flag_lea: (flag_rva, flag_len),
         section_offset,
         max_section_id,
+        selected_call,
+        title,
     })
+}
+
+/// Whether `instruction` reads the byte at `[reg+offset]`
+fn reads_section_byte(instruction: &Instruction, offset: u32) -> bool {
+    instruction.op_count() == 2
+        && instruction.op1_kind() == OpKind::Memory
+        && instruction.memory_displacement64() == offset as u64
+        && instruction.memory_index() == Register::None
+        && instruction.memory_size().size() == 1
+}
+
+/// The sidebar's `mov cl, [reg+offset]; …; call map` where `map` is a tiny function: the call that turns the selected
+/// section into the one rows compare against. As (call rva, map rva); None unless there is exactly one.
+fn find_selected_call(image: &Image<'_>, code: &[Instruction], offset: u32) -> Option<(u32, u32)> {
+    let mut found = Vec::new();
+    for (at, instruction) in code.iter().enumerate() {
+        if !(reads_section_byte(instruction, offset) && instruction.op0_register() == Register::CL) {
+            continue;
+        }
+        let Some(call) = code[at + 1..code.len().min(at + 4)].iter().find(|next| next.mnemonic() == Mnemonic::Call) else { continue };
+        let target = call.near_branch_target() as u32;
+        let tiny = image.function_containing(target).is_some_and(|function| function.begin == target && function.end - function.begin < 0x40);
+        if tiny && call.len() == 5 {
+            found.push((call.ip() as u32, target));
+        }
+    }
+    match found[..] {
+        [one] => Some(one),
+        _ => None,
+    }
+}
+
+/// The other `sidebar.rs` function that reads the selected section and asks the label lookup: the content header.
+fn find_title(image: &Image<'_>, index: &XrefIndex, table: &[StrRef], sidebar: (u32, u32), sections: (u32, u32), offset: u32) -> Option<(u32, u32)> {
+    let found: Vec<(u32, u32)> = index
+        .functions_in_file(image, table, r"user\host\sidebar.rs")
+        .into_iter()
+        .map(bounds)
+        .filter(|&function| function != sidebar)
+        .filter(|&function| {
+            decode(image, function).is_ok_and(|code| {
+                code.iter().any(|instruction| reads_section_byte(instruction, offset))
+                    && code.iter().any(|instruction| instruction.mnemonic() == Mnemonic::Call && instruction.near_branch_target() == sections.0 as u64)
+            })
+        })
+        .collect();
+    match found[..] {
+        [one] => Some(one),
+        _ => None,
+    }
 }
 
 /// The one function of under 0x100 bytes whose body ends in `jmp target` and reads a byte through its second
@@ -256,7 +322,8 @@ fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Res
                     && instruction.memory_displacement64() > 0x40
             });
             let Some(store) = store else { continue };
-            let calls_load = code[store..].iter().any(|instruction| instruction.mnemonic() == Mnemonic::Call && instruction.near_branch_target() == load.begin as u64);
+            let calls_load =
+                code[store..].iter().any(|instruction| instruction.mnemonic() == Mnemonic::Call && instruction.near_branch_target() == load.begin as u64);
             if calls_load {
                 offsets.push(code[store].memory_displacement64() as u32);
             }
@@ -273,7 +340,9 @@ fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Res
     let (load, offset, _) = best.ok_or("no page switch stores a section byte and calls a load.rs function")?;
     // The load path itself reads the byte through its first argument.
     let code = decode(image, load)?;
-    if !code.iter().any(|instruction| instruction.memory_displacement64() == offset as u64 && instruction.memory_size().size() == 1 && instruction.op1_kind() == OpKind::Memory) {
+    if !code.iter().any(|instruction| {
+        instruction.memory_displacement64() == offset as u64 && instruction.memory_size().size() == 1 && instruction.op1_kind() == OpKind::Memory
+    }) {
         return Err(format!("the load path at {:#x} doesn't read +{offset:#x}", load.0));
     }
     Ok((load, offset))
