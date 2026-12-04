@@ -8,6 +8,7 @@
 
 mod api;
 mod server;
+mod updater;
 #[cfg(windows)]
 mod window;
 
@@ -19,14 +20,16 @@ use endcord_common::{Config, Paths};
 
 const HELP: &str = "endcord — Endcord's control panel
 
-usage: endcord [--home <dir>] [--port <n>] [--no-open] [--hidden] [--browser]
+usage: endcord [--home <dir>] [--port <n>] [--page <page>] [--no-open] [--hidden] [--browser]
 
 Serves a local page to turn plugins on and off, edit their settings, and watch
 what the loader found, hooked and runs. Binds 127.0.0.1 only.
 
   --no-open   serve without opening a window or browser
   --hidden    open the window in the tray instead of on screen
-  --browser   open the page in the default browser instead of the panel window";
+  --browser   open the page in the default browser instead of the panel window
+  --page      show this page: overview, plugins, packs, themes, updates,
+              notifications, log or settings (Discord's Endcord entries use it)";
 
 fn main() -> ExitCode {
     let mut home: Option<PathBuf> = None;
@@ -34,6 +37,7 @@ fn main() -> ExitCode {
     let mut open = true;
     let mut hidden = false;
     let mut browser = false;
+    let mut page: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -48,6 +52,13 @@ fn main() -> ExitCode {
             "--no-open" => open = false,
             "--hidden" => hidden = true,
             "--browser" => browser = true,
+            "--page" => match args.next() {
+                Some(name) if endcord_common::request::page_named(&name).is_some() => page = Some(name),
+                _ => {
+                    eprintln!("--page needs one of: {}", endcord_common::request::PAGES.join(", "));
+                    return ExitCode::from(2);
+                }
+            },
             "--help" | "-h" => {
                 println!("{HELP}");
                 return ExitCode::SUCCESS;
@@ -57,6 +68,15 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+
+    // A page request is written before anything else, so a panel that is already running picks it up on its next poll
+    // and a new one opens on it.
+    if let Some(page) = &page {
+        let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+        _ = endcord_common::request::request_page(&paths, page, at);
+        hidden = false;
     }
 
     #[cfg(windows)]

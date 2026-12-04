@@ -11,6 +11,9 @@
 //!   status.json          what the loader found, hooked and runs    (loader writes, app reads)
 //!   logs\endcord.log     the loader's log                          (loader writes)
 //!   cache\               locator results per Discord build         (loader)
+//!   themes\<id>.json     themes the user added                     (app writes, loader reads)
+//!   updates\             the last update check and a staged update (app writes, launcher applies)
+//!   panel-request.json   the page Discord's sidebar asked the panel to show (loader writes, app reads)
 //! ```
 
 use std::collections::BTreeMap;
@@ -20,7 +23,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod request;
 pub mod tab;
+pub mod theme;
+pub mod update;
 
 /// Overrides where Endcord keeps its files; the launcher passes it on to Discord
 pub const HOME_VARIABLE: &str = "ENDCORD_HOME";
@@ -99,6 +105,12 @@ pub struct Config {
     pub plugins: BTreeMap<String, bool>,
     /// The Discord.exe to start, if not the usual Phoenix install
     pub discord: Option<String>,
+    /// The active theme's id (`theme::themes`); none means Discord's own colours
+    pub theme: Option<String>,
+    /// Where to look for updates, `owner/name` on GitHub; none means `update::DEFAULT_REPOSITORY`
+    pub update_repository: Option<String>,
+    /// Offer pre-releases as updates too
+    pub prerelease_updates: bool,
 }
 
 impl Config {

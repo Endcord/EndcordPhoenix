@@ -1,0 +1,410 @@
+//! The updater's logic, with no network in it: what a release looks like, whether it is newer than this build, which
+//! of its files is ours, and how a downloaded update is staged and later put in place.
+//!
+//! The control panel fetches the release list and downloads the archive (it owns the network; the loader inside
+//! Discord never does). It unpacks the archive into `updates\staged\` and writes `updates\staged\update.json`. The
+//! launcher applies a staged update on its next start, before Discord or the panel are running, so no file it replaces
+//! is in use; a file that still is (the launcher itself) is renamed aside first, which Windows allows for a running
+//! program, and the leftover is removed on the start after.
+//!
+//! ```text
+//! updates\
+//!   staged\update.json        the version staged and the files in it
+//!   staged\<file>             the new files, flat
+//! ```
+
+use std::cmp::Ordering;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Paths, write_atomic};
+
+/// Where releases are published, from the workspace manifest: `owner/name` on GitHub
+pub const DEFAULT_REPOSITORY: &str = "Endcord/EndcordNative";
+
+/// The files an update may replace. Anything else in an archive is ignored, so a release can't drop arbitrary files
+/// into the install folder.
+pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord.exe", "endcord-launch.exe", "WebView2Loader.dll"];
+
+/// A version as `major.minor.patch`, with an optional pre-release after a dash. A leading `v` is accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    /// Empty for a release; a pre-release sorts before the release with the same numbers
+    pub pre: String,
+}
+
+impl Version {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let text = text.strip_prefix('v').or_else(|| text.strip_prefix('V')).unwrap_or(text);
+        let (numbers, pre) = match text.split_once('-') {
+            Some((numbers, pre)) => (numbers, pre.split('+').next().unwrap_or("").to_owned()),
+            None => (text.split('+').next().unwrap_or(""), String::new()),
+        };
+        let mut parts = numbers.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().map_or(Some(0), |part| part.parse().ok())?;
+        let patch = parts.next().map_or(Some(0), |part| part.parse().ok())?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self { major, minor, patch, pre })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)).then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => self.pre.cmp(&other.pre),
+        })
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if !self.pre.is_empty() {
+            write!(f, "-{}", self.pre)?;
+        }
+        Ok(())
+    }
+}
+
+/// One file of a release, as GitHub's release API lists it
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    #[serde(rename = "browser_download_url")]
+    pub url: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// A release, as GitHub's `releases/latest` (or one entry of `releases`) returns it. Only the fields used are read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub tag_name: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub html_url: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub assets: Vec<Asset>,
+}
+
+impl Release {
+    pub fn version(&self) -> Option<Version> {
+        Version::parse(&self.tag_name)
+    }
+
+    /// The Windows archive of this release: a `.zip` whose name says Windows (or x64) and names Endcord, else the only
+    /// `.zip` there is. None when nothing fits, so a release without a Windows build is reported, not guessed at.
+    pub fn windows_archive(&self) -> Option<&Asset> {
+        let zips: Vec<&Asset> = self.assets.iter().filter(|asset| asset.name.to_ascii_lowercase().ends_with(".zip")).collect();
+        let named = zips.iter().copied().find(|asset| {
+            let name = asset.name.to_ascii_lowercase();
+            name.contains("endcord") && (name.contains("windows") || name.contains("win64") || name.contains("x64") || name.contains("x86_64"))
+        });
+        named.or(if zips.len() == 1 { Some(zips[0]) } else { None })
+    }
+}
+
+/// The newest usable release from a list (GitHub's `releases` endpoint): drafts are skipped, and pre-releases are
+/// skipped unless `pre` is set
+pub fn newest(releases: &[Release], pre: bool) -> Option<&Release> {
+    releases.iter().filter(|release| !release.draft && (pre || !release.prerelease)).filter_map(|release| release.version().map(|version| (version, release))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, release)| release)
+}
+
+/// What a check found, for the panel and the in-client page
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Check {
+    pub current: String,
+    pub latest: Option<String>,
+    pub available: bool,
+    pub notes: Option<String>,
+    pub page: Option<String>,
+    /// The archive to download, when there is one
+    pub archive: Option<Asset>,
+    /// Unix milliseconds
+    pub checked_at: u64,
+    pub problem: Option<String>,
+}
+
+/// Compares the running version with a release
+pub fn compare(current: &str, release: &Release, checked_at: u64) -> Check {
+    let mut check = Check {
+        current: current.to_owned(),
+        latest: Some(release.tag_name.clone()),
+        available: false,
+        notes: release.body.clone(),
+        page: Some(release.html_url.clone()).filter(|page| !page.is_empty()),
+        archive: release.windows_archive().cloned(),
+        checked_at,
+        problem: None,
+    };
+    match (Version::parse(current), release.version()) {
+        (Some(running), Some(latest)) => {
+            check.available = latest > running;
+            if check.available && check.archive.is_none() {
+                check.problem = Some(format!("{} has no Windows archive", release.tag_name));
+            }
+        }
+        (_, None) => check.problem = Some(format!("the release tag {:?} isn't a version", release.tag_name)),
+        (None, _) => check.problem = Some(format!("this build's version {current:?} isn't a version")),
+    }
+    check
+}
+
+/// What `updates\staged\update.json` holds
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Staged {
+    pub version: String,
+    pub files: Vec<String>,
+    /// Unix milliseconds
+    pub staged_at: u64,
+}
+
+impl Paths {
+    pub fn updates(&self) -> PathBuf {
+        self.root.join("updates")
+    }
+
+    pub fn staged(&self) -> PathBuf {
+        self.updates().join("staged")
+    }
+
+    /// The last update check, so the in-client page and the panel show the same answer
+    pub fn update_check(&self) -> PathBuf {
+        self.updates().join("check.json")
+    }
+}
+
+/// The staged update, when there is a complete one
+pub fn staged(paths: &Paths) -> Option<Staged> {
+    let staged: Staged = serde_json::from_slice(&fs::read(paths.staged().join("update.json")).ok()?).ok()?;
+    staged.files.iter().all(|file| UPDATABLE.contains(&file.as_str()) && paths.staged().join(file).is_file()).then_some(staged)
+}
+
+/// Stages the updatable files found in `unpacked` (an unpacked archive, searched one folder deep so an archive with a
+/// top-level folder works). Returns what was staged. Refuses an archive with none of our files.
+pub fn stage(paths: &Paths, unpacked: &Path, version: &str, now: u64) -> io::Result<Staged> {
+    let target = paths.staged();
+    _ = fs::remove_dir_all(&target);
+    fs::create_dir_all(&target)?;
+    let mut files = Vec::new();
+    for name in UPDATABLE {
+        let Some(found) = find_file(unpacked, name, 2) else { continue };
+        fs::copy(&found, target.join(name))?;
+        files.push((*name).to_owned());
+    }
+    if !files.iter().any(|file| file == "endcord.dll") {
+        _ = fs::remove_dir_all(&target);
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the archive has no endcord.dll"));
+    }
+    let staged = Staged { version: version.to_owned(), files, staged_at: now };
+    write_atomic(&target.join("update.json"), &serde_json::to_vec_pretty(&staged).map_err(io::Error::other)?)?;
+    Ok(staged)
+}
+
+fn find_file(folder: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    let direct = folder.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    entries.sort();
+    entries.into_iter().find_map(|sub| find_file(&sub, name, depth - 1))
+}
+
+/// Puts a staged update in place in `install` (the folder holding `endcord-launch.exe` and the rest). A file that is
+/// in use is renamed to `<name>.old` first, which Windows allows for a running program; `.old` files from a previous
+/// apply are removed. The staged folder is removed once every file is in. Returns the version applied, or None when
+/// nothing was staged.
+pub fn apply_staged(paths: &Paths, install: &Path) -> io::Result<Option<String>> {
+    cleanup_old(install);
+    let Some(staged) = staged(paths) else { return Ok(None) };
+    for file in &staged.files {
+        let from = paths.staged().join(file);
+        let to = install.join(file);
+        if to.exists() && fs::copy(&from, &to).is_ok() {
+            continue;
+        }
+        if to.exists() {
+            let aside = install.join(format!("{file}.old"));
+            _ = fs::remove_file(&aside);
+            fs::rename(&to, &aside)?;
+        }
+        fs::copy(&from, &to)?;
+    }
+    _ = fs::remove_dir_all(paths.staged());
+    Ok(Some(staged.version))
+}
+
+/// Removes `.old` files a previous apply left behind; one still in use stays until the next time
+pub fn cleanup_old(install: &Path) {
+    for file in UPDATABLE {
+        _ = fs::remove_file(install.join(format!("{file}.old")));
+    }
+}
+
+pub fn save_check(paths: &Paths, check: &Check) -> io::Result<()> {
+    write_atomic(&paths.update_check(), &serde_json::to_vec_pretty(check).map_err(io::Error::other)?)
+}
+
+pub fn load_check(paths: &Paths) -> Option<Check> {
+    serde_json::from_slice(&fs::read(paths.update_check()).ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> Paths {
+        let root = std::env::temp_dir().join(format!("endcord-update-{name}-{}", std::process::id()));
+        _ = fs::remove_dir_all(&root);
+        Paths::at(root)
+    }
+
+    fn release(tag: &str, assets: &[&str]) -> Release {
+        Release {
+            tag_name: tag.into(),
+            name: None,
+            html_url: format!("https://example.invalid/{tag}"),
+            body: Some("notes".into()),
+            draft: false,
+            prerelease: false,
+            published_at: None,
+            assets: assets.iter().map(|name| Asset { name: (*name).into(), url: format!("https://example.invalid/{name}"), size: 1 }).collect(),
+        }
+    }
+
+    #[test]
+    fn versions_parse_and_order() {
+        let v = |text: &str| Version::parse(text).unwrap();
+        assert_eq!(v("v1.2.3"), Version { major: 1, minor: 2, patch: 3, pre: String::new() });
+        assert_eq!(v("0.2"), v("0.2.0"));
+        assert!(v("0.2.0") > v("0.1.9"));
+        assert!(v("1.0.0") > v("1.0.0-beta.2"));
+        assert!(v("1.0.0-beta.2") > v("1.0.0-beta.1"));
+        assert!(v("0.10.0") > v("0.9.0"), "numeric, not textual");
+        assert_eq!(v("1.0.0+build5"), v("1.0.0"));
+        assert!(Version::parse("nightly").is_none());
+        assert!(Version::parse("1.2.3.4").is_none());
+        assert_eq!(v("v2.0.1-rc.1").to_string(), "2.0.1-rc.1");
+    }
+
+    #[test]
+    fn the_windows_archive_is_picked_by_name_or_alone() {
+        let named = release("v0.2.0", &["endcord-native-linux.tar.gz", "endcord-native-windows-x64.zip", "source.zip"]);
+        assert_eq!(named.windows_archive().unwrap().name, "endcord-native-windows-x64.zip");
+        let alone = release("v0.2.0", &["anything.zip", "checksums.txt"]);
+        assert_eq!(alone.windows_archive().unwrap().name, "anything.zip");
+        let ambiguous = release("v0.2.0", &["a.zip", "b.zip"]);
+        assert!(ambiguous.windows_archive().is_none());
+    }
+
+    #[test]
+    fn a_newer_release_is_available_and_an_older_one_is_not() {
+        let newer = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip"]), 5);
+        assert!(newer.available && newer.problem.is_none());
+        assert_eq!(newer.archive.unwrap().name, "endcord-windows.zip");
+        let same = compare("0.2.0", &release("v0.2.0", &["endcord-windows.zip"]), 5);
+        assert!(!same.available);
+        let no_archive = compare("0.1.0", &release("v0.2.0", &[]), 5);
+        assert!(no_archive.available && no_archive.problem.is_some());
+        let bad_tag = compare("0.1.0", &release("latest", &[]), 5);
+        assert!(!bad_tag.available && bad_tag.problem.is_some());
+    }
+
+    #[test]
+    fn newest_skips_drafts_and_prereleases() {
+        let mut beta = release("v0.3.0-beta.1", &[]);
+        beta.prerelease = true;
+        let mut draft = release("v0.4.0", &[]);
+        draft.draft = true;
+        let list = vec![release("v0.1.0", &[]), release("v0.2.0", &[]), beta, draft];
+        assert_eq!(newest(&list, false).unwrap().tag_name, "v0.2.0");
+        assert_eq!(newest(&list, true).unwrap().tag_name, "v0.3.0-beta.1");
+    }
+
+    #[test]
+    fn github_json_parses() {
+        let json = r#"{"tag_name":"v0.2.0","name":"0.2.0","html_url":"https://github.com/x/y/releases/tag/v0.2.0","body":"Fixes","draft":false,"prerelease":false,"published_at":"2026-12-05T00:00:00Z","assets":[{"name":"endcord-native-windows-x64.zip","browser_download_url":"https://github.com/x/y/releases/download/v0.2.0/a.zip","size":123,"content_type":"application/zip"}],"author":{"login":"x"}}"#;
+        let release: Release = serde_json::from_str(json).unwrap();
+        assert_eq!(release.version().unwrap().to_string(), "0.2.0");
+        assert_eq!(release.windows_archive().unwrap().size, 123);
+    }
+
+    #[test]
+    fn staging_keeps_only_our_files_and_applying_puts_them_in_place() {
+        let paths = scratch("stage");
+        let unpacked = paths.root.join("unpacked").join("endcord-0.2.0");
+        fs::create_dir_all(&unpacked).unwrap();
+        fs::write(unpacked.join("endcord.dll"), b"new dll").unwrap();
+        fs::write(unpacked.join("endcord.exe"), b"new exe").unwrap();
+        fs::write(unpacked.join("evil.bat"), b"nope").unwrap();
+        let staged = stage(&paths, &paths.root.join("unpacked"), "0.2.0", 7).unwrap();
+        assert_eq!(staged.files, vec!["endcord.dll".to_owned(), "endcord.exe".to_owned()]);
+        assert_eq!(super::staged(&paths).unwrap().version, "0.2.0");
+        assert!(!paths.staged().join("evil.bat").exists());
+
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("endcord.dll"), b"old dll").unwrap();
+        assert_eq!(apply_staged(&paths, &install).unwrap().as_deref(), Some("0.2.0"));
+        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"new dll");
+        assert_eq!(fs::read(install.join("endcord.exe")).unwrap(), b"new exe");
+        assert!(!install.join("evil.bat").exists());
+        assert!(super::staged(&paths).is_none(), "the staged folder is gone once applied");
+        assert_eq!(apply_staged(&paths, &install).unwrap(), None, "nothing to apply twice");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn an_archive_without_the_loader_is_refused() {
+        let paths = scratch("refuse");
+        let unpacked = paths.root.join("unpacked");
+        fs::create_dir_all(&unpacked).unwrap();
+        fs::write(unpacked.join("endcord.exe"), b"exe only").unwrap();
+        assert!(stage(&paths, &unpacked, "0.2.0", 1).is_err());
+        assert!(super::staged(&paths).is_none());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_check_round_trips() {
+        let paths = scratch("check");
+        let check = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip"]), 9);
+        save_check(&paths, &check).unwrap();
+        assert_eq!(load_check(&paths), Some(check));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+}

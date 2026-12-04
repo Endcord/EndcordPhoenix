@@ -196,7 +196,7 @@ fn init() -> Result<(), ()> {
 
     if settings::enabled() {
         // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it.
-        unsafe { settings::install(&image, &log, &mut hooks, &mut status.hooks) };
+        unsafe { settings::install(&image, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     }
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };

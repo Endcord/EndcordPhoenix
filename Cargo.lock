@@ -63,6 +63,7 @@ dependencies = [
  "endcord-hook",
  "endcord-runtime",
  "endcord-sigscan",
+ "iced-x86",
  "serde",
  "serde_json",
  "windows-sys",

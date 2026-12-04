@@ -68,6 +68,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    // A staged update goes in now: Discord is closed, so the loader isn't in use. Only for an installed copy (no
+    // `--dll`), so a development build is never overwritten by a release.
+    if dll.is_none() && !dry_run
+        && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    {
+        match endcord_common::update::apply_staged(&paths, &install) {
+            Ok(Some(version)) => println!("updated Endcord to {version}; a control panel that is already open keeps the old version until it restarts"),
+            Ok(None) => {}
+            Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
+        }
+    }
     let Some(dll) = dll.or_else(bundled_dll) else {
         eprintln!("endcord.dll isn't next to this program; pass --dll");
         return ExitCode::from(1);

@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use endcord_common::{BUILTIN, Config, Paths, Status, plugin_sources, valid_plugin_id, write_atomic};
+use endcord_common::{BUILTIN, Config, Paths, Status, plugin_sources, request, theme, update, valid_plugin_id, write_atomic};
 use endcord_runtime::{EngineThread, Host, Options, PluginInfo, StandIn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -130,6 +130,16 @@ pub fn handle(paths: &Paths, request: &Request) -> Response {
         ("POST", "/api/plugin/import") => import_plugin(paths, &request.body),
         ("POST", "/api/launch") => act(launch(paths)),
         ("POST", "/api/open-home") => act(open_home(paths)),
+        ("POST", "/api/theme") => act(select_theme(paths, &request.body)),
+        ("POST", "/api/theme/import") => import_theme(paths, &request.body),
+        ("POST", "/api/theme/delete") => act(delete_theme(paths, &request.body)),
+        ("POST", "/api/theme/open-folder") => act(open_folder(&paths.themes())),
+        ("POST", "/api/update/check") => Response::json(200, serde_json::to_vec(&json!({ "ok": true, "check": crate::updater::check(paths) })).unwrap_or_default()),
+        ("POST", "/api/update/download") => match crate::updater::download(paths) {
+            Ok(staged) => Response::json(200, serde_json::to_vec(&json!({ "ok": true, "staged": staged })).unwrap_or_default()),
+            Err(error) => Response::json(400, serde_json::to_vec(&json!({ "ok": false, "error": error })).unwrap_or_default()),
+        },
+        ("POST", "/api/update/settings") => act(update_settings(paths, &request.body)),
         ("GET", _) | ("POST", _) => Response::text(404, "not found"),
         _ => Response::text(405, "method not allowed"),
     }
@@ -222,8 +232,115 @@ pub fn state(paths: &Paths) -> Value {
         },
         "log": log_tail(paths),
         "toasts": toasts(paths),
+        "themes": themes_state(paths, &config),
+        "update": update_state(paths, &config),
+        "request": request::last_request(paths),
         "generatedAt": now_millis(),
     })
+}
+
+/// The themes, the active one, and the tokens a theme can set
+fn themes_state(paths: &Paths, config: &Config) -> Value {
+    let list: Vec<Value> = theme::themes(paths)
+        .into_iter()
+        .map(|entry| {
+            let (_, problems) = entry.theme.resolved();
+            json!({
+                "id": entry.id,
+                "builtin": entry.builtin,
+                "name": entry.theme.name,
+                "author": entry.theme.author,
+                "description": entry.theme.description,
+                "base": entry.theme.base,
+                "colors": entry.theme.colors,
+                "problems": problems,
+            })
+        })
+        .collect();
+    json!({
+        "active": config.theme,
+        "list": list,
+        "tokens": theme::TOKENS.iter().map(|(name, about)| json!({ "name": name, "about": about })).collect::<Vec<_>>(),
+    })
+}
+
+/// This build's version, where updates come from, the last check, and a staged update waiting for the launcher
+fn update_state(paths: &Paths, config: &Config) -> Value {
+    json!({
+        "current": env!("CARGO_PKG_VERSION"),
+        "repository": crate::updater::repository(config),
+        "prerelease": config.prerelease_updates,
+        "check": update::load_check(paths),
+        "staged": update::staged(paths),
+    })
+}
+
+/// `{ "id": "nord" }` or `{ "id": null }` -> the active theme
+fn select_theme(paths: &Paths, body: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    let id = value.get("id").and_then(Value::as_str);
+    theme::select(paths, id).map_err(|error| error.to_string())
+}
+
+/// `{ "name": "My Theme.json", "source": "{...}", "overwrite": false }` -> a user theme. 409 when it exists, so the page
+/// can ask before replacing it.
+fn import_theme(paths: &Paths, body: &[u8]) -> Response {
+    let refuse = |status: u16, error: String| Response::json(status, serde_json::to_vec(&json!({ "ok": false, "error": error })).unwrap_or_default());
+    let Ok(value) = serde_json::from_slice::<Value>(body) else { return refuse(400, "the request isn't JSON".into()) };
+    let Some(name) = value.get("name").and_then(Value::as_str) else { return refuse(400, "missing name".into()) };
+    let Some(source) = value.get("source").and_then(Value::as_str) else { return refuse(400, "missing source".into()) };
+    let overwrite = value.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+    if source.len() > 64 << 10 {
+        return refuse(413, "a theme file is a few KB; that one is over 64 KB".into());
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".json").unwrap_or(&lower);
+    let id: String = stem.chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+    let id = id.trim_matches('-').to_owned();
+    if !valid_plugin_id(&id) {
+        return refuse(400, format!("{name:?} needs a name with letters, digits or dashes"));
+    }
+    if paths.theme(&id).exists() && !overwrite {
+        return refuse(409, format!("a theme called {id} is already in the themes folder"));
+    }
+    match theme::import(paths, &id, source, true) {
+        Ok(entry) => Response::json(200, serde_json::to_vec(&json!({ "ok": true, "id": entry.id, "name": entry.theme.name })).unwrap_or_default()),
+        Err(error) => refuse(400, error),
+    }
+}
+
+/// `{ "id": "mine" }` -> remove a user theme
+fn delete_theme(paths: &Paths, body: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    let id = value.get("id").and_then(Value::as_str).ok_or("missing id")?;
+    theme::delete(paths, id)
+}
+
+/// `{ "repository": "owner/name" | null, "prerelease": bool }` -> where updates come from
+fn update_settings(paths: &Paths, body: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    let mut config = Config::load(paths);
+    if let Some(repository) = value.get("repository") {
+        match repository.as_str().map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) if crate::updater::valid_repository(text) => config.update_repository = Some(text.to_owned()),
+            Some(text) => return Err(format!("{text:?} isn't owner/name")),
+            None => config.update_repository = None,
+        }
+    }
+    if let Some(pre) = value.get("prerelease").and_then(Value::as_bool) {
+        config.prerelease_updates = pre;
+    }
+    config.save(paths).map_err(|error| error.to_string())
+}
+
+/// Opens a folder of Endcord's home in the file manager, creating it first
+fn open_folder(folder: &std::path::Path) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(not(windows))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(folder).spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
 fn now_millis() -> u64 {

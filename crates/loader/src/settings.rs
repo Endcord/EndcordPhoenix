@@ -1,28 +1,35 @@
-//! An "Endcord Settings" section in Discord's own user-settings sidebar, with the entries a normal client mod offers:
+//! An "Endcord Settings" section in Discord's own user-settings sidebar, with the entries a client mod offers:
 //! Endcord, Plugins, Themes, Updater.
 //!
-//! Off unless `ENDCORD_SIDEBAR_ENTRY` is set, so a normal start is unchanged. The addresses are fixed for the measured
-//! Phoenix build, and every one is checked against the exception table or the instruction bytes before it is used, so a
-//! different build is refused rather than patched blindly. None of this touches Discord's access checks.
+//! On by default; `ENDCORD_SIDEBAR=0` leaves the sidebar untouched. Nothing here touches Discord's access checks.
+//!
+//! Where things are comes from [`crate::settings_map`], which maps a build by the shape of its code and caches the
+//! answer per build; every address is checked again (exception-table bounds, instruction bytes) before it is written,
+//! so a build that changed shape is left alone rather than patched blindly.
 //!
 //! How it works:
-//! - The sidebar reads its sections from a table of six groups (`0x13051fb0`), each 0x40 bytes: a heading at +0x08, and
-//!   the group's id run at +0x30 (pointer) / +0x38 (length). The sidebar loops while its offset is below `0x180`.
-//! - A seventh group is built in a fresh allocation near the image: the six real groups copied verbatim, then our own
-//!   group with the heading "Endcord Settings" and a run of our entry ids. The loop bound is raised to `0x1C0`, and the
-//!   two instructions that point at the table are repointed at the new one.
-//! - The per-id filter (`0x810c6da`) is hooked to list our ids; the section lookup (`0x8300137`) is hooked to answer
-//!   our ids with their labels; the section view (`0x2786fb`) is hooked so clicking an entry draws a safe placeholder
-//!   until the real page content is built.
+//! - **The rows.** The sidebar reads its sections from a table of groups, each 0x40 bytes with a heading and a run of
+//!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids) is placed near the
+//!   image; the walk's loop bound is raised by one group and its table loads are repointed at the copy. The per-id
+//!   filter is hooked to list our ids, and the label lookup answers them with our labels. Each row's icon is copied from
+//!   a real section's (Developer, Connected Apps, Appearance, Registered Games) through a relocated icon-flag table.
+//! - **The click.** A click stores the row's id as the selected section and calls the load path. The load path is
+//!   hooked: for our ids it puts the section that was showing back *before* Discord loads anything, so no code ever
+//!   sees an id Discord doesn't know, and then opens our page. By default "our page" is Endcord's control panel window,
+//!   brought forward on the matching tab; with `ENDCORD_NATIVE_PAGE=1` it is drawn inside Discord by
+//!   [`crate::native_page`] (experimental; it falls back to the panel when anything it needs is missing).
+//! - **Safety net.** The section view is hooked too: should our id ever reach it, it draws the section that was showing.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use endcord_common::HookStatus;
+use endcord_common::{HookStatus, Paths};
 use endcord_hook::Hook;
-use endcord_sigscan::Image;
+use endcord_sigscan::{Image, XrefIndex};
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, FlushInstructionCache};
+use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
     VirtualProtect, VirtualQuery,
@@ -30,67 +37,64 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::log::Log;
+use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
 
-/// Turns the sidebar section on
-pub const ENTRY_VARIABLE: &str = "ENDCORD_SIDEBAR_ENTRY";
-/// Turns the crash probe on: a vectored handler that logs where a fault happened, for debugging an experiment
+/// `0` leaves Discord's sidebar as it is
+pub const SIDEBAR_VARIABLE: &str = "ENDCORD_SIDEBAR";
+/// `1` draws the pages inside Discord instead of opening the control panel (experimental)
+pub const NATIVE_VARIABLE: &str = "ENDCORD_NATIVE_PAGE";
+/// Turns the crash probe on: a vectored handler that logs where a fault happened, for debugging
 pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
 /// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
-/// The entries: a section id, the label it shows, and a per-id flag. The ids sit above every id Discord's own sidebar
-/// uses (its run ids go up to 0x1d), so they can't collide with a real section. The flag is the one the sidebar reads to
-/// pick the row's icon; each is copied from a real Discord section whose built-in icon fits (Phoenix is native, so
-/// Endcord's own SVG icons can't be used directly — only Discord's icon set).
-/// - Endcord  <- Developer (`</>`)      0x0007
-/// - Plugins  <- Connected Apps         0x0177
-/// - Themes   <- Appearance             0x01ae
-/// - Updater  <- Registered Games       0x0137
-const ENTRIES: [(u8, &str, u16); 4] =
-    [(0x20, "Endcord", 0x0007), (0x21, "Plugins", 0x0177), (0x22, "Themes", 0x01ae), (0x23, "Updater", 0x0137)];
 
-/// The per-id flag table the sidebar indexes by section id to pick a row's icon, and the one `lea` that loads it.
-const FLAG_TABLE_RVA: usize = 0x1305_6a44;
-const FLAG_LEA: (usize, usize) = (0x0028_2ae0, 7);
-/// How many flag entries to carry into the relocated table (covers Discord's ids and ours, with room to spare)
+/// One sidebar row: its label, the real section whose icon it borrows, and the control-panel page it opens
+pub struct Entry {
+    pub label: &'static str,
+    /// A Discord section id whose icon fits: Developer `</>`, Connected Apps, Appearance, Registered Games. Phoenix is
+    /// native, so only Discord's own icon set can be shown.
+    pub icon_from: u8,
+    pub page: &'static str,
+}
+
+pub const ENTRIES: [Entry; 4] = [
+    Entry { label: "Endcord", icon_from: 0x10, page: "overview" },
+    Entry { label: "Plugins", icon_from: 0x12, page: "plugins" },
+    Entry { label: "Themes", icon_from: 0x0b, page: "themes" },
+    Entry { label: "Updater", icon_from: 0x13, page: "updates" },
+];
+
+/// Our ids start here unless Discord already uses ids this high; then they start just above Discord's highest
+const PREFERRED_FIRST_ID: u8 = 0x20;
+/// The icon-flag table copy covers ids below this
 const FLAG_COUNT: usize = 0x40;
-
-// The sidebar's section-group table, and the two instructions that point at it.
-const GROUP_TABLE_RVA: usize = 0x1305_1fb0;
-const GROUP_STRIDE: usize = 0x40;
-const GROUPS: usize = 6;
-/// `cmp rsi,180h`: the loop runs while the group offset is below six groups. Raised to seven.
-const LOOP_BOUND_RVA: usize = 0x0028_2809;
-/// `lea rcx,[rip+disp]` and `lea rax,[rip+disp]`, each loading the table base. (rva, length) of each.
-const TABLE_LEA: [(usize, usize); 2] = [(0x0028_281d, 7), (0x0028_28f1, 7)];
-
-/// Where the section view reads the selected section id from its state argument
-const SECTION_OFFSET: usize = 0x5d3;
-/// The section drawn for our entries for now, until each has real content: Account, which is safe to draw.
-const PLACEHOLDER_SECTION: u8 = 0x01;
 
 /// Largest span that counts as inside the image
 const IMAGE_LIMIT: usize = 0x4000_0000;
 /// How far a near allocation may sit from the image, so a rip-relative displacement to it still fits in an i32
 const REACH: usize = 0x7000_0000;
-
-// The functions hooked, as (rva begin, rva end) measured on this build.
-const SIDEBAR_FILTER: (u32, u32) = (0x0810_c6da, 0x0810_c732);
-const SECTIONS_LOOKUP: (u32, u32) = (0x0830_0137, 0x0830_08ce);
-const SECTION_VIEW: (u32, u32) = (0x0027_86fb, 0x0027_aacb);
-/// The load path that runs when the selected section changes; it dispatches on the section id, so an id Discord doesn't
-/// know crashes it. Hooked so our ids are dispatched as the placeholder.
-const SECTION_LOAD: (u32, u32) = (0x0027_48c5, 0x0027_56a7);
+/// A click opens the panel at most this often, in milliseconds
+const OPEN_DEBOUNCE: u64 = 800;
 
 /// A detour forwards these six argument words to the function it stands in for
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static LOG: OnceLock<Arc<Log>> = OnceLock::new();
+static PATHS: OnceLock<Paths> = OnceLock::new();
 /// Set once the group is listed, so the per-id hooks only act then
 static GROUP_ON: AtomicBool = AtomicBool::new(false);
-/// The constant word a real section answer carries after its label; copied into our answers
+/// Our first entry id; the entries are consecutive from here
+static FIRST_ID: AtomicU8 = AtomicU8::new(PREFERRED_FIRST_ID);
+/// Where the selected section byte sits in the settings state
+static SECTION_OFFSET: AtomicUsize = AtomicUsize::new(0);
+/// The last real section seen selected: what a click on our row puts back. Account until one is seen.
+static LAST_REAL: AtomicU8 = AtomicU8::new(0x01);
+/// The constant word a real label answer carries after its label; copied into ours
 static ANSWER_TAG: AtomicUsize = AtomicUsize::new(0);
+/// Unix milliseconds of the last panel open, for the debounce
+static LAST_OPEN: AtomicU64 = AtomicU64::new(0);
 
 static FILTER_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTIONS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -98,12 +102,21 @@ static SECTION_VIEW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTION_LOAD_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 pub fn enabled() -> bool {
-    std::env::var_os(ENTRY_VARIABLE).is_some() || std::env::var_os(CRASH_VARIABLE).is_some()
+    std::env::var_os(SIDEBAR_VARIABLE).is_none_or(|value| value != "0") || std::env::var_os(CRASH_VARIABLE).is_some()
 }
 
-/// True when `id` is one of our entries
-fn is_entry(id: u8) -> bool {
-    ENTRIES.iter().any(|(entry, _, _)| *entry == id)
+fn native_requested() -> bool {
+    std::env::var_os(NATIVE_VARIABLE).is_some_and(|value| value != "0")
+}
+
+/// The entry `id` stands for, when it is one of ours
+fn entry_index(id: u8) -> Option<usize> {
+    let first = FIRST_ID.load(Ordering::Relaxed);
+    id.checked_sub(first).map(usize::from).filter(|index| *index < ENTRIES.len())
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
 }
 
 /// Installs everything the section needs. Each hook and patch is added to `hooks`/`statuses`; a failure of one is logged
@@ -111,55 +124,133 @@ fn is_entry(id: u8) -> bool {
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before Discord's main thread runs its code.
-pub unsafe fn install(image: &Image<'_>, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
     _ = LOG.set(log.clone());
+    _ = PATHS.set(paths.clone());
     IMAGE_BASE.store(image.image_base as usize, Ordering::Relaxed);
     if std::env::var_os(CRASH_VARIABLE).is_some() {
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
     }
-    if std::env::var_os(ENTRY_VARIABLE).is_none() {
+    if std::env::var_os(SIDEBAR_VARIABLE).is_some_and(|value| value == "0") {
         return;
     }
 
-    // The per-id hooks go in first, so they are live before the sidebar is ever built.
-    unsafe { hook(image, "sidebar.filter", SIDEBAR_FILTER, filter_detour, &FILTER_ORIGINAL, hooks, statuses) };
-    unsafe { hook(image, "settings.sections", SECTIONS_LOOKUP, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses) };
-    unsafe { hook(image, "settings.section_view", SECTION_VIEW, section_view_detour, &SECTION_VIEW_ORIGINAL, hooks, statuses) };
-    unsafe { hook(image, "settings.section_load", SECTION_LOAD, section_load_detour, &SECTION_LOAD_ORIGINAL, hooks, statuses) };
+    let map = match map_for(image, fingerprint, paths, log) {
+        Ok(map) => map,
+        Err(problem) => {
+            log.warn(&format!("settings: the sidebar section is off on this build: {problem}"));
+            statuses.push(HookStatus { name: "settings.sidebar".into(), active: false, problem: Some(problem) });
+            return;
+        }
+    };
+    let first = PREFERRED_FIRST_ID.max(map.max_section_id.saturating_add(1));
+    if first as usize + ENTRIES.len() > FLAG_COUNT {
+        statuses.push(HookStatus { name: "settings.sidebar".into(), active: false, problem: Some(format!("Discord's section ids reach {:#x}", map.max_section_id)) });
+        return;
+    }
+    FIRST_ID.store(first, Ordering::Relaxed);
+    SECTION_OFFSET.store(map.section_offset as usize, Ordering::Relaxed);
 
-    let listed = unsafe { install_group(image, log) };
+    // The per-id hooks go in first, so they are live before the sidebar is ever built. The group is only listed if
+    // all four are in: a row whose click isn't caught would select an id Discord doesn't know.
+    let mut all = true;
+    all &= unsafe { hook(image, "settings.filter", map.filter, filter_detour, &FILTER_ORIGINAL, hooks, statuses) };
+    all &= unsafe { hook(image, "settings.sections", map.sections, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses) };
+    all &= unsafe { hook(image, "settings.section_view", map.section_view, section_view_detour, &SECTION_VIEW_ORIGINAL, hooks, statuses) };
+    all &= unsafe { hook(image, "settings.section_load", map.section_load, section_load_detour, &SECTION_LOAD_ORIGINAL, hooks, statuses) };
+    if !all {
+        log.warn("settings: a sidebar hook is missing, so the Endcord rows are not added");
+        statuses.push(HookStatus { name: "settings.sidebar".into(), active: false, problem: Some("a hook it needs didn't install".into()) });
+        return;
+    }
+
+    let listed = unsafe { install_group(image, &map, log) };
     GROUP_ON.store(listed, Ordering::Relaxed);
-    if listed {
-        unsafe { install_flags(image, log) };
+    statuses.push(HookStatus { name: "settings.sidebar".into(), active: listed, problem: (!listed).then(|| "the group table couldn't be extended; see the log".into()) });
+    if !listed {
+        return;
+    }
+    unsafe { install_flags(image, &map, log) };
+
+    if native_requested() {
+        let ready = unsafe { crate::native_page::prepare(image, fingerprint, paths, log) };
+        statuses.push(HookStatus { name: "settings.native_page".into(), active: ready.is_ok(), problem: ready.err() });
     }
 }
 
-/// Relocates the per-id icon-flag table so our entry ids get a chosen icon. The real table is copied near the image with
-/// our four flags appended at their ids, and the one instruction that loads it is repointed at the copy.
+/// The build's settings map: from the cache when it is there and still checks out, else derived and cached
+fn map_for(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Log) -> Result<SettingsMap, String> {
+    let cache = paths.cache().join(format!("settings-{fingerprint}.json"));
+    if let Some(map) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<SettingsMap>(&bytes).ok())
+        && map.version == settings_map::MAP_VERSION
+        && unsafe { map_still_fits(image, &map) }
+    {
+        return Ok(map);
+    }
+    let started = std::time::Instant::now();
+    let index = XrefIndex::build(image);
+    let table = image.str_table();
+    let map = settings_map::derive(image, &index, &table)?;
+    log.info(&format!("settings: mapped the sidebar in {} ms (load {:#x}, section byte +{:#x})", started.elapsed().as_millis(), map.section_load.0, map.section_offset));
+    if let Ok(json) = serde_json::to_vec_pretty(&map) {
+        _ = endcord_common::write_atomic(&cache, &json);
+    }
+    Ok(map)
+}
+
+/// The instruction checks `install_group` makes anyway, run on a cached map before it is trusted
+///
+/// # Safety
+/// `image` must be Discord's live module.
+unsafe fn map_still_fits(image: &Image<'_>, map: &SettingsMap) -> bool {
+    let base = image.image_base as usize;
+    let bound = unsafe { std::ptr::read_unaligned((base + map.loop_bound_imm as usize) as *const u32) };
+    bound == map.groups * GROUP_STRIDE
+        && map.table_leas.iter().all(|&(rva, length)| unsafe { lea_points_at(base, rva, length, map.group_table) })
+        && unsafe { lea_points_at(base, map.flag_lea.0, map.flag_lea.1, map.flag_table) }
+}
+
+/// Whether the 7-byte `lea reg, [rip+disp]` at `rva` loads `target`
+///
+/// # Safety
+/// `base + rva` must be readable code.
+unsafe fn lea_points_at(base: usize, rva: u32, length: u32, target: u32) -> bool {
+    if length != 7 {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts((base + rva as usize) as *const u8, 7) };
+    let rex_w = bytes[0] & 0xf8 == 0x48;
+    let rip_relative = bytes[2] & 0xc7 == 0x05;
+    let disp = i32::from_le_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]);
+    rex_w && bytes[1] == 0x8d && rip_relative && (rva as i64 + 7 + disp as i64) == target as i64
+}
+
+/// Relocates the per-id icon-flag table so our entry ids get an icon: the real table is copied near the image, each of
+/// our ids gets the flag of the real section it borrows from, and the one instruction that loads the table is repointed.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
-unsafe fn install_flags(image: &Image<'_>, log: &Log) {
+unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
     let base = image.image_base as usize;
-    let (site, length) = FLAG_LEA;
-    let site = base + site;
-    let bytes = unsafe { std::slice::from_raw_parts(site as *const u8, 3) };
-    if !(bytes[0] == 0x48 && bytes[1] == 0x8d && bytes[2] == 0x0d) {
-        log.warn("settings: the flag-table reference is not the instruction measured, icons left as they are");
+    let (site, length) = map.flag_lea;
+    if !unsafe { lea_points_at(base, site, length, map.flag_table) } {
+        log.warn("settings: the flag-table reference is not the instruction mapped, icons left as they are");
         return;
     }
     let Some(new_table) = (unsafe { alloc_near(base, FLAG_COUNT * 2) }) else {
         log.warn("settings: couldn't allocate the flag table near the image, icons left as they are");
         return;
     };
+    let first = FIRST_ID.load(Ordering::Relaxed) as usize;
     unsafe {
-        std::ptr::copy_nonoverlapping((base + FLAG_TABLE_RVA) as *const u8, new_table as *mut u8, FLAG_COUNT * 2);
-        for (id, _, flag) in ENTRIES {
-            std::ptr::write_unaligned((new_table + id as usize * 2) as *mut u16, flag);
+        std::ptr::copy_nonoverlapping((base + map.flag_table as usize) as *const u8, new_table as *mut u8, FLAG_COUNT * 2);
+        for (index, entry) in ENTRIES.iter().enumerate() {
+            let flag = std::ptr::read_unaligned((new_table + entry.icon_from as usize * 2) as *const u16);
+            std::ptr::write_unaligned((new_table + (first + index) * 2) as *mut u16, flag);
         }
     }
-    let next = site + length;
-    let disp = (new_table as isize - next as isize) as i32;
+    let site = base + site as usize;
+    let disp = (new_table as isize - (site + length as usize) as isize) as i32;
     if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't repoint the flag table, icons left as they are");
         return;
@@ -167,8 +258,8 @@ unsafe fn install_flags(image: &Image<'_>, log: &Log) {
     log.info(&format!("settings: entry icons set via a relocated flag table at {new_table:#x}"));
 }
 
-/// Hooks `name` at the measured `(begin, end)` with `detour`, keeping the original in `original`. The bounds are checked
-/// against the exception table first.
+/// Hooks `name` at `(begin, end)` with `detour`, keeping the original in `original`. The bounds are checked against
+/// the exception table first. Returns whether the hook is in.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init.
@@ -180,13 +271,13 @@ unsafe fn hook(
     original: &AtomicUsize,
     hooks: &mut Vec<Hook>,
     statuses: &mut Vec<HookStatus>,
-) {
+) -> bool {
     let exact = image.function_containing(begin).is_some_and(|function| function.begin == begin && function.end == end);
-    let Some(code) = image.read(begin, (end - begin) as usize) else { return };
+    let Some(code) = image.read(begin, (end - begin) as usize) else { return false };
     if !exact {
-        log_warn(&format!("settings: {name} is not the function measured at {begin:#x}, not hooked"));
-        statuses.push(HookStatus { name: name.into(), active: false, problem: Some("bounds differ from the measured build".into()) });
-        return;
+        log_warn(&format!("settings: {name} is not the function mapped at {begin:#x}, not hooked"));
+        statuses.push(HookStatus { name: name.into(), active: false, problem: Some("bounds differ from the map".into()) });
+        return false;
     }
     // SAFETY: the bounds were just checked against the exception table, so `code` is the whole function.
     match unsafe { Hook::install(code, detour as *const () as usize) } {
@@ -195,10 +286,12 @@ unsafe fn hook(
             log_info(&format!("settings: hooked {name} at {:#x}", installed.target()));
             statuses.push(HookStatus { name: name.into(), active: true, problem: None });
             hooks.push(installed);
+            true
         }
         Err(error) => {
             log_warn(&format!("settings: couldn't hook {name}: {error}"));
             statuses.push(HookStatus { name: name.into(), active: false, problem: Some(error.to_string()) });
+            false
         }
     }
 }
@@ -206,7 +299,7 @@ unsafe fn hook(
 /// The per-id filter: yes for our ids (so the sidebar lists them), Discord's own answer for every other id. The id
 /// arrives as a pointer to its byte, the second argument.
 unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
-    if GROUP_ON.load(Ordering::Relaxed) && byte != 0 && is_entry(unsafe { *(byte as *const u8) }) {
+    if GROUP_ON.load(Ordering::Relaxed) && byte != 0 && entry_index(unsafe { *(byte as *const u8) }).is_some() {
         return 1;
     }
     let original: Call = unsafe { std::mem::transmute(FILTER_ORIGINAL.load(Ordering::Relaxed)) };
@@ -216,8 +309,11 @@ unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize,
 /// The section lookup: for our ids, write the label answer into the return slot; for others, Discord's answer, and keep
 /// the constant tag a real answer carries so ours can copy it.
 unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
-    if GROUP_ON.load(Ordering::Relaxed) && is_entry((id & 0xff) as u8) {
-        unsafe { write_answer(out, (id & 0xff) as u8) };
+    if GROUP_ON.load(Ordering::Relaxed)
+        && out != 0
+        && let Some(index) = entry_index((id & 0xff) as u8)
+    {
+        unsafe { write_answer(out, ENTRIES[index].label) };
         return out;
     }
     let original: Call = unsafe { std::mem::transmute(SECTIONS_ORIGINAL.load(Ordering::Relaxed)) };
@@ -229,80 +325,145 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
     result
 }
 
-/// Writes the label answer for our entry `id` into `out`: the five words a real answer has, with our label in place of
-/// the label text.
+/// Writes the label answer for `label` into `out`: the five words a real answer has, with our label as a static
+/// SharedString (tag 0x18, pointer, length).
 ///
 /// # Safety
 /// `out` must be the return slot Discord passed to the section lookup.
-unsafe fn write_answer(out: usize, id: u8) {
-    let label = ENTRIES.iter().find(|(entry, _, _)| *entry == id).map(|(_, label, _)| *label).unwrap_or("Endcord");
+unsafe fn write_answer(out: usize, label: &'static str) {
     let tag = ANSWER_TAG.load(Ordering::Relaxed);
     let words: [usize; 5] = [0x18, label.as_ptr() as usize, label.len(), tag, 0x18];
     unsafe { std::ptr::write_unaligned(out as *mut [usize; 5], words) };
 }
 
-/// The section view: for our ids, draw the placeholder section instead, then put our id back. Nothing else is changed.
+/// The selected-section byte in a settings state, when the state pointer is usable
+fn section_slot(state: usize) -> Option<*mut u8> {
+    let offset = SECTION_OFFSET.load(Ordering::Relaxed);
+    (state >= 0x1_0000 && offset != 0).then(|| (state + offset) as *mut u8)
+}
+
+/// The section view. While our page is open natively it draws that; should our id ever be the selected section, it
+/// draws the section that was showing instead. Otherwise Discord's own view, untouched.
 unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
-    if GROUP_ON.load(Ordering::Relaxed) && state != 0 {
-        let slot = (state + SECTION_OFFSET) as *mut u8;
-        if is_entry(unsafe { *slot }) {
-            let saved = unsafe { *slot };
-            unsafe { *slot = PLACEHOLDER_SECTION };
-            let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
+    let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
+    if !GROUP_ON.load(Ordering::Relaxed) {
+        return unsafe { original(out, state, c, d, e, f) };
+    }
+    if let Some(slot) = section_slot(state) {
+        let current = unsafe { *slot };
+        if entry_index(current).is_some() {
+            unsafe { *slot = LAST_REAL.load(Ordering::Relaxed) };
             let result = unsafe { original(out, state, c, d, e, f) };
-            unsafe { *slot = saved };
+            unsafe { *slot = current };
+            return result;
+        }
+        if current != 0 {
+            LAST_REAL.store(current, Ordering::Relaxed);
+        }
+        if let Some(result) = unsafe { crate::native_page::draw(original, out, state, c, d, e, f) } {
             return result;
         }
     }
-    let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
     unsafe { original(out, state, c, d, e, f) }
 }
 
-/// The load path, which dispatches on the selected section id in its first argument's state. For our ids, dispatch the
-/// placeholder instead, then put our id back so the sidebar keeps our entry highlighted.
+/// The load path, which runs right after a click stored the new section. For our ids, the section that was showing is
+/// put back before Discord loads anything, and then our page opens. A real section closes any page of ours.
 unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
-    if GROUP_ON.load(Ordering::Relaxed) && state != 0 {
-        let slot = (state + SECTION_OFFSET) as *mut u8;
-        if is_entry(unsafe { *slot }) {
-            let saved = unsafe { *slot };
-            unsafe { *slot = PLACEHOLDER_SECTION };
-            let original: Call = unsafe { std::mem::transmute(SECTION_LOAD_ORIGINAL.load(Ordering::Relaxed)) };
+    let original: Call = unsafe { std::mem::transmute(SECTION_LOAD_ORIGINAL.load(Ordering::Relaxed)) };
+    if !GROUP_ON.load(Ordering::Relaxed) {
+        return unsafe { original(state, b, c, d, e, f) };
+    }
+    let Some(slot) = section_slot(state) else { return unsafe { original(state, b, c, d, e, f) } };
+    let current = unsafe { *slot };
+    match entry_index(current) {
+        Some(index) => {
+            let previous = LAST_REAL.load(Ordering::Relaxed);
+            unsafe { *slot = previous };
             let result = unsafe { original(state, b, c, d, e, f) };
-            unsafe { *slot = saved };
-            return result;
+            open_entry(index);
+            result
+        }
+        None => {
+            if current != 0 {
+                LAST_REAL.store(current, Ordering::Relaxed);
+            }
+            crate::native_page::close();
+            unsafe { original(state, b, c, d, e, f) }
         }
     }
-    let original: Call = unsafe { std::mem::transmute(SECTION_LOAD_ORIGINAL.load(Ordering::Relaxed)) };
-    unsafe { original(state, b, c, d, e, f) }
 }
 
-/// Builds the seventh group and points the sidebar at it. Returns whether the group is now listed.
+/// Opens entry `index`'s page: inside Discord when the native page is ready, else the control panel
+fn open_entry(index: usize) {
+    if crate::native_page::open(index) {
+        return;
+    }
+    let now = now_millis();
+    let last = LAST_OPEN.swap(now, Ordering::Relaxed);
+    if now.saturating_sub(last) < OPEN_DEBOUNCE {
+        return;
+    }
+    let page = ENTRIES[index].page;
+    // Off Discord's UI thread: starting a process can take a moment.
+    _ = std::thread::Builder::new().name("endcord-open-panel".into()).spawn(move || open_panel(page));
+}
+
+/// Starts (or brings forward) the control panel on `page`. The panel is `endcord.exe` next to this DLL.
+pub fn open_panel(page: &str) {
+    let Some(paths) = PATHS.get() else { return };
+    _ = endcord_common::request::request_page(paths, page, now_millis());
+    let Some(panel) = module_dir().map(|dir| dir.join("endcord.exe")).filter(|path| path.is_file()) else {
+        log_warn("settings: endcord.exe isn't next to the loader, so the panel can't be opened from Discord");
+        return;
+    };
+    match std::process::Command::new(&panel).arg("--page").arg(page).arg("--home").arg(&paths.root).spawn() {
+        Ok(_) => log_info(&format!("settings: opened the control panel on {page}")),
+        Err(error) => log_warn(&format!("settings: couldn't start the control panel: {error}")),
+    }
+}
+
+/// The folder this DLL was loaded from
+fn module_dir() -> Option<std::path::PathBuf> {
+    let mut module = std::ptr::null_mut();
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if unsafe { GetModuleHandleExW(flags, module_dir as *const () as *const u16, &mut module) } == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; 1024];
+    let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
+    path.parent().map(std::path::Path::to_path_buf)
+}
+
+/// Builds the extra group and points the sidebar at it. Returns whether the group is now listed.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
-unsafe fn install_group(image: &Image<'_>, log: &Log) -> bool {
+unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, log: &Log) -> bool {
     let base = image.image_base as usize;
-    let table = base + GROUP_TABLE_RVA;
+    let table = base + map.group_table as usize;
+    let groups = map.groups as usize;
+    let stride = GROUP_STRIDE as usize;
 
-    // Confirm the three instructions are the ones measured, so a different build is refused rather than mis-patched.
-    let loop_bound = base + LOOP_BOUND_RVA;
-    if unsafe { std::slice::from_raw_parts(loop_bound as *const u8, 7) } != [0x48, 0x81, 0xfe, 0x80, 0x01, 0x00, 0x00] {
-        log.warn("settings: the sidebar loop bound is not the instruction measured, group not added");
+    // Confirm the instructions are the ones mapped, so a changed build is refused rather than mis-patched.
+    let bound_at = base + map.loop_bound_imm as usize;
+    if unsafe { std::ptr::read_unaligned(bound_at as *const u32) } != map.groups * GROUP_STRIDE {
+        log.warn("settings: the sidebar loop bound is not the instruction mapped, group not added");
         return false;
     }
-    let lea_ok = TABLE_LEA.iter().all(|&(rva, _)| {
-        let bytes = unsafe { std::slice::from_raw_parts((base + rva) as *const u8, 3) };
-        bytes[0] == 0x48 && bytes[1] == 0x8d && (bytes[2] == 0x0d || bytes[2] == 0x05)
-    });
-    if !lea_ok {
-        log.warn("settings: the sidebar table references are not the instructions measured, group not added");
+    if !map.table_leas.iter().all(|&(rva, length)| unsafe { lea_points_at(base, rva, length, map.group_table) }) {
+        log.warn("settings: the sidebar table references are not the instructions mapped, group not added");
         return false;
     }
 
-    // Pick a real group with a VISIBLE heading as the template (discriminant 0; discriminant 1 hides the heading), so
-    // the new group's heading style and discriminant are valid and shown.
-    let Some(template) = (0..GROUPS).find(|&group| {
-        let entry = table + group * GROUP_STRIDE;
+    // A real group with a VISIBLE heading is the template (discriminant 0; 1 hides the heading), so the new group's
+    // heading style and discriminant are valid and shown.
+    let Some(template) = (0..groups).find(|&group| {
+        let entry = table + group * stride;
         let disc = unsafe { std::ptr::read_unaligned(entry as *const u32) };
         let ptr = unsafe { std::ptr::read_unaligned((entry + 0x08) as *const usize) };
         let len = unsafe { std::ptr::read_unaligned((entry + 0x10) as *const usize) };
@@ -313,52 +474,54 @@ unsafe fn install_group(image: &Image<'_>, log: &Log) -> bool {
     };
 
     // The id run and heading live for the life of the process.
-    let run: &'static [u8] = Box::leak(ENTRIES.iter().map(|(id, _, _)| *id).collect::<Vec<u8>>().into_boxed_slice());
-    let heading = HEADING;
+    let first = FIRST_ID.load(Ordering::Relaxed);
+    let run: &'static [u8] = Box::leak((0..ENTRIES.len() as u8).map(|index| first + index).collect::<Vec<u8>>().into_boxed_slice());
 
-    // A table of seven groups, near the image so the two rip-relative loads can still reach it.
-    let Some(new_table) = (unsafe { alloc_near(base, (GROUPS + 1) * GROUP_STRIDE) }) else {
+    // A table of one more group, near the image so the rip-relative loads can still reach it.
+    let Some(new_table) = (unsafe { alloc_near(base, (groups + 1) * stride) }) else {
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
     unsafe {
-        std::ptr::copy_nonoverlapping(table as *const u8, new_table as *mut u8, GROUPS * GROUP_STRIDE);
-        let ours = new_table + GROUPS * GROUP_STRIDE;
-        std::ptr::copy_nonoverlapping((table + template * GROUP_STRIDE) as *const u8, ours as *mut u8, GROUP_STRIDE);
-        // A heading carries both the i18n key (+0x08) and the already-resolved display text (+0x18). The key won't
-        // translate, so the display text at +0x18 is what shows; both are set to our heading.
-        std::ptr::write_unaligned((ours + 0x08) as *mut usize, heading.as_ptr() as usize);
-        std::ptr::write_unaligned((ours + 0x10) as *mut usize, heading.len());
-        std::ptr::write_unaligned((ours + 0x18) as *mut usize, heading.as_ptr() as usize);
-        std::ptr::write_unaligned((ours + 0x20) as *mut usize, heading.len());
+        std::ptr::copy_nonoverlapping(table as *const u8, new_table as *mut u8, groups * stride);
+        let ours = new_table + groups * stride;
+        std::ptr::copy_nonoverlapping((table + template * stride) as *const u8, ours as *mut u8, stride);
+        // A heading carries both the i18n key (+0x08) and the resolved display text (+0x18). Our key won't translate,
+        // so the display text is what shows; both are set to our heading.
+        std::ptr::write_unaligned((ours + 0x08) as *mut usize, HEADING.as_ptr() as usize);
+        std::ptr::write_unaligned((ours + 0x10) as *mut usize, HEADING.len());
+        std::ptr::write_unaligned((ours + 0x18) as *mut usize, HEADING.as_ptr() as usize);
+        std::ptr::write_unaligned((ours + 0x20) as *mut usize, HEADING.len());
         std::ptr::write_unaligned((ours + 0x28) as *mut usize, 0); // a fresh hash, so no stale translation is cached
         std::ptr::write_unaligned((ours + 0x30) as *mut usize, run.as_ptr() as usize);
         std::ptr::write_unaligned((ours + 0x38) as *mut usize, run.len());
     }
 
-    // Raise the loop bound to seven groups, and repoint both table loads at the new table.
-    if unsafe { patch_code(loop_bound + 3, &0x01c0u32.to_le_bytes()) }.is_err() {
+    // Raise the loop bound by one group, and repoint every table load at the new table.
+    let new_bound = (map.groups + 1) * GROUP_STRIDE;
+    if unsafe { patch_code(bound_at, &new_bound.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't raise the sidebar loop bound, group not added");
         return false;
     }
-    for &(rva, length) in &TABLE_LEA {
-        let site = base + rva;
-        let next = site + length;
-        let disp = (new_table as isize - next as isize) as i32;
+    for &(rva, length) in &map.table_leas {
+        let site = base + rva as usize;
+        let disp = (new_table as isize - (site + length as usize) as isize) as i32;
         if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
+            // Put the bound back so the walk never reads past the old table through an unpatched load.
+            _ = unsafe { patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes()) };
             log.warn("settings: couldn't repoint a sidebar table reference, group not added");
             return false;
         }
     }
-    log.info(&format!("settings: Endcord Settings group added at {new_table:#x} ({} entries), template group {template}", ENTRIES.len()));
+    log.info(&format!("settings: Endcord Settings group added at {new_table:#x} (ids {first:#x}..), template group {template}"));
     true
 }
 
-/// Reserves and commits read-write memory within `REACH` of `base`, for the new table. Scans upward first, then down.
+/// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down.
 ///
 /// # Safety
 /// Only allocates; writes nothing.
-unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
+pub(crate) unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
     const GRANULARITY: usize = 0x1_0000;
     let aligned = |at: usize| (at + GRANULARITY - 1) & !(GRANULARITY - 1);
     let high = base.saturating_add(REACH);
@@ -386,7 +549,7 @@ unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
 ///
 /// # Safety
 /// `at` must be inside this process's executable image, and no thread may be running these bytes while they change.
-unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
+pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
     let mut old: PAGE_PROTECTION_FLAGS = 0;
     if unsafe { VirtualProtect(at as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
         return Err(());
@@ -405,7 +568,7 @@ unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
 ///
 /// # Safety
 /// Only queries memory; reads nothing at `address`.
-unsafe fn readable(address: usize, length: usize) -> bool {
+pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
     if address < 0x1_0000 || address > 0x7fff_ffff_ffff {
         return false;
     }
@@ -428,7 +591,7 @@ unsafe extern "system" fn crash_probe(pointers: *mut EXCEPTION_POINTERS) -> i32 
         let inside = |address: u64| {
             if address >= base && address - base < IMAGE_LIMIT as u64 { format!("module+{:#x}", address - base) } else { "outside".to_owned() }
         };
-        let return_address = unsafe { std::ptr::read_unaligned(context.Rsp as *const u64) };
+        let return_address = if unsafe { readable(context.Rsp as usize, 8) } { unsafe { std::ptr::read_unaligned(context.Rsp as *const u64) } } else { 0 };
         let access = if record.NumberParameters > 1 { record.ExceptionInformation[1] as u64 } else { 0 };
         log.error(&format!(
             "crash probe: exception {:#x} at {:#x} ({}), access {access:#x}, return {:#x} ({})",
@@ -442,13 +605,13 @@ unsafe extern "system" fn crash_probe(pointers: *mut EXCEPTION_POINTERS) -> i32 
     0
 }
 
-fn log_info(message: &str) {
+pub(crate) fn log_info(message: &str) {
     if let Some(log) = LOG.get() {
         log.info(message);
     }
 }
 
-fn log_warn(message: &str) {
+pub(crate) fn log_warn(message: &str) {
     if let Some(log) = LOG.get() {
         log.warn(message);
     }
@@ -459,18 +622,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn entry_ids_are_distinct_and_above_discords_own() {
-        // Every id in any of the six sidebar group runs on this build. Ours must avoid all of them.
-        let runs = [
-            0x01, 0x02, 0x03, 0x08, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x13, 0x11, 0x09, 0x14, 0x12, 0x15, 0x16, 0x17, 0x10,
-            0x18,
-        ];
-        for (index, (id, _, _)) in ENTRIES.iter().enumerate() {
-            assert!(*id > 0x1d, "{id:#x} is within Discord's own section id range");
-            assert!(!runs.contains(id), "{id:#x} is one a sidebar group already lists");
-            assert!(ENTRIES[index + 1..].iter().all(|(other, _, _)| other != id), "{id:#x} is listed twice");
-            assert!(is_entry(*id));
+    fn entries_have_distinct_labels_pages_and_icons_from_real_sections() {
+        for (index, entry) in ENTRIES.iter().enumerate() {
+            assert!(ENTRIES[index + 1..].iter().all(|other| other.label != entry.label));
+            assert!(endcord_common::request::page_named(entry.page).is_some(), "{} opens a page the panel has", entry.label);
+            assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }
-        assert!(!is_entry(0x01));
+    }
+
+    #[test]
+    fn entry_ids_follow_the_first_id() {
+        FIRST_ID.store(0x20, Ordering::Relaxed);
+        assert_eq!(entry_index(0x20), Some(0));
+        assert_eq!(entry_index(0x23), Some(3));
+        assert_eq!(entry_index(0x24), None);
+        assert_eq!(entry_index(0x1f), None);
+        assert_eq!(entry_index(0x01), None);
     }
 }

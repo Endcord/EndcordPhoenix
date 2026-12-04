@@ -106,6 +106,7 @@ async function load(force = false) {
         changed = S.error !== null || !S.data || strip(next) !== strip(S.data);
         S.data = next;
         S.error = null;
+        followRequest(next.request);
         for (const id of [...S.open]) if (!pluginById(id)) S.open.delete(id);
         for (const id of Object.keys(S.drafts)) if (!pluginById(id)) delete S.drafts[id];
     } catch (error) {
@@ -118,9 +119,21 @@ async function load(force = false) {
     if (changed && !editing()) renderPage();
 }
 
+/* Discord's Endcord entries ask for a page by writing a request with a time. Each one is followed once, and only while
+   it is fresh, so an old request doesn't move the panel the next time it opens. */
+function followRequest(request) {
+    if (!request || !request.page || !request.at) return;
+    const last = Number(localStorage.getItem("endcord.request") || 0);
+    if (request.at <= last) return;
+    localStorage.setItem("endcord.request", String(request.at));
+    if (Date.now() - request.at > 60000) return;
+    S.tab = request.page;
+    if (S.tab !== "plugins" && S.tab !== "log") S.query = "";
+}
+
 function editing() {
     const active = document.activeElement;
-    return Boolean(active && active !== document.body && active.closest && active.closest(".settings, #profile-name"));
+    return Boolean(active && active !== document.body && active.closest && active.closest(".settings, #profile-name, #update-repo"));
 }
 
 /* ---------- chrome ---------- */
@@ -152,6 +165,7 @@ function renderChrome() {
         const tab = button.dataset.tab;
         if (tab === "plugins") count.textContent = plugins.length || "";
         else if (tab === "notifications") count.textContent = (S.data?.toasts ?? []).length || "";
+        else if (tab === "updates") count.textContent = S.data?.update?.staged || S.data?.update?.check?.available ? "1" : "";
         else count.textContent = "";
     }
 
@@ -176,6 +190,8 @@ function renderPage() {
         overview: ["Overview", "What the loader found, hooked, and runs."],
         plugins: ["Plugins", "Turn plugins on and off, and shape what they do."],
         packs: ["Packs", "A quick set of plugins for a way of using Discord."],
+        themes: ["Themes", "Discord's colours, your way. Applied natively when Discord starts."],
+        updates: ["Updates", "Keep Endcord current, and see how it fits this Discord build."],
         notifications: ["Notifications", "What the plugins have flagged lately."],
         log: ["Log", "The loader's own record, newest last."],
         settings: ["Settings", "Profiles, folders, and this panel."],
@@ -193,6 +209,10 @@ function renderPage() {
         view.innerHTML = renderPlugins();
     } else if (S.tab === "packs") {
         view.innerHTML = renderPacks();
+    } else if (S.tab === "themes") {
+        view.innerHTML = renderThemes();
+    } else if (S.tab === "updates") {
+        view.innerHTML = renderUpdates();
     } else if (S.tab === "notifications") {
         view.innerHTML = renderNotifications();
     } else if (S.tab === "log") {
@@ -535,6 +555,39 @@ async function act(action, element) {
         } else if (action === "reload") {
             await load(true);
             flash("Reloaded");
+        } else if (action === "theme-select") {
+            const themeId = element.dataset.id || null;
+            await api("/api/theme", { id: themeId });
+            flash(themeId ? "Theme selected. Restart Discord to see it." : "Discord's own colours are back after a restart.");
+            await load(true);
+        } else if (action === "theme-delete") {
+            if (!confirm("Delete this theme file?")) return;
+            await api("/api/theme/delete", { id });
+            flash("Theme deleted");
+            await load(true);
+        } else if (action === "theme-import") {
+            document.getElementById("import-theme").click();
+        } else if (action === "theme-folder") {
+            await api("/api/theme/open-folder", {});
+        } else if (action === "update-check") {
+            element.disabled = true;
+            element.textContent = "Checking…";
+            const answer = await api("/api/update/check", {});
+            const check = answer.check || {};
+            flash(check.available ? `${check.latest} is available` : check.problem ? check.problem : "You're up to date", Boolean(check.problem && !check.available));
+            await load(true);
+        } else if (action === "update-download") {
+            element.disabled = true;
+            element.textContent = "Downloading…";
+            const answer = await api("/api/update/download", {});
+            flash(`Version ${answer.staged?.version ?? ""} is staged. Restart Discord with Endcord to install it.`);
+            await load(true);
+        } else if (action === "update-settings") {
+            const repository = document.getElementById("update-repo")?.value ?? "";
+            const prerelease = Boolean(document.getElementById("update-pre")?.checked);
+            await api("/api/update/settings", { repository, prerelease });
+            flash("Saved");
+            await load(true);
         } else if (action === "theme") {
             S.theme = S.theme === "dark" ? "light" : "dark";
             document.documentElement.dataset.theme = S.theme;
@@ -572,6 +625,31 @@ async function importFile(input) {
         renderChrome();
         renderPage();
         flash(`${answer.name} is in your plugins. It starts off until you turn it on.`);
+        await load(true);
+    } catch (error) {
+        flash(String(error.message || error), true);
+    }
+}
+
+/* Sends a chosen theme .json to the themes folder, asking before it replaces one with the same name. */
+async function importTheme(input) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+        if (!file.name.toLowerCase().endsWith(".json")) throw new Error("Pick a .json theme file");
+        if (file.size > 64 << 10) throw new Error("That file is over 64 KB. A theme is a few KB.");
+        const source = await file.text();
+        let answer;
+        try {
+            answer = await api("/api/theme/import", { name: file.name, source });
+        } catch (error) {
+            if (error.status !== 409 || !confirm(`${error.message}\n\nReplace it with this file?`)) throw error;
+            answer = await api("/api/theme/import", { name: file.name, source, overwrite: true });
+        }
+        S.tab = "themes";
+        renderChrome();
+        flash(`${answer.name} is in your themes`);
         await load(true);
     } catch (error) {
         flash(String(error.message || error), true);
@@ -673,6 +751,7 @@ document.getElementById("nav").addEventListener("click", event => {
 document.getElementById("theme").addEventListener("click", () => act("theme", document.getElementById("theme")));
 
 document.getElementById("import-file").addEventListener("change", event => importFile(event.target));
+document.getElementById("import-theme").addEventListener("change", event => importTheme(event.target));
 
 document.addEventListener("keydown", event => {
     if (event.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
