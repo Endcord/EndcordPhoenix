@@ -18,6 +18,8 @@ struct Known {
     description: String,
     /// The settings schema the plugin declared
     schema: Value,
+    /// `popular`, `new`, …
+    tags: Vec<String>,
     loaded: bool,
     running: bool,
     error: Option<String>,
@@ -75,6 +77,7 @@ impl Plugins {
                         name: info.name,
                         description: info.description,
                         schema: info.settings,
+                        tags: info.tags,
                         loaded: true,
                         running: false,
                         error: None,
@@ -88,6 +91,7 @@ impl Plugins {
                             name: id.clone(),
                             description: String::new(),
                             schema: Value::Null,
+                            tags: Vec::new(),
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
@@ -152,8 +156,12 @@ impl Plugins {
         self.known
             .iter()
             .map(|(id, known)| {
-                let meta =
-                    endcord_common::page::PluginMeta { name: known.name.clone(), description: known.description.clone(), settings: known.schema.clone() };
+                let meta = endcord_common::page::PluginMeta {
+                    name: known.name.clone(),
+                    description: known.description.clone(),
+                    tags: known.tags.clone(),
+                    settings: known.schema.clone(),
+                };
                 (id.clone(), meta)
             })
             .collect()

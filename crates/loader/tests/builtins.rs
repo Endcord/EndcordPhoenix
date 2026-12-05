@@ -207,7 +207,7 @@ fn every_builtins_options_show_on_the_plugins_page() {
     let mut catalog = Catalog::new();
     for builtin in BUILTIN {
         let info = engine.load(builtin.id, builtin.source).unwrap();
-        catalog.insert(builtin.id.into(), PluginMeta { name: info.name, description: info.description, settings: info.settings });
+        catalog.insert(builtin.id.into(), PluginMeta { name: info.name, description: info.description, tags: info.tags, settings: info.settings });
         tab::set_plugin(&paths, builtin.id, true).unwrap();
     }
     let built = page::build(&paths, "plugins", &catalog, "0.0.0");

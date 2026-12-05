@@ -62,13 +62,13 @@ fn derives_the_addresses_measured_on_the_installed_build() {
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
 fn the_borrowed_icons_are_the_ones_measured() {
-    // Developer, Connected Apps, Appearance and Registered Games: the sections the Endcord rows borrow icons from, and
-    // the flags the first (hand-measured) version wrote for them.
+    // Developer, Connected Apps, Appearance, Registered Games, Data & Privacy and System: the sections the Endcord rows
+    // borrow icons from, and their flags on this build (the first four as the hand-measured version wrote them).
     derive_with(|image, map| {
         if std::env::var_os("ENDCORD_PHOENIX_EXE").is_some() {
             return;
         }
-        for (id, flag) in [(0x10u32, 0x0007u16), (0x12, 0x0177), (0x0b, 0x01ae), (0x13, 0x0137)] {
+        for (id, flag) in [(0x10u32, 0x0007u16), (0x12, 0x0177), (0x0b, 0x01ae), (0x13, 0x0137), (0x02, 0x022b), (0x0e, 0x0170)] {
             let bytes = image.read(map.flag_table + id * 2, 2).expect("the flag table is readable");
             assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), flag, "icon flag of section {id:#x}");
         }

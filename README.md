@@ -62,15 +62,18 @@ the update check once, and `--dry-run` checks a build in a Discord that never ru
 ## Settings, inside Discord
 
 There is no separate Endcord window. Discord's own **User Settings** sidebar gets an **Endcord Settings** section with
-**Endcord**, **Plugins**, **Themes** and **Updater**, wearing icons from Discord's own set, and each opens its page
-right there, drawn with Discord's own switches:
+Endcord's own tabs, wearing icons from Discord's own set. Each opens its page right there, drawn with Discord's own
+switches. The tabs follow Endcord's (`src/components/settings/tabs` in Endcord): the same sections, wording and order,
+kept to what the native client can do.
 
-| Page | What it sets |
+| Page | What it has |
 |---|---|
-| **Endcord** | Shows the version, how many plugins are on and the theme; opens Endcord's folder and the logs |
-| **Plugins** | A switch per plugin. A plugin that is on shows its options under it: on/off and pick-one options as switches, numbers and text with the `settings\<id>.json` they are set in. **Add a plugin** opens the plugins folder |
-| **Themes** | Discord's own colours or one of the themes, as a choice of one. **Add a theme** opens the themes folder |
-| **Updater** | Shows the version and the last check; whether to update when Discord starts, and whether pre-releases count |
+| **Endcord** | The version and how many plugins are on. **Support Endcord**, and **Quick Actions**: Notification Log, Relaunch Discord, Open Settings Folder, View Source Code |
+| **Plugins** | Enabled / Disabled / New / Total counts, then a switch per plugin, popular ones first. A plugin that is on shows its settings under it: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Plugins Folder** to add your own |
+| **Themes** | **Local Themes**: Discord's own colours or one theme, as a choice of one. **Open Themes Folder**, and **Relaunch Discord** to see a new theme |
+| **Endcord Updater** | **Automatically update** and **Include pre-releases**, the repo, the last check, and **What's New** |
+| **Backup & Restore** | **Export Settings** to a JSON file, and **Import** any backup in the backups folder; the current settings are exported first |
+| **Diagnostics** | What the loader found and hooked, plugin health, gateway counts, the log, and **Restart in safe mode** (Discord without Endcord) |
 
 Every switch writes a file under `%APPDATA%\EndcordNative`, and the loader applies it within a second, so editing those
 files by hand works the same.

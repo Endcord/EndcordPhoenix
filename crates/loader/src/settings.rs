@@ -1,5 +1,5 @@
-//! An "Endcord Settings" section in Discord's own user-settings sidebar, with the entries a client mod offers:
-//! Endcord, Plugins, Themes, Updater.
+//! An "Endcord Settings" section in Discord's own user-settings sidebar with Endcord's own tabs: Endcord, Plugins,
+//! Themes, Updater, Backup & Restore, Diagnostics.
 //!
 //! On by default; `ENDCORD_SIDEBAR=0` leaves the sidebar untouched. Nothing here touches Discord's access checks.
 //!
@@ -29,6 +29,9 @@ use endcord_common::{HookStatus, Paths};
 use endcord_hook::Hook;
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, FlushInstructionCache};
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
     VirtualProtect, VirtualQuery,
@@ -49,20 +52,29 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 /// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
 
-/// One sidebar row: its label, the real section whose icon it borrows, and the page it shows (`common::page::build`)
+/// One sidebar row: its label, the page's own title, the real section whose icon it borrows, and the page it shows
+/// (`common::page::build`). Labels and titles are Endcord's own (its `settings` plugin).
 pub struct Entry {
     pub label: &'static str,
-    /// A Discord section id whose icon fits: Developer `</>`, Connected Apps, Appearance, Registered Games. Phoenix is
-    /// native, so only Discord's own icon set can be shown.
+    pub title: &'static str,
+    /// A Discord section id whose icon fits. Phoenix is native, so only Discord's own icon set can be shown.
     pub icon_from: u8,
     pub page: &'static str,
 }
 
-pub const ENTRIES: [Entry; 4] = [
-    Entry { label: "Endcord", icon_from: 0x10, page: "overview" },
-    Entry { label: "Plugins", icon_from: 0x12, page: "plugins" },
-    Entry { label: "Themes", icon_from: 0x0b, page: "themes" },
-    Entry { label: "Updater", icon_from: 0x13, page: "updates" },
+pub const ENTRIES: [Entry; 6] = [
+    // Developer `</>`
+    Entry { label: "Endcord", title: "Endcord Settings", icon_from: 0x10, page: "overview" },
+    // Connected Apps
+    Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, page: "plugins" },
+    // Appearance
+    Entry { label: "Themes", title: "Themes", icon_from: 0x0b, page: "themes" },
+    // Registered Games
+    Entry { label: "Updater", title: "Endcord Updater", icon_from: 0x13, page: "updates" },
+    // Data & Privacy
+    Entry { label: "Backup & Restore", title: "Backup & Restore", icon_from: 0x02, page: "backup" },
+    // System
+    Entry { label: "Diagnostics", title: "Diagnostics", icon_from: 0x0e, page: "diagnostics" },
 ];
 
 /// Our ids start here unless Discord already uses ids this high; then they start just above Discord's highest
@@ -445,23 +457,89 @@ fn open_entry(_index: usize) {
     }
     if let Some(paths) = PATHS.get() {
         _ = std::fs::create_dir_all(&paths.root);
-        open_folder(paths.root.clone());
+        open_target(paths.root.display().to_string());
     }
 }
 
-/// Opens `folder` in Explorer, off Discord's UI thread (starting a process can take a moment)
-pub(crate) fn open_folder(folder: std::path::PathBuf) {
-    let spawned = std::thread::Builder::new().name("endcord-open-folder".into()).spawn(move || {
+/// Opens a folder or file in Explorer, or an `https://` address in the default browser, off Discord's UI thread
+/// (starting a process can take a moment)
+pub(crate) fn open_target(target: String) {
+    let spawned = std::thread::Builder::new().name("endcord-open".into()).spawn(move || {
         // Explorer by full path, so an explorer.exe in Discord's working folder isn't the one run.
         let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        match std::process::Command::new(windows.join("explorer.exe")).arg(&folder).spawn() {
-            Ok(_) => log_info(&format!("settings: opened {}", folder.display())),
-            Err(error) => log_warn(&format!("settings: couldn't open {}: {error}", folder.display())),
+        match std::process::Command::new(windows.join("explorer.exe")).arg(&target).spawn() {
+            Ok(_) => log_info(&format!("settings: opened {target}")),
+            Err(error) => log_warn(&format!("settings: couldn't open {target}: {error}")),
         }
     });
     if spawned.is_err() {
-        log_warn("settings: couldn't start a thread to open a folder");
+        log_warn("settings: couldn't start a thread to open something");
     }
+}
+
+/// Set once a relaunch has started, so a second click doesn't start a second one
+static RELAUNCHING: AtomicBool = AtomicBool::new(false);
+
+/// Closes Discord and starts it again through the `endcord-launch.exe` next to this DLL; `plain` starts it without
+/// Endcord (safe mode). The launcher runs on its own, out of Discord's process group and job, so it outlives Discord.
+pub(crate) fn relaunch(plain: bool) {
+    if RELAUNCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("endcord-relaunch".into()).spawn(move || {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+        let Some(paths) = PATHS.get() else { return };
+        let Some(launcher) = module_dir().map(|dir| dir.join("endcord-launch.exe")).filter(|path| path.is_file()) else {
+            log_warn("settings: endcord-launch.exe isn't next to the loader, so Discord can't be relaunched from here");
+            RELAUNCHING.store(false, Ordering::SeqCst);
+            return;
+        };
+        let mut command = std::process::Command::new(&launcher);
+        command.arg("--restart").arg("--home").arg(&paths.root);
+        if let Ok(discord) = std::env::current_exe() {
+            command.arg("--exe").arg(discord);
+        }
+        if plain {
+            command.arg("--plain");
+        }
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        // A job that doesn't allow breaking away refuses the flag; then the launcher starts inside it.
+        let started = command.spawn().or_else(|_| {
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+            command.spawn()
+        });
+        match started {
+            Ok(_) => log_info(&format!("settings: relaunching Discord{}", if plain { " without Endcord" } else { "" })),
+            Err(error) => {
+                log_warn(&format!("settings: couldn't start endcord-launch to relaunch Discord: {error}"));
+                RELAUNCHING.store(false, Ordering::SeqCst);
+            }
+        }
+    });
+    if spawned.is_err() {
+        RELAUNCHING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The folder this DLL was loaded from
+fn module_dir() -> Option<std::path::PathBuf> {
+    let mut module = std::ptr::null_mut();
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if unsafe { GetModuleHandleExW(flags, module_dir as *const () as *const u16, &mut module) } == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; 1024];
+    let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
+    path.parent().map(std::path::Path::to_path_buf)
 }
 
 /// Builds the extra group and points the sidebar at it. Returns whether the group is now listed.
@@ -651,7 +729,7 @@ mod tests {
         for (index, entry) in ENTRIES.iter().enumerate() {
             assert!(ENTRIES[index + 1..].iter().all(|other| other.label != entry.label));
             let page = endcord_common::page::build(&Paths::at(std::env::temp_dir().join("endcord-entries-none")), entry.page, &Default::default(), "0");
-            assert_eq!(page.title, entry.label, "{} shows its own page", entry.label);
+            assert_eq!(page.title, entry.title, "{} shows its own page", entry.label);
             assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }
     }
@@ -661,7 +739,8 @@ mod tests {
         FIRST_ID.store(0x20, Ordering::Relaxed);
         assert_eq!(entry_index(0x20), Some(0));
         assert_eq!(entry_index(0x23), Some(3));
-        assert_eq!(entry_index(0x24), None);
+        assert_eq!(entry_index(0x25), Some(5));
+        assert_eq!(entry_index(0x26), None);
         assert_eq!(entry_index(0x1f), None);
         assert_eq!(entry_index(0x01), None);
     }

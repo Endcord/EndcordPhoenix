@@ -10,7 +10,7 @@ Electron and web client lives in Endcord/Endcord; nothing here is shared with it
 | `runtime` | QuickJS plugin engine and the `endcord` API. Talks to the client only through the `Host` trait | no |
 | `sigscan` | Finds code in a client build by strings, call shape and panic paths, never by fixed offsets. One-pass `XrefIndex`, locators as a JSON manifest, a `report` tool that gates a build | no |
 | `hook` | x86-64 inline hooks for Windows: moves a function's first whole instructions to a trampoline (relative branches and RIP-relative operands fixed up) and writes a jump to the detour. The planner is pure and tested anywhere; installing needs Windows | no |
-| `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, themes, updates, and what Endcord's pages in Discord show (`page`) | no |
+| `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, themes, updates, backups, and what Endcord's pages in Discord show (`page`) | no |
 | `loader` | The `endcord.dll` loaded into Discord. Finds the manifest's main functions in the live image, refuses the build if any is missing, hooks the gateway, runs `EngineThread` with a Phoenix `Host`, paints the theme, and draws Endcord's settings pages inside Discord's own settings | yes |
 | `launcher` | Installs a newer release if there is one, then starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, and resumes. Ships the `endcord-launch` CLI | barely |
 
@@ -19,9 +19,10 @@ Electron and web client lives in Endcord/Endcord; nothing here is shared with it
 
 ## Settings live in Discord
 
-Endcord has no window of its own. Its settings are four pages in Discord's own User Settings (Endcord, Plugins, Themes,
-Updater), drawn by the loader with Discord's own components; [SETTINGS-PAGE.md](SETTINGS-PAGE.md) has how. What the
-pages show is plain data built in `common::page`, so it is tested without Discord.
+Endcord has no window of its own. Its settings are Endcord's own tabs (Endcord, Plugins, Themes, Updater, Backup &
+Restore, Diagnostics) as pages in Discord's own User Settings, drawn by the loader with Discord's own components;
+[SETTINGS-PAGE.md](SETTINGS-PAGE.md) has how. What the pages show is plain data built in `common::page`, so it is
+tested without Discord.
 
 ## The file contract
 

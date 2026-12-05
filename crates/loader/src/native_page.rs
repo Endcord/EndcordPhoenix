@@ -20,13 +20,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
-use endcord_common::page::{self, Block, Catalog, Page};
+use endcord_common::page::{self, Block, Catalog, Effect, Page};
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
 
 use crate::log::Log;
 use crate::native_map::{self, ANY_SIZE, DIV_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_BODY, TEXT_HEADING, TEXT_SIZE};
-use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_folder, patch_code};
+use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_target, patch_code, relaunch};
 use crate::settings_map::SettingsMap;
 
 /// Set once every builder is found and checked
@@ -234,7 +234,7 @@ unsafe extern "win64" fn selected_detour(section: u32) -> u32 {
 
 /// The page title for the content header, while our page is open
 pub fn title() -> Option<&'static str> {
-    open_entry().map(|index| ENTRIES[index].label)
+    open_entry().map(|index| ENTRIES[index].title)
 }
 
 /// Draws our page into the section view's output while one is open. None: Discord draws its own. `cx` is the view's
@@ -292,6 +292,12 @@ unsafe fn build(b: &Builders, page: &Page, out: *mut u8) {
             let row = match block {
                 Block::Text(line) => {
                     push_text(b, root.ptr(), TEXT_BODY, line);
+                    continue;
+                }
+                // Only two text styles are measured; a section title is body text in capitals, as Discord's own
+                // settings write theirs.
+                Block::Heading(title) => {
+                    push_text(b, root.ptr(), TEXT_BODY, &title.to_uppercase());
                     continue;
                 }
                 Block::Row(row) => row,
@@ -363,10 +369,11 @@ unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, a
             let cached = cache.as_ref().filter(|cached| cached.entry == index)?;
             cached.page.row(row)?.action.clone()
         };
-        Some((action.clone(), page::act(paths, &action, on != 0).map(|folder| folder.map(|folder| folder.path(paths)))))
+        Some((action.clone(), page::act(paths, &action, on != 0)))
     });
     match result {
-        Ok(Some((_, Ok(Some(folder))))) => open_folder(folder),
+        Ok(Some((_, Ok(Some(Effect::Open(target)))))) => open_target(target),
+        Ok(Some((_, Ok(Some(Effect::Relaunch { plain }))))) => relaunch(plain),
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {}", on != 0)),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}
