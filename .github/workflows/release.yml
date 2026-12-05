@@ -1,8 +1,8 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds the Windows binaries and publishes them as a GitHub release. The control panel's
-# updater looks for exactly this: a release whose tag is a version, with an `endcord-native-windows-x64.zip` holding
-# endcord.dll, endcord.exe, endcord-launch.exe and WebView2Loader.dll at its top level.
+# Pushing a tag like v0.2.0 builds the Windows binaries and publishes them as a GitHub release. The launcher's updater
+# looks for exactly this: a release whose tag is a version, with an `endcord-native-windows-x64.zip` holding
+# endcord.dll and endcord-launch.exe at its top level.
 
 on:
   push:
@@ -30,13 +30,13 @@ jobs:
       - name: Test
         run: cargo test --workspace --release
       - name: Build
-        run: cargo build --release -p endcord-loader -p endcord-launcher -p endcord-app
+        run: cargo build --release -p endcord-loader -p endcord-launcher
       - name: Package
         shell: pwsh
         run: |
           $out = "endcord-native-windows-x64"
           New-Item -ItemType Directory -Force $out | Out-Null
-          foreach ($file in "endcord.dll", "endcord.exe", "endcord-launch.exe", "WebView2Loader.dll") {
+          foreach ($file in "endcord.dll", "endcord-launch.exe") {
             Copy-Item "target/release/$file" $out
           }
           Copy-Item README.md, LICENSE $out

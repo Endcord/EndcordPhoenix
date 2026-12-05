@@ -1,7 +1,5 @@
-//! What the Endcord tab in Discord's settings lists: the plugins, each with its switch. This is data only. The tab draws
-//! these rows, and a switch writes back through the same config file the control panel uses, so the two can't disagree.
-//!
-//! There is no theme support in the native client yet, so the tab has no theme rows. Nothing here invents them.
+//! The plugins Endcord knows, each with its on/off state, and the switch that changes one. Data only: Discord's
+//! Plugins page draws these rows, and a switch writes the config file the loader reads.
 
 use std::io;
 

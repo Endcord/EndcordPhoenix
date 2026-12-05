@@ -15,7 +15,7 @@ const EVENTS = [
 
 export default definePlugin({
     name: "Gateway Inspector",
-    description: "Counts the gateway events your client receives so the panel can show what is actually flowing.",
+    description: "Counts the gateway events your client receives, by name, in its data file in Endcord's folder.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
     category: "data",

@@ -95,20 +95,15 @@ reaching JavaScript. That path belongs in `crates/http`, shared with mobile and 
 likely to move. Until then the 50 built-ins only use gateway events and local storage; the outgoing plugins (Silent
 Typing, No Track, No Reply Mention) are not shipped rather than shipped broken.
 
-## Phase 4: settings in our own window — done
+## Phase 4: settings in our own window — retired
 
-`crates/app` (the `endcord` CLI) is Endcord's control panel. The page is served to 127.0.0.1 only and shown in its own
-WebView2 window, with a tray icon, a global `Ctrl+Shift+E`, a browser fallback, and launcher auto-start in the tray
-(`endcord-launch --panel-only` starts just the panel). Per
-plugin there is a switch and a schema-driven settings form; per install there are packs, profiles, notifications, a
-live log, theme choice and a "start Discord with Endcord" button. It writes `config.json` and `settings/<id>.json` and
-reads `status.json` back, so it works whether or not Discord is running and the loader picks changes up within a second.
-It reads each plugin's settings schema through the real engine, so the forms never drift from what the plugin accepts.
-No GPUI hooks, so a Phoenix update cannot break it, and it wears Endcord's own colours.
+A separate control-panel window (WebView2, tray icon, `Ctrl+Shift+E`) carried Endcord's settings while nothing could be
+drawn inside Discord yet. Once phase 5 put the settings in Discord's own User Settings, the window had no job left and
+was removed (2026-12-05): one place for settings, no second program running, no WebView2 dependency.
 
 The 50 built-ins are in [PLUGINS.md](PLUGINS.md). They were chosen from the plugins Endcord users actually turn on (the
-"popular" 14 are also the panel's Popular pack) plus the common loggers, filters, privacy and data plugins that can be
-built honestly on the gateway and local storage today.
+"popular" 14) plus the common loggers, filters, privacy and data plugins that can be built honestly on the gateway and
+local storage today.
 
 ## Phase 5: in-client UI, kept small — in progress
 
@@ -116,14 +111,17 @@ Written 2026-12-05 from reading the build; Phoenix isn't public, so the live che
 ([SETTINGS-PAGE.md](SETTINGS-PAGE.md) has the checklist).
 
 - **Done (sidebar):** an "Endcord Settings" group in Discord's User Settings with Endcord, Plugins, Themes and
-  Updater, located by the shape of the code so new builds are mapped again rather than refused. A click opens the
-  control panel on that page.
+  Updater, located by the shape of the code so new builds are mapped again rather than refused.
+- **Done (pages in Discord):** each row opens its page right in Discord's settings view, drawn with Discord's own
+  switch rows: plugins and their options, the theme, update options, and rows that open Endcord's folders. On by
+  default; only on the measured build until its builders can be re-found by shape (elsewhere a click opens Endcord's
+  folder).
 - **Done (themes):** Discord's own theme file is repainted before Discord reads it, so a theme applies to the whole
-  client natively. Six built-in themes, user themes as JSON, chosen in the panel.
-- **Experimental (pages in Discord):** the pages drawn with Discord's own switch rows, behind `ENDCORD_NATIVE_PAGE=1`
-  and only on the measured build until its builders can be re-found by shape.
-- **Done (updates):** the panel checks GitHub releases and stages an update; the launcher installs it before starting
-  Discord; a tag publishes the release.
+  client natively. Six built-in themes, user themes as JSON, chosen on the Themes page.
+- **Done (updates):** `endcord-launch` checks GitHub releases before it starts Discord and installs a newer one; a tag
+  publishes the release.
+- **Next:** an editor for number and text options (they are shown with the file they are set in for now), and the
+  builders re-found by shape so the pages follow new builds.
 
 Reading the UI can go through AccessKit's tree; drawing in it hooks GPUI's element tree, which is the most
 version-fragile thing in this document. Pick a handful of features worth that cost rather than chasing the plugin list.

@@ -1,16 +1,18 @@
-//! Endcord's pages drawn inside Discord's own settings view, with Discord's own components (experimental,
-//! `ENDCORD_NATIVE_PAGE=1`). Written from reading the build's code; it has not run in a live Discord yet, so it only
-//! turns on for the build its functions were measured on (`native_map`), after every one checks out.
+//! Endcord's pages drawn inside Discord's own settings view, with Discord's own components. This is Endcord's only
+//! settings screen (`ENDCORD_NATIVE_PAGE=0` turns it off). Written from reading the build's code, so it only turns on
+//! for the build its functions were measured on (`native_map`), after every one checks out; on any other build the
+//! rows open Endcord's folder instead.
 //!
 //! - **Opening.** A click on an Endcord row sets the selected section to 0 — a real section Discord draws as an empty
 //!   page and that no sidebar row uses, so a click on any real row afterwards is always a change — and marks our page
 //!   open. The sidebar's selected-section mapping is redirected so our row is the highlighted one while it is open, and
 //!   the label lookup answers section 0 with our title.
 //! - **Drawing.** While open, the section view builds a column: a heading, lines of text, and one Discord settings
-//!   switch row per entry of [`endcord_common::page`]. If anything isn't ready, Discord's own (empty) section 0 draws.
+//!   switch row per row of [`endcord_common::page`], in its order. If anything isn't ready, Discord's own (empty)
+//!   section 0 draws.
 //! - **Switches.** Each row's change callback is an `Rc<dyn Fn>` whose box is ours and never freed (its count starts
-//!   high), and whose vtable calls [`on_switch`]: the change is written through the same files the control panel uses,
-//!   and the settings view is asked to redraw.
+//!   high), and whose vtable calls [`on_switch`]: the change is written to the files the loader watches, and the
+//!   settings view is asked to redraw.
 //! - **Closing.** Any real section being loaded closes our page.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
@@ -18,13 +20,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
-use endcord_common::page::{self, Names, Page};
+use endcord_common::page::{self, Block, Catalog, Page};
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
 
 use crate::log::Log;
 use crate::native_map::{self, ANY_SIZE, DIV_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_BODY, TEXT_HEADING, TEXT_SIZE};
-use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, patch_code};
+use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_folder, patch_code};
 use crate::settings_map::SettingsMap;
 
 /// Set once every builder is found and checked
@@ -54,7 +56,7 @@ struct Cached {
     entry: usize,
     built: Instant,
     page: Page,
-    names: Names,
+    catalog: Catalog,
 }
 
 /// A track-caller location for the builders that take one
@@ -191,7 +193,7 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
     _ = PATHS.set(paths.clone());
     FIRST_ID.store(first_id, Ordering::Relaxed);
     READY.store(true, Ordering::Relaxed);
-    log.info("settings: the in-Discord page is ready (experimental)");
+    log.info("settings: the in-Discord page is ready");
     Ok(())
 }
 
@@ -204,7 +206,7 @@ pub fn open_entry() -> Option<usize> {
     OPEN.load(Ordering::Relaxed).checked_sub(1)
 }
 
-/// Opens entry `index` inside Discord. False when the page isn't ready, so the caller opens the panel instead.
+/// Opens entry `index` inside Discord. False when the page isn't ready, so the caller opens Endcord's folder instead.
 pub fn open(index: usize) -> bool {
     if !ready() || index >= ENTRIES.len() {
         return false;
@@ -262,13 +264,12 @@ fn current_page(index: usize) -> Option<Page> {
     let fresh = cache.as_ref().is_some_and(|cached| cached.entry == index && cached.built.elapsed() < REFRESH);
     if !fresh {
         let paths = PATHS.get()?;
-        let names = crate::windows::plugin_names().or_else(|| cache.as_ref().map(|cached| cached.names.clone())).unwrap_or_default();
-        let page = page::build(paths, ENTRIES[index].page, &names, env!("CARGO_PKG_VERSION"));
-        *cache = Some(Cached { entry: index, built: Instant::now(), page, names });
+        let catalog = crate::windows::plugin_catalog().or_else(|| cache.as_ref().map(|cached| cached.catalog.clone())).unwrap_or_default();
+        let mut page = page::build(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"));
+        page.truncate_rows(MAX_ROWS);
+        *cache = Some(Cached { entry: index, built: Instant::now(), page, catalog });
     }
-    let mut page = cache.as_ref()?.page.clone();
-    page.rows.truncate(MAX_ROWS);
-    Some(page)
+    Some(cache.as_ref()?.page.clone())
 }
 
 /// Builds `page` and writes it to `out` as one element
@@ -285,14 +286,20 @@ unsafe fn build(b: &Builders, page: &Page, out: *mut u8) {
         (b.flex_col)(c.ptr(), bb.ptr());
         (b.gap)(root.ptr(), c.ptr(), GAP);
         push_text(b, root.ptr(), TEXT_HEADING, &page.title);
-        for line in &page.lines {
-            push_text(b, root.ptr(), TEXT_BODY, line);
-        }
-        let (Some(boxes), Some(ids), Some(vtable)) = (BOXES.get(), ROW_IDS.get(), VTABLE.get()) else {
-            (b.div_into_any)(out, root.ptr(), loc);
-            return;
-        };
-        for (row_index, row) in page.rows.iter().enumerate() {
+        let switches = (BOXES.get(), ROW_IDS.get(), VTABLE.get());
+        let mut row_index = 0;
+        for block in &page.blocks {
+            let row = match block {
+                Block::Text(line) => {
+                    push_text(b, root.ptr(), TEXT_BODY, line);
+                    continue;
+                }
+                Block::Row(row) => row,
+            };
+            let (Some(boxes), Some(ids), Some(vtable)) = switches else { continue };
+            if row_index >= MAX_ROWS {
+                break;
+            }
             let id = ids[row_index];
             let mut first = Buf::<SWITCH_SIZE>::new();
             let mut second = Buf::<SWITCH_SIZE>::new();
@@ -313,6 +320,7 @@ unsafe fn build(b: &Builders, page: &Page, out: *mut u8) {
             let mut element = Buf::<ANY_SIZE>::new();
             (b.switch_into_any)(element.ptr(), finished.ptr(), loc);
             (b.push_child)(root.ptr(), element.ptr());
+            row_index += 1;
         }
         (b.div_into_any)(out, root.ptr(), loc);
     }
@@ -353,15 +361,12 @@ unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, a
         let action = {
             let cache = CACHE.try_lock().ok()?;
             let cached = cache.as_ref().filter(|cached| cached.entry == index)?;
-            cached.page.rows.get(row)?.action.clone()
+            cached.page.row(row)?.action.clone()
         };
-        Some((action.clone(), page::act(paths, &action, on != 0)))
+        Some((action.clone(), page::act(paths, &action, on != 0).map(|folder| folder.map(|folder| folder.path(paths)))))
     });
     match result {
-        Ok(Some((_, Ok(Some(panel_page))))) => {
-            let page = panel_page.to_owned();
-            _ = std::thread::Builder::new().name("endcord-open-panel".into()).spawn(move || crate::settings::open_panel(&page));
-        }
+        Ok(Some((_, Ok(Some(folder))))) => open_folder(folder),
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {}", on != 0)),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}

@@ -1,9 +1,12 @@
-//! Starts Discord Phoenix with Endcord from a terminal: `endcord-launch [--restart] [--plain] [--no-panel] [--panel-only]
-//! [--exe <Discord.exe>] [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first;
-//! `--plain` starts it without Endcord; `--no-panel` leaves the control panel alone; `--panel-only` starts just the panel
-//! in the tray; `--dry-run` loads and initialises Endcord in a Discord that never runs, then ends it, to check a build
-//! while the real one keeps running. Prints what the loader said and its status. Unless told otherwise, the panel is
-//! started in the tray when Discord is up.
+//! Starts Discord Phoenix with Endcord: `endcord-launch [--restart] [--plain] [--no-update] [--exe <Discord.exe>]
+//! [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first; `--plain` starts it
+//! without Endcord; `--no-update` skips the update check this once; `--dry-run` loads and initialises Endcord in a
+//! Discord that never runs, then ends it, to check a build while the real one keeps running. Prints what the loader
+//! said and its status.
+//!
+//! Before Discord starts, an installed copy looks for a newer release (when the config allows, at most once an hour) and
+//! puts it in place, so the Discord it starts already runs the new loader. Endcord's settings are inside Discord: User
+//! Settings → Endcord Settings.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,15 +18,14 @@ fn main() -> ExitCode {
     use endcord_launcher::{Init, Launch, bundled_dll, launch, phoenix_exe, running, stop};
 
     let mut args = std::env::args().skip(1);
-    let (mut restart, mut plain, mut dry_run, mut no_panel, mut panel_only) = (false, false, false, false, false);
+    let (mut restart, mut plain, mut dry_run, mut no_update) = (false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--restart" => restart = true,
             "--plain" => plain = true,
             "--dry-run" => dry_run = true,
-            "--no-panel" => no_panel = true,
-            "--panel-only" => panel_only = true,
+            "--no-update" => no_update = true,
             "--exe" => exe = args.next().map(PathBuf::from),
             "--dll" => dll = args.next().map(PathBuf::from),
             "--home" => home = args.next().map(PathBuf::from),
@@ -34,11 +36,6 @@ fn main() -> ExitCode {
         }
     }
     let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
-    if panel_only {
-        _ = Config::seed_if_missing(&paths);
-        start_panel(&paths.root);
-        return ExitCode::SUCCESS;
-    }
     let Some(exe) = exe.or_else(phoenix_exe) else {
         eprintln!("Discord Phoenix isn't installed where its installer puts it; pass --exe");
         return ExitCode::from(1);
@@ -68,14 +65,23 @@ fn main() -> ExitCode {
             }
         };
     }
-    // A staged update goes in now: Discord is closed, so the loader isn't in use. Only for an installed copy (no
-    // `--dll`), so a development build is never overwritten by a release.
+    match Config::seed_if_missing(&paths) {
+        Ok(true) => println!("set up {} with the built-in plugins (all off); turn them on in Discord: User Settings → Plugins", paths.root.display()),
+        Ok(false) => {}
+        Err(error) => eprintln!("couldn't write the default config: {error}"),
+    }
+    // Updates go in now: Discord is closed, so the loader isn't in use. Only for an installed copy (no `--dll`, not a
+    // build from source), so a development build is never overwritten by a release.
     if dll.is_none()
         && !dry_run
         && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        && installed_copy(&install)
     {
+        if !no_update {
+            look_for_update(&paths);
+        }
         match endcord_common::update::apply_staged(&paths, &install) {
-            Ok(Some(version)) => println!("updated Endcord to {version}; a control panel that is already open keeps the old version until it restarts"),
+            Ok(Some(version)) => println!("updated Endcord to {version}"),
             Ok(None) => {}
             Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
         }
@@ -84,12 +90,6 @@ fn main() -> ExitCode {
         eprintln!("endcord.dll isn't next to this program; pass --dll");
         return ExitCode::from(1);
     };
-    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
-    match Config::seed_if_missing(&paths) {
-        Ok(true) => println!("set up {} with the built-in plugins (all off); turn one on in config.json", paths.root.display()),
-        Ok(false) => {}
-        Err(error) => eprintln!("couldn't write the default config: {error}"),
-    }
     let launched = match launch(&Launch { exe: &exe, dll: &dll, home: home.as_deref(), args: &[], init_timeout: Duration::from_secs(30), dry_run }) {
         Ok(launched) => launched,
         Err(error) => {
@@ -98,9 +98,6 @@ fn main() -> ExitCode {
         }
     };
     println!("Discord pid {}: {:?}", launched.pid, launched.init);
-    if !no_panel && !dry_run {
-        start_panel(&paths.root);
-    }
     if let Some(status) = Status::load(&paths).filter(|status| status.pid == launched.pid) {
         println!("state {}, scan {} ms{}", status.state, status.scan_ms, if status.from_cache { " (cached)" } else { "" });
         if let Some(problem) = status.problem {
@@ -119,15 +116,60 @@ fn main() -> ExitCode {
     ExitCode::from(1)
 }
 
-/// Starts the control panel next to this program in the tray. A panel that is already running makes the new process
-/// leave immediately, so this is safe to call on every launch.
+/// How long an update check's answer is trusted before GitHub is asked again
 #[cfg(windows)]
-fn start_panel(home: &std::path::Path) {
-    let Some(panel) = std::env::current_exe().ok().map(|exe| exe.with_file_name("endcord.exe")).filter(|exe| exe.is_file()) else {
+const CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
+
+/// False for a build from source (`target\debug`, `target\release`): those are never replaced by a release
+#[cfg(windows)]
+fn installed_copy(install: &std::path::Path) -> bool {
+    let name = |path: Option<&std::path::Path>| path.and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_lowercase());
+    let built = matches!(name(Some(install)).as_deref(), Some("debug" | "release")) && name(install.parent()).as_deref() == Some("target");
+    !built
+}
+
+/// Looks for a newer release and downloads it into the staging folder, when the config allows. A failure is printed
+/// and Discord starts as it is.
+#[cfg(windows)]
+fn look_for_update(paths: &endcord_common::Paths) {
+    use endcord_common::Config;
+    use endcord_common::update;
+    use endcord_launcher::updater;
+
+    if !Config::load(paths).auto_update {
         return;
-    };
-    match std::process::Command::new(&panel).arg("--hidden").arg("--home").arg(home).spawn() {
-        Ok(_) => println!("control panel in the tray: Ctrl+Shift+E"),
-        Err(error) => eprintln!("couldn't start the control panel: {error}"),
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+    let recent = update::load_check(paths)
+        .filter(|check| check.current == env!("CARGO_PKG_VERSION") && check.problem.is_none() && now.saturating_sub(check.checked_at) < CHECK_EVERY_MS);
+    let check = recent.unwrap_or_else(|| updater::check(paths));
+    if let Some(problem) = &check.problem {
+        println!("update check: {problem}");
+        return;
+    }
+    if !check.available {
+        return;
+    }
+    let latest = check.latest.clone().unwrap_or_default();
+    if update::staged(paths).is_some_and(|staged| staged.version == latest.trim_start_matches('v')) {
+        return;
+    }
+    println!("downloading Endcord {latest}");
+    match updater::download(paths) {
+        Ok(staged) => println!("downloaded Endcord {}", staged.version),
+        Err(problem) => eprintln!("couldn't download the update, starting the current version: {problem}"),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::installed_copy;
+
+    #[test]
+    fn a_build_from_source_is_not_an_installed_copy() {
+        assert!(!installed_copy(std::path::Path::new(r"C:\src\EndcordNative\target\release")));
+        assert!(!installed_copy(std::path::Path::new(r"C:\src\EndcordNative\target\debug")));
+        assert!(installed_copy(std::path::Path::new(r"C:\Users\me\AppData\Local\EndcordNative")));
+        assert!(installed_copy(std::path::Path::new(r"C:\Tools\release")), "a folder called release outside target is an install");
     }
 }

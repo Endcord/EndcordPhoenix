@@ -4,7 +4,8 @@ The 50 built-in plugins, written for Endcord Native and embedded in `endcord.dll
 gateway events and local storage the engine already has: nothing here needs Discord's HTTP layer, a token, or a
 patched client. Settings are per plugin and live in `settings/<id>.json`; data a plugin keeps is in `storage/`.
 
-`popular` marks the 14 plugins the panel offers as the Popular pack. `new` marks the ones added with this release.
+`popular` marks the 14 most-asked-for plugins. `new` marks the ones added with this release. They are turned on in
+Discord: User Settings → Plugins.
 
 ## Messages (6)
 
@@ -70,9 +71,9 @@ patched client. Settings are per plugin and live in `settings/<id>.json`; data a
 
 | Activity Heatmap | `activity-heatmap` | Builds a local day-by-hour heatmap from the messages you receive. | new |
 | Emoji Library | `emoji-library` | Collects the custom emojis you see in messages and reactions into a searchable gallery. | popular |
-| Gateway Inspector | `gateway-inspector` | Counts the gateway events your client receives so the panel can show what is actually flowing. | new |
-| Message Search | `message-search` | Indexes the messages you receive so you can search them later from the Endcord panel. | new |
-| Message Stats | `message-stats` | Counts messages by day, channel, and author, and shows the totals in the panel. | popular |
+| Gateway Inspector | `gateway-inspector` | Counts the gateway events your client receives, by name, in its data file in Endcord's folder. | new |
+| Message Search | `message-search` | Keeps a local index of the messages you receive, in its data file in Endcord's folder. | new |
+| Message Stats | `message-stats` | Counts messages by day, channel, and author, in its data file in Endcord's folder. | popular |
 | Server Directory | `server-directory` | Builds a local directory of your servers and channels from the guild data the client loads. |  |
 | Word Frequency | `word-frequency` | Counts the words people use most, with links, mentions, and common filler left out. | new |
 

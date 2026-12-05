@@ -11,6 +11,7 @@ name = "endcord_launcher"
 
 [dependencies]
 endcord-common = { path = "../common" }
+serde_json = "1.0.154"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

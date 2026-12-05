@@ -3,7 +3,7 @@
 
 export default definePlugin({
     name: "Message Search",
-    description: "Indexes the messages you receive so you can search them later from the Endcord panel.",
+    description: "Keeps a local index of the messages you receive, in its data file in Endcord's folder.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
     category: "data",

@@ -15,9 +15,9 @@
 //!   a real section's (Developer, Connected Apps, Appearance, Registered Games) through a relocated icon-flag table.
 //! - **The click.** A click stores the row's id as the selected section and calls the load path. The load path is
 //!   hooked: for our ids it puts the section that was showing back *before* Discord loads anything, so no code ever
-//!   sees an id Discord doesn't know, and then opens our page. By default "our page" is Endcord's control panel window,
-//!   brought forward on the matching tab; with `ENDCORD_NATIVE_PAGE=1` it is drawn inside Discord by
-//!   [`crate::native_page`] (experimental; it falls back to the panel when anything it needs is missing).
+//!   sees an id Discord doesn't know, and then opens our page. The page is drawn inside Discord by
+//!   [`crate::native_page`]; on a build it doesn't know (or with `ENDCORD_NATIVE_PAGE=0`) a click opens Endcord's
+//!   folder in Explorer instead, where `config.json` and the settings files are.
 //! - **Safety net.** The section view is hooked too: should our id ever reach it, it draws the section that was showing.
 
 use std::ffi::c_void;
@@ -29,9 +29,6 @@ use endcord_common::{HookStatus, Paths};
 use endcord_hook::Hook;
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, FlushInstructionCache};
-use windows_sys::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
-};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
     VirtualProtect, VirtualQuery,
@@ -44,7 +41,7 @@ use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
 
 /// `0` leaves Discord's sidebar as it is
 pub const SIDEBAR_VARIABLE: &str = "ENDCORD_SIDEBAR";
-/// `1` draws the pages inside Discord instead of opening the control panel (experimental)
+/// `0` leaves the pages out of Discord: a click opens Endcord's folder instead
 pub const NATIVE_VARIABLE: &str = "ENDCORD_NATIVE_PAGE";
 /// Turns the crash probe on: a vectored handler that logs where a fault happened, for debugging
 pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
@@ -52,7 +49,7 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 /// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
 
-/// One sidebar row: its label, the real section whose icon it borrows, and the control-panel page it opens
+/// One sidebar row: its label, the real section whose icon it borrows, and the page it shows (`common::page::build`)
 pub struct Entry {
     pub label: &'static str,
     /// A Discord section id whose icon fits: Developer `</>`, Connected Apps, Appearance, Registered Games. Phoenix is
@@ -77,7 +74,7 @@ const FLAG_COUNT: usize = 0x40;
 const IMAGE_LIMIT: usize = 0x4000_0000;
 /// How far a near allocation may sit from the image, so a rip-relative displacement to it still fits in an i32
 const REACH: usize = 0x7000_0000;
-/// A click opens the panel at most this often, in milliseconds
+/// A click opens the folder at most this often, in milliseconds
 const OPEN_DEBOUNCE: u64 = 800;
 
 /// A detour forwards these six argument words to the function it stands in for
@@ -96,8 +93,12 @@ static SECTION_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static LAST_REAL: AtomicU8 = AtomicU8::new(0x01);
 /// The constant word a real label answer carries after its label; copied into ours
 static ANSWER_TAG: AtomicUsize = AtomicUsize::new(0);
-/// Unix milliseconds of the last panel open, for the debounce
+/// Unix milliseconds of the last folder open, for the debounce
 static LAST_OPEN: AtomicU64 = AtomicU64::new(0);
+/// When the sidebar group was switched on. Discord restores a selected section of ours at start-up, and that load must not
+/// open a window: only a click after this window does.
+static STARTED_AT: AtomicU64 = AtomicU64::new(0);
+const STARTUP_QUIET_MS: u64 = 45_000;
 
 static FILTER_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTIONS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -109,7 +110,7 @@ pub fn enabled() -> bool {
 }
 
 fn native_requested() -> bool {
-    std::env::var_os(NATIVE_VARIABLE).is_some_and(|value| value != "0")
+    std::env::var_os(NATIVE_VARIABLE).is_none_or(|value| value != "0")
 }
 
 /// The entry `id` stands for, when it is one of ours
@@ -173,6 +174,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     }
 
     let listed = unsafe { install_group(image, &map, log) };
+    STARTED_AT.store(now_millis(), Ordering::Relaxed);
     GROUP_ON.store(listed, Ordering::Relaxed);
     statuses.push(HookStatus {
         name: "settings.sidebar".into(),
@@ -187,7 +189,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     if native_requested() {
         let ready = unsafe { crate::native_page::prepare(image, fingerprint, &map, first, paths, log) };
         if let Err(problem) = &ready {
-            log.warn(&format!("settings: the in-Discord page is off, the rows open the control panel: {problem}"));
+            log.warn(&format!("settings: the in-Discord page is off, the rows open Endcord's folder: {problem}"));
         }
         statuses.push(HookStatus { name: "settings.native_page".into(), active: ready.is_ok(), problem: ready.err() });
     }
@@ -429,46 +431,37 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     }
 }
 
-/// Opens entry `index`'s page in the control panel
-fn open_entry(index: usize) {
+/// Where a click goes when the page can't be drawn inside Discord: Endcord's folder, which holds `config.json` and
+/// every settings file
+fn open_entry(_index: usize) {
     let now = now_millis();
+    if now.saturating_sub(STARTED_AT.load(Ordering::Relaxed)) < STARTUP_QUIET_MS {
+        // Discord restores its selected section while it starts; that is not a click.
+        return;
+    }
     let last = LAST_OPEN.swap(now, Ordering::Relaxed);
     if now.saturating_sub(last) < OPEN_DEBOUNCE {
         return;
     }
-    let page = ENTRIES[index].page;
-    // Off Discord's UI thread: starting a process can take a moment.
-    _ = std::thread::Builder::new().name("endcord-open-panel".into()).spawn(move || open_panel(page));
-}
-
-/// Starts (or brings forward) the control panel on `page`. The panel is `endcord.exe` next to this DLL.
-pub fn open_panel(page: &str) {
-    let Some(paths) = PATHS.get() else { return };
-    _ = endcord_common::request::request_page(paths, page, now_millis());
-    let Some(panel) = module_dir().map(|dir| dir.join("endcord.exe")).filter(|path| path.is_file()) else {
-        log_warn("settings: endcord.exe isn't next to the loader, so the panel can't be opened from Discord");
-        return;
-    };
-    match std::process::Command::new(&panel).arg("--page").arg(page).arg("--home").arg(&paths.root).spawn() {
-        Ok(_) => log_info(&format!("settings: opened the control panel on {page}")),
-        Err(error) => log_warn(&format!("settings: couldn't start the control panel: {error}")),
+    if let Some(paths) = PATHS.get() {
+        _ = std::fs::create_dir_all(&paths.root);
+        open_folder(paths.root.clone());
     }
 }
 
-/// The folder this DLL was loaded from
-fn module_dir() -> Option<std::path::PathBuf> {
-    let mut module = std::ptr::null_mut();
-    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    if unsafe { GetModuleHandleExW(flags, module_dir as *const () as *const u16, &mut module) } == 0 {
-        return None;
+/// Opens `folder` in Explorer, off Discord's UI thread (starting a process can take a moment)
+pub(crate) fn open_folder(folder: std::path::PathBuf) {
+    let spawned = std::thread::Builder::new().name("endcord-open-folder".into()).spawn(move || {
+        // Explorer by full path, so an explorer.exe in Discord's working folder isn't the one run.
+        let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        match std::process::Command::new(windows.join("explorer.exe")).arg(&folder).spawn() {
+            Ok(_) => log_info(&format!("settings: opened {}", folder.display())),
+            Err(error) => log_warn(&format!("settings: couldn't open {}: {error}", folder.display())),
+        }
+    });
+    if spawned.is_err() {
+        log_warn("settings: couldn't start a thread to open a folder");
     }
-    let mut buffer = vec![0u16; 1024];
-    let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    if length == 0 || length >= buffer.len() {
-        return None;
-    }
-    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
-    path.parent().map(std::path::Path::to_path_buf)
 }
 
 /// Builds the extra group and points the sidebar at it. Returns whether the group is now listed.
@@ -657,7 +650,8 @@ mod tests {
     fn entries_have_distinct_labels_pages_and_icons_from_real_sections() {
         for (index, entry) in ENTRIES.iter().enumerate() {
             assert!(ENTRIES[index + 1..].iter().all(|other| other.label != entry.label));
-            assert!(endcord_common::request::page_named(entry.page).is_some(), "{} opens a page the panel has", entry.label);
+            let page = endcord_common::page::build(&Paths::at(std::env::temp_dir().join("endcord-entries-none")), entry.page, &Default::default(), "0");
+            assert_eq!(page.title, entry.label, "{} shows its own page", entry.label);
             assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }
     }

@@ -1,14 +1,14 @@
 //! The network half of the updater: asks GitHub for the newest release and downloads its Windows archive. The logic
 //! (versions, which file is ours, staging) is `endcord_common::update`; this file only moves bytes.
 //!
-//! It uses the `curl.exe` and `tar.exe` that ship with Windows 10 and later, so the panel needs no TLS stack of its own.
-//! Requests carry a generic user agent and nothing about the user.
+//! It uses the `curl.exe` and `tar.exe` that ship with Windows 10 and later, so the launcher needs no TLS stack of its
+//! own. Requests carry a generic user agent and nothing about the user.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use endcord_common::update::{self, Check, DEFAULT_REPOSITORY, Release, Staged};
+use endcord_common::update::{self, Check, Release, Staged, repository};
 use endcord_common::{Config, Paths};
 
 const USER_AGENT: &str = "EndcordNative-updater";
@@ -16,22 +16,6 @@ const USER_AGENT: &str = "EndcordNative-updater";
 const TIMEOUT: &str = "30";
 /// The largest archive downloaded; a release is a few MB
 const ARCHIVE_LIMIT: u64 = 200 << 20;
-
-/// `owner/name`, each part letters, digits, dots, dashes or underscores
-pub fn valid_repository(repository: &str) -> bool {
-    let mut parts = repository.split('/');
-    let ok = |part: Option<&str>| {
-        part.is_some_and(|part| {
-            !part.is_empty() && part.len() <= 100 && part != "." && part != ".." && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
-    };
-    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
-}
-
-/// The repository the config names, else the default
-pub fn repository(config: &Config) -> String {
-    config.update_repository.clone().filter(|repository| valid_repository(repository)).unwrap_or_else(|| DEFAULT_REPOSITORY.to_owned())
-}
 
 fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
@@ -77,7 +61,7 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-/// Asks GitHub for the newest release and compares it with this build. The answer is saved for the in-client page.
+/// Asks GitHub for the newest release and compares it with this build. The answer is saved for Discord's Updater page.
 pub fn check(paths: &Paths) -> Check {
     let config = Config::load(paths);
     let repository = repository(&config);
@@ -108,7 +92,7 @@ pub fn check(paths: &Paths) -> Check {
     check
 }
 
-/// Downloads the archive the last check found, unpacks it and stages it. The launcher puts it in place on its next start.
+/// Downloads the archive the last check found, unpacks it and stages it; [`update::apply_staged`] puts it in place.
 pub fn download(paths: &Paths) -> Result<Staged, String> {
     let check = update::load_check(paths).ok_or("check for updates first")?;
     if !check.available {
@@ -165,28 +149,6 @@ fn unzip(zip: &Path, into: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn repositories_are_owner_slash_name() {
-        assert!(valid_repository("Endcord/EndcordNative"));
-        assert!(valid_repository("a-b/c.d_e"));
-        assert!(!valid_repository("Endcord"));
-        assert!(!valid_repository("a/b/c"));
-        assert!(!valid_repository("a/../b"), "three parts");
-        assert!(!valid_repository("a/b c"));
-        assert!(!valid_repository("/b"));
-        assert!(!valid_repository("a/.."));
-    }
-
-    #[test]
-    fn the_default_repository_is_used_when_none_or_invalid() {
-        let mut config = Config::default();
-        assert_eq!(repository(&config), DEFAULT_REPOSITORY);
-        config.update_repository = Some("me/fork".into());
-        assert_eq!(repository(&config), "me/fork");
-        config.update_repository = Some("not valid".into());
-        assert_eq!(repository(&config), DEFAULT_REPOSITORY);
-    }
 
     #[test]
     fn plain_http_is_refused() {

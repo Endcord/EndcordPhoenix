@@ -1,16 +1,18 @@
 # Endcord inside Discord's settings
 
 Status, 2026-12-05. Built against Phoenix build `407236a9-1e8a2000-1e866d4d` (the installed `Discord.exe`, 512 MB)
-by **reading its code only**. Phoenix is not open to the public yet, so nothing below past the sidebar rows has run in
-a live Discord. Everything that hasn't is behind a check or a flag, falls back to something safe, and is listed in the
+by **reading its code**. Phoenix is not open to the public yet, so only the sidebar rows have been seen in a live
+Discord. Everything else is behind a check, falls back to something safe, and is listed in the
 [live-test checklist](#live-test-checklist) at the end.
+
+Endcord has no window of its own: these pages are where its settings are.
 
 | Piece | Where | State |
 |---|---|---|
 | "Endcord Settings" group in the sidebar: Endcord, Plugins, Themes, Updater, with Discord's own icons | `crates/loader/src/settings.rs` | **On by default.** The rows were seen live earlier (hand-measured version). Now mapped by shape, which reproduces the hand-measured addresses exactly. `ENDCORD_SIDEBAR=0` turns it off |
-| A click opens the control panel on the matching page | `settings.rs`, `crates/app` (`--page`), `common::request` | **Default.** Not run live yet. The panel half was tested in a browser |
+| The pages, drawn inside Discord with Discord's own components | `crates/loader/src/native_page.rs`, `native_map.rs`, `common::page` | **On by default** on the measured build. `ENDCORD_NATIVE_PAGE=0` turns it off. Not run live yet |
+| Fallback: a click opens Endcord's folder in Explorer | `settings.rs` | On a build the page's builders weren't measured on |
 | Themes painted into Discord itself | `crates/loader/src/theme.rs`, `theme_locate.rs`, `common::theme_patch` | **On when a theme is chosen.** Tested against the real theme file in the build; not run live yet |
-| The pages drawn inside Discord with Discord's own components | `crates/loader/src/native_page.rs`, `native_map.rs`, `common::page` | **Experimental, `ENDCORD_NATIVE_PAGE=1`.** Only on the measured build; falls back to the panel |
 
 None of this touches Discord's access checks.
 
@@ -51,8 +53,8 @@ Three functions come from [`manifests/phoenix-settings.json`](../manifests/phoen
 | icon flags | a `lea rcx,[rip+…]` followed by a word load from `[rcx+reg*2]` |
 | per-id filter | the one function under 0x100 bytes that reads a byte through `rdx` and tail-jumps to the function after the label lookup |
 | load path and section offset | small functions in `host\load.rs`'s callers that do `mov [rcx+off], dl` and then call one `load.rs` function. Two must agree, and the section view must read the same offset |
-| selection call (in-Discord page only) | `mov cl,[reg+off]` then a `call` to a function under 0x40 bytes |
-| content header (in-Discord page only) | the other `sidebar.rs` function that reads the offset and calls the label lookup |
+| selection call | `mov cl,[reg+off]` then a `call` to a function under 0x40 bytes |
+| content header | the other `sidebar.rs` function that reads the offset and calls the label lookup |
 
 The real-build tests pin all of them to the values measured by hand. Run them with:
 
@@ -64,37 +66,16 @@ Point them at another build with `ENDCORD_PHOENIX_EXE`: then deriving at all is 
 
 ### The click
 
-A click stores the row's id as the selected section and calls the load path. The load-path hook puts the section that was showing back **before** Discord's load runs, so no Discord code ever sees an id it doesn't know. It then opens the page.
+A click stores the row's id as the selected section and calls the load path. The load-path hook takes over from there, so no Discord code ever sees an id it doesn't know:
+
+- **The page can be drawn:** section 0 is selected instead and our page opens over it (below).
+- **It can't (another build, or `ENDCORD_NATIVE_PAGE=0`):** the section that was showing is put back **before** Discord's load runs, and Endcord's folder opens in Explorer. That folder holds `config.json` and every settings file.
+  - The folder opens at most once per 800 ms.
+  - It never opens in the first 45 s after start-up, when Discord restores its selected section.
 
 The section-view hook is a safety net: should our id ever be the selected section, it draws the one that was showing.
 
-## The control panel from a click
-
-`settings::open_panel` writes `panel-request.json` (`{page, at}`) and starts `endcord.exe --page <page> --home <home>` from the DLL's own folder, on its own thread and at most once per 800 ms.
-
-- **A panel that is already running:** the new process brings its window forward and exits.
-- **The panel's page:** it follows a request once, and only within a minute of `at`.
-
-## Themes in Discord
-
-Phoenix's four built-in themes (`dark` "Ash", `light`, `midnight` "Onyx", `darker` "Dark") are **one JSON text in read-only data**: 749 colour tokens each, every value `"#rrggbbaa"`. It is parsed once, lazily, on first use.
-
-The initialiser is the one function that names the panic message "built-in theme file parses", and it passes the text as `lea rdx,[rip+text]; mov r8d,len`. [`theme_locate.rs`](../crates/loader/src/theme_locate.rs) finds it that way. The result is cached in `cache\theme-<fingerprint>.json` and re-read before trust.
-
-[`theme_patch.rs`](../crates/common/src/theme_patch.rs) plans the rewrite:
-
-- **Every slot is filled.** All four slots get the theme's base theme's colours, then the theme's own, so the theme shows whichever appearance is picked in Discord.
-- **Friendly tokens.** Endcord's classic names (`background-primary`, `brand`, …) each stand for a few of Discord's Mana tokens. Tokens that share the anchor's colour in the base theme follow it, unless that colour is shared by more than 30 tokens. `brand` also carries darker hover and active shades.
-- **Discord's own names** (`text-default`, `background-base-lower`, …) are set exactly. Unknown names are reported and skipped.
-- **Untouched:** `shadows` and `high_contrast`.
-
-The loader checks that the patched text still scans as the same file, then writes the hex digits in place with `VirtualProtect`. Lengths never change, so nothing is repointed. This happens in init, before Discord's main thread runs.
-
-The panel's Themes page notes that a new choice shows after a restart. The real-build test plans every built-in theme against the real file with nothing skipped.
-
-## The in-Discord page (experimental)
-
-Turn it on with `ENDCORD_NATIVE_PAGE=1`. Without it, or when anything below doesn't check out, a click opens the control panel.
+## The pages
 
 ### Opening and closing
 
@@ -112,10 +93,11 @@ While the page is open, the section view builds a column and writes it to its ou
 
 1. `div → flex → flex_col → gap(16px)`.
 2. A heading (`Text` variant 7).
-3. Lines of body text (variant 0x12).
-4. One `mana_html::hosted::Switch` row per entry of [`common::page`](../crates/common/src/page.rs): label, description, switch.
+3. The page's blocks from [`common::page`](../crates/common/src/page.rs), in order:
+   - a line of text (`Text` variant 0x12);
+   - or a `mana_html::hosted::Switch` row: label, description, switch.
 
-If the page can't be built at that moment, Discord's own empty section 0 draws.
+The page is rebuilt from the files at most every 1.5 s, and holds up to 256 switch rows. If it can't be built at that moment, Discord's own empty section 0 draws.
 
 The builders, measured on this build (`native_map.rs`, each checked against the exception table or its bytes):
 
@@ -141,22 +123,39 @@ A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`. Ours works l
 - **The box.** It is a leaked `{strong: 1<<48, weak, row}` that is never freed.
 - **The vtable.** It is `[null, 8, 8, f, f, f]`.
 - **The call.** Discord calls `f(rcx = &row, dl = new value, r8 = Window, r9 = App)`.
-- **What `f` does.** It writes the change through `common::page::act` (the same files the control panel writes). Then it calls `App::notify` with the settings view's entity, which was read from the view's `Context` while drawing, so the view redraws.
+- **What `f` does.** It carries out the row through `common::page::act`, which writes `config.json` or `settings\<id>.json`, the files the loader watches. A folder row instead opens Explorer on its own thread. Then `f` calls `App::notify` with the settings view's entity, read from the view's `Context` while drawing, so the view redraws.
 
-### The pages
+### What each page holds
 
 | Page | Contents |
 |---|---|
-| **Endcord** | version, how many plugins are on, the theme, a row that opens the panel |
-| **Plugins** | a switch per plugin (names and descriptions as the engine read them), and a row to the panel for settings and import |
-| **Themes** | Discord's own colours or one theme, as a choice of one, and a row to the panel's previews |
-| **Updater** | version, the last check, a staged update, and a row to the panel's Updates page (the loader never uses the network) |
+| **Endcord** | version, how many plugins are on, the theme; rows that open Endcord's folder and the logs |
+| **Plugins** | a switch per plugin, names and descriptions as the engine read them. Under a plugin that is on, its options: a switch per on/off option, a switch per choice of a pick-one option, and a line for each number or text option naming the `settings\<id>.json` it is set in. Last, **Add a plugin**, which opens the plugins folder |
+| **Themes** | Discord's own colours or one theme, as a choice of one, then **Add a theme**, which opens the themes folder |
+| **Updater** | version, the last check, a staged update; switches for "Update when Discord starts" and "Include pre-releases". The loader never uses the network: `endcord-launch` does the checking |
 
-**Only on the measured build.** These builders are monomorphised generics with no strings of their own, so unlike the sidebar they are not re-found by shape yet. On another build the page stays off and the rows open the panel. To re-measure, start from the anchors noted in `native_map.rs`:
+A folder row's switch flips back on the next redraw: it is a button that happens to look like a switch.
+
+**Only on the measured build.** These builders are monomorphised generics with no strings of their own, so unlike the sidebar they are not re-found by shape yet. On another build the page stays off and the rows open Endcord's folder. To re-measure, start from the anchors noted in `native_map.rs`:
 
 - the type-name strings inside each "into element" function (`mana_html::hosted::Switch`, `mana_gpui::components::text::Text`);
 - `div()` being the most-called 0x88-byte builder;
 - Party Mode's page (`user\party_mode.rs`), which uses the same chain.
+
+## Themes in Discord
+
+Phoenix's four built-in themes (`dark` "Ash", `light`, `midnight` "Onyx", `darker` "Dark") are **one JSON text in read-only data**: 749 colour tokens each, every value `"#rrggbbaa"`. It is parsed once, lazily, on first use.
+
+The initialiser is the one function that names the panic message "built-in theme file parses", and it passes the text as `lea rdx,[rip+text]; mov r8d,len`. [`theme_locate.rs`](../crates/loader/src/theme_locate.rs) finds it that way. The result is cached in `cache\theme-<fingerprint>.json` and re-read before trust.
+
+[`theme_patch.rs`](../crates/common/src/theme_patch.rs) plans the rewrite:
+
+- **Every slot is filled.** All four slots get the theme's base theme's colours, then the theme's own, so the theme shows whichever appearance is picked in Discord.
+- **Friendly tokens.** Endcord's classic names (`background-primary`, `brand`, …) each stand for a few of Discord's Mana tokens. Tokens that share the anchor's colour in the base theme follow it, unless that colour is shared by more than 30 tokens. `brand` also carries darker hover and active shades.
+- **Discord's own names** (`text-default`, `background-base-lower`, …) are set exactly. Unknown names are reported and skipped.
+- **Untouched:** `shadows` and `high_contrast`.
+
+The loader checks that the patched text still scans as the same file, then writes the hex digits in place with `VirtualProtect`. Lengths never change, so nothing is repointed. This happens in init, before Discord's main thread runs, so a new choice on the Themes page shows after Discord restarts (the page says so). The real-build test plans every built-in theme against the real file with nothing skipped.
 
 ## Live-test checklist
 
@@ -164,24 +163,27 @@ Run these when Phoenix can be run, in this order. Use `ENDCORD_CRASH_PROBE=1` fo
 
 1. **Map and rows.**
    - Log: `settings: mapped the sidebar … (load 0x…, section byte +0x…)` on the first start, nothing on the second (cached).
-   - Discord: User Settings shows "Endcord Settings" with four rows and icons.
-2. **Click opens the panel.**
-   - Click each row: the panel comes forward on Overview / Plugins / Themes / Updates, and Discord stays on the page it was on.
-   - Click a real row afterwards: it works as normal.
-3. **Theme.**
-   - Pick Nord in the panel and restart Discord.
-   - Log: `theme "Nord": … tokens set, … values written`.
-   - Discord is Nord in every appearance. Pick "Discord" and restart: back to normal.
-   - If a colour looks wrong, change the anchor lists in `theme_patch::FRIENDLY`.
-4. **In-Discord page** (`ENDCORD_NATIVE_PAGE=1`).
    - Log: `settings: the in-Discord page is ready`.
+   - Discord: User Settings shows "Endcord Settings" with four rows and icons.
+2. **Pages.**
    - Click "Plugins": our row highlights, the header reads "Plugins", and the column of switches draws.
-   - Flip a switch: the panel's Plugins page shows the same state within a second, and the switch redraws.
-   - Click "Account": the page closes.
-   - If the page draws empty: the build step returned early (see the log). If it crashes: the probe names the builder; check its signature against the table above.
-5. **Updater.**
-   - Publish a test release with a higher version, then Check → Download.
-   - `endcord-launch` prints `updated Endcord to …` on its next start.
+   - Scroll to the bottom: the whole list is reachable. If the view doesn't scroll, the plugin list needs splitting into pages.
+   - Click "Account": the page closes and Account works as normal.
+   - If the page draws empty, the build step returned early (see the log). If it crashes, the probe names the builder; check its signature against the table above.
+3. **Switches.**
+   - Turn a plugin on: the switch redraws on, `config.json` says so within a second, and the log says the plugin started.
+   - Its options appear under it. Flip an on/off option and pick another choice: `settings\<id>.json` follows, and the log shows no "not applied".
+   - "Add a plugin" opens the plugins folder in Explorer, and the switch flips back.
+4. **Theme.**
+   - Pick Nord on the Themes page and restart Discord.
+   - Log: `theme "Nord": … tokens set, … values written`.
+   - Discord is Nord in every appearance. Pick "Discord's own colours" and restart: back to normal.
+   - If a colour looks wrong, change the anchor lists in `theme_patch::FRIENDLY`.
+5. **Fallback.** Start once with `ENDCORD_NATIVE_PAGE=0`. A row click (after the first 45 s) opens Endcord's folder, and Discord stays on the page it was on.
+6. **Updater.**
+   - Publish a test release with a higher version.
+   - Start through an installed `endcord-launch`: it prints `downloading Endcord …` then `updated Endcord to …`.
+   - Discord's Updater page shows "Up to date".
 
 ## Rules
 

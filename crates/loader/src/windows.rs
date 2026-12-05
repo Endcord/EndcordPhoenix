@@ -46,11 +46,12 @@ static FRAME_ENTERED: AtomicUsize = AtomicUsize::new(0);
 /// Set in init, so the detour can log its counter before `LOADER` exists
 static FRAME_LOG: OnceLock<Arc<Log>> = OnceLock::new();
 
-/// The plugins' names and descriptions for the in-Discord page, when the folder isn't busy (never blocks the UI thread)
-pub(crate) fn plugin_names() -> Option<endcord_common::page::Names> {
+/// What the engine read from each plugin, for the in-Discord page, when the folder isn't busy (never blocks the UI
+/// thread)
+pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
     let loader = LOADER.get()?;
     let folder = loader.folder.try_lock().ok()?;
-    Some(folder.names())
+    Some(folder.catalog())
 }
 
 /// The memory region at `address`, for the log: where it starts, its size, state, protection and type

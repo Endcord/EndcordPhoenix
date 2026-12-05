@@ -3,7 +3,7 @@
 
 export default definePlugin({
     name: "Message Stats",
-    description: "Counts messages by day, channel, and author, and shows the totals in the panel.",
+    description: "Counts messages by day, channel, and author, in its data file in Endcord's folder.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
     category: "data",

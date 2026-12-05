@@ -10,38 +10,28 @@ Electron and web client lives in Endcord/Endcord; nothing here is shared with it
 | `runtime` | QuickJS plugin engine and the `endcord` API. Talks to the client only through the `Host` trait | no |
 | `sigscan` | Finds code in a client build by strings, call shape and panic paths, never by fixed offsets. One-pass `XrefIndex`, locators as a JSON manifest, a `report` tool that gates a build | no |
 | `hook` | x86-64 inline hooks for Windows: moves a function's first whole instructions to a trampoline (relative branches and RIP-relative operands fixed up) and writes a jump to the detour. The planner is pure and tested anywhere; installing needs Windows | no |
-| `common` | What the loader inside Discord and the Endcord app share through files: paths, the config, the status report, the built-in plugins. The two sides never talk directly | no |
-| `loader` | The `endcord.dll` loaded into Discord. Finds the manifest's main functions in the live image, refuses the build if any is missing, hooks the gateway, and runs `EngineThread` with a Phoenix `Host` | yes |
-| `launcher` | Starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, then resumes. Ships the `endcord-launch` CLI | barely |
-| `app` | Endcord's control panel: a native WebView2 window over a std-only localhost server, with a tray icon and a global `Ctrl+Shift+E`, to turn plugins on and off, edit settings, apply packs and profiles, and read the loader's status and log. Only reads and writes the `common` file contract. Ships the `endcord` CLI | no |
+| `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, themes, updates, and what Endcord's pages in Discord show (`page`) | no |
+| `loader` | The `endcord.dll` loaded into Discord. Finds the manifest's main functions in the live image, refuses the build if any is missing, hooks the gateway, runs `EngineThread` with a Phoenix `Host`, paints the theme, and draws Endcord's settings pages inside Discord's own settings | yes |
+| `launcher` | Installs a newer release if there is one, then starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, and resumes. Ships the `endcord-launch` CLI | barely |
 
 `runtime` ships with `StandIn`, a fake client: plugins, the API and the tests run without Discord. The built-in plugins
 (`plugins/*.js`) are tested against it with the payloads Discord sends.
 
-## The panel window
+## Settings live in Discord
 
-`crates/app` serves the page from a loopback-only server and shows it in its own WebView2 control inside a plain Win32
-frame (`window.rs`). The native window is not a second implementation of the UI: the HTML/CSS/JS in `crates/app/ui` is
-the same page `--browser` opens, and the API behind it is the same file contract. A tray icon keeps it one click away,
-`Ctrl+Shift+E` toggles it from any app, and closing the window hides it rather than quitting. If WebView2 cannot start,
-the panel falls back to the default browser instead of failing. A second `endcord` start posts a message to the open
-window instead of starting a second server.
-
-The launcher starts the panel with `--hidden` after Discord is up, so the tray icon and the shortcut exist without a
-window appearing on every launch. `WebView2Loader.dll` is Microsoft's redistributable loader, vendored under
-`crates/app/vendor` and copied next to the executable by `crates/app/build.rs`.
+Endcord has no window of its own. Its settings are four pages in Discord's own User Settings (Endcord, Plugins, Themes,
+Updater), drawn by the loader with Discord's own components; [SETTINGS-PAGE.md](SETTINGS-PAGE.md) has how. What the
+pages show is plain data built in `common::page`, so it is tested without Discord.
 
 ## The file contract
 
-The loader (inside Discord) and the Endcord app never call each other. They share `%APPDATA%\EndcordNative`: the app
-writes `config.json` (which plugins are on) and `settings/<id>.json`; the loader watches those, applies changes live,
-and writes `status.json` (what it found, hooked and runs) and `logs/endcord.log`. Either side can restart, update or be
-missing without breaking the other. `ENDCORD_HOME` overrides the folder, which is how the tests give each run its own.
+Everything a page changes is a file under `%APPDATA%\EndcordNative`: `config.json` (which plugins are on, the theme,
+update options) and `settings/<id>.json` (each plugin's options). The loader watches those and applies changes live,
+and writes `status.json` (what it found, hooked and runs) and `logs/endcord.log`. A file edited by hand works the same
+as a switch flipped in Discord. `ENDCORD_HOME` overrides the folder, which is how the tests give each run its own.
 
-The same contract carries the newer pieces: `themes/<id>.json` and `theme` in the config (the active colour theme),
-`updates/` (the last update check, and a staged update the launcher installs before it next starts Discord), and
-`panel-request.json` (the page Discord's sidebar asked the panel to show; the loader writes it and starts
-`endcord.exe --page`, and the page follows a fresh request once).
+The same contract carries `themes/<id>.json` (themes the user added) and `updates/` (the last update check, and a
+staged update `endcord-launch` puts in place before it starts Discord).
 
 ## Discord's settings sidebar
 
@@ -112,8 +102,8 @@ Endcord were not there. A build we do not recognise gets a plain Discord, never 
 1. **Done:** runtime, API, sigscan with call-shape locators, the stand-in host, and tests. No client needed.
 2. **Done:** `hook`, `loader`, `launcher`, the gate, the file contract, and the gateway hook.
    Dropping, replacing and retyping events; 50 built-in plugins. Verified against the real Phoenix build.
-3. **Done:** the Endcord panel — its own WebView2 window, tray icon, `Ctrl+Shift+E`, plugin settings, packs, profiles,
-   notifications and log — plus a "start Discord with Endcord" button and launcher auto-start.
+3. **Done, then retired:** a separate control-panel window (WebView2). Its job moved into Discord's own settings
+   (phase 5), and the window was removed.
 4. **Next:** the HTTP hook (`ctx.discord.request` and request/response rewriting), which brings back the outgoing half
    (silent typing, no track, no reply mention) as real plugins.
 5. **Later:** installer integration, and more of the Endcord plugins worth re-implementing.

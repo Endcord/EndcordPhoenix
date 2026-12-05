@@ -1,19 +1,18 @@
-//! What the loader inside Discord and the Endcord app share. They never talk directly: the app writes the config and
-//! plugin settings, the loader watches them and writes its status. Files are the whole contract, so either side can be
-//! restarted, updated or missing without the other one breaking.
+//! What the loader inside Discord and the launcher share. Endcord's settings live in Discord's own settings, drawn by
+//! the loader; everything they change is a file under Endcord's home, which the loader watches. Files are the whole
+//! contract, so a file edited by hand works the same as a switch flipped in Discord.
 //!
 //! ```text
 //! %APPDATA%\EndcordNative\
-//!   config.json          which plugins are on                      (app writes, loader reads)
-//!   plugins\<id>.js      plugins the user added                    (app writes, loader reads)
-//!   settings\<id>.json   each plugin's settings                    (both write)
-//!   storage\<id>.json    each plugin's own data                    (loader writes)
-//!   status.json          what the loader found, hooked and runs    (loader writes, app reads)
-//!   logs\endcord.log     the loader's log                          (loader writes)
-//!   cache\               locator results per Discord build         (loader)
-//!   themes\<id>.json     themes the user added                     (app writes, loader reads)
-//!   updates\             the last update check and a staged update (app writes, launcher applies)
-//!   panel-request.json   the page Discord's sidebar asked the panel to show (loader writes, app reads)
+//!   config.json          plugins on/off, the theme, updates         (Discord's Endcord pages write, loader reads)
+//!   plugins\<id>.js      plugins the user added                     (the user puts them there, loader reads)
+//!   settings\<id>.json   each plugin's settings                     (both write)
+//!   storage\<id>.json    each plugin's own data                     (loader writes)
+//!   status.json          what the loader found, hooked and runs     (loader writes, launcher prints)
+//!   logs\endcord.log     the loader's log                           (loader writes)
+//!   cache\               locator results per Discord build          (loader)
+//!   themes\<id>.json     themes the user added                      (the user puts them there, loader reads)
+//!   updates\             the last update check and a staged update  (launcher)
 //! ```
 
 use std::collections::BTreeMap;
@@ -24,7 +23,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub mod page;
-pub mod request;
 pub mod tab;
 pub mod theme;
 pub mod theme_patch;
@@ -100,7 +98,7 @@ pub fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Plugin id to on/off. A plugin not listed is off.
@@ -113,6 +111,14 @@ pub struct Config {
     pub update_repository: Option<String>,
     /// Offer pre-releases as updates too
     pub prerelease_updates: bool,
+    /// Look for an update, and install it, each time `endcord-launch` starts Discord
+    pub auto_update: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { plugins: BTreeMap::new(), discord: None, theme: None, update_repository: None, prerelease_updates: false, auto_update: true }
+    }
 }
 
 impl Config {
@@ -131,8 +137,7 @@ impl Config {
     }
 
     /// Writes a config listing the built-in plugins, all off, when none exists yet, so the folder and the plugin list
-    /// are there for the user to turn on. The app side owns this file; the loader only reads it. Returns whether it
-    /// wrote one.
+    /// are there for the user to turn on. Returns whether it wrote one.
     pub fn seed_if_missing(paths: &Paths) -> io::Result<bool> {
         if paths.config().exists() {
             return Ok(false);
@@ -145,8 +150,8 @@ impl Config {
         Ok(true)
     }
 
-    /// Adds built-ins that appeared after this config was written, all off. Returns whether anything was added; the app
-    /// calls this on every start so a new release's plugins show up in the panel without touching the ones already on.
+    /// Adds built-ins that appeared after this config was written, all off. Returns whether anything was added; the
+    /// launcher calls this on every start so a new release's plugins show up without touching the ones already on.
     pub fn sync_builtins(&mut self) -> bool {
         let mut changed = false;
         for builtin in BUILTIN {
@@ -159,7 +164,7 @@ impl Config {
     }
 }
 
-/// What the loader reports about itself. The app shows it; nothing reads it to decide anything inside Discord.
+/// What the loader reports about itself. The launcher prints it; nothing reads it to decide anything inside Discord.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Status {

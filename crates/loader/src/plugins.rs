@@ -16,6 +16,8 @@ struct Known {
     hash: u64,
     name: String,
     description: String,
+    /// The settings schema the plugin declared
+    schema: Value,
     loaded: bool,
     running: bool,
     error: Option<String>,
@@ -72,6 +74,7 @@ impl Plugins {
                         hash: source_hash,
                         name: info.name,
                         description: info.description,
+                        schema: info.settings,
                         loaded: true,
                         running: false,
                         error: None,
@@ -84,6 +87,7 @@ impl Plugins {
                             hash: source_hash,
                             name: id.clone(),
                             description: String::new(),
+                            schema: Value::Null,
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
@@ -143,9 +147,16 @@ impl Plugins {
         changed
     }
 
-    /// Each plugin's display name and description, as the engine read them
-    pub fn names(&self) -> endcord_common::page::Names {
-        self.known.iter().map(|(id, known)| (id.clone(), (known.name.clone(), known.description.clone()))).collect()
+    /// Each plugin's display name, description and settings schema, as the engine read them
+    pub fn catalog(&self) -> endcord_common::page::Catalog {
+        self.known
+            .iter()
+            .map(|(id, known)| {
+                let meta =
+                    endcord_common::page::PluginMeta { name: known.name.clone(), description: known.description.clone(), settings: known.schema.clone() };
+                (id.clone(), meta)
+            })
+            .collect()
     }
 
     pub fn statuses(&self) -> Vec<PluginStatus> {

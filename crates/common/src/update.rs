@@ -1,10 +1,10 @@
 //! The updater's logic, with no network in it: what a release looks like, whether it is newer than this build, which
 //! of its files is ours, and how a downloaded update is staged and later put in place.
 //!
-//! The control panel fetches the release list and downloads the archive (it owns the network; the loader inside
-//! Discord never does). It unpacks the archive into `updates\staged\` and writes `updates\staged\update.json`. The
-//! launcher applies a staged update on its next start, before Discord or the panel are running, so no file it replaces
-//! is in use; a file that still is (the launcher itself) is renamed aside first, which Windows allows for a running
+//! `endcord-launch` fetches the release list and downloads the archive before it starts Discord (it owns the network;
+//! the loader inside Discord never does). It unpacks the archive into `updates\staged\`, writes
+//! `updates\staged\update.json`, and puts the files in place while Discord isn't running yet, so no file it replaces is
+//! in use; a file that still is (the launcher itself) is renamed aside first, which Windows allows for a running
 //! program, and the leftover is removed on the start after.
 //!
 //! ```text
@@ -20,14 +20,34 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Paths, write_atomic};
+use crate::{Config, Paths, write_atomic};
 
 /// Where releases are published, from the workspace manifest: `owner/name` on GitHub
 pub const DEFAULT_REPOSITORY: &str = "Endcord/EndcordNative";
 
+/// `owner/name`, each part letters, digits, dots, dashes or underscores
+pub fn valid_repository(repository: &str) -> bool {
+    let mut parts = repository.split('/');
+    let ok = |part: Option<&str>| {
+        part.is_some_and(|part| {
+            !part.is_empty() && part.len() <= 100 && part != "." && part != ".." && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+    };
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+/// The repository the config names, else the default
+pub fn repository(config: &Config) -> String {
+    config.update_repository.clone().filter(|repository| valid_repository(repository)).unwrap_or_else(|| DEFAULT_REPOSITORY.to_owned())
+}
+
 /// The files an update may replace. Anything else in an archive is ignored, so a release can't drop arbitrary files
 /// into the install folder.
-pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord.exe", "endcord-launch.exe", "WebView2Loader.dll"];
+pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe"];
+
+/// Files earlier releases installed that Endcord no longer ships (the old control panel). An update removes them from
+/// the install folder; one still in use stays until a later update.
+pub const RETIRED: &[&str] = &["endcord.exe", "WebView2Loader.dll"];
 
 /// A version as `major.minor.patch`, with an optional pre-release after a dash. A leading `v` is accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +163,7 @@ pub fn newest(releases: &[Release], pre: bool) -> Option<&Release> {
         .map(|(_, release)| release)
 }
 
-/// What a check found, for the panel and the in-client page
+/// What a check found, for the launcher and the in-Discord Updater page
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
@@ -203,7 +223,7 @@ impl Paths {
         self.updates().join("staged")
     }
 
-    /// The last update check, so the in-client page and the panel show the same answer
+    /// The last update check, so the in-Discord Updater page can show it
     pub fn update_check(&self) -> PathBuf {
         self.updates().join("check.json")
     }
@@ -268,6 +288,9 @@ pub fn apply_staged(paths: &Paths, install: &Path) -> io::Result<Option<String>>
             fs::rename(&to, &aside)?;
         }
         fs::copy(&from, &to)?;
+    }
+    for file in RETIRED {
+        _ = fs::remove_file(install.join(file));
     }
     _ = fs::remove_dir_all(paths.staged());
     Ok(Some(staged.version))
@@ -374,19 +397,22 @@ mod tests {
         let unpacked = paths.root.join("unpacked").join("endcord-0.2.0");
         fs::create_dir_all(&unpacked).unwrap();
         fs::write(unpacked.join("endcord.dll"), b"new dll").unwrap();
-        fs::write(unpacked.join("endcord.exe"), b"new exe").unwrap();
+        fs::write(unpacked.join("endcord-launch.exe"), b"new launcher").unwrap();
+        fs::write(unpacked.join("endcord.exe"), b"retired panel").unwrap();
         fs::write(unpacked.join("evil.bat"), b"nope").unwrap();
         let staged = stage(&paths, &paths.root.join("unpacked"), "0.2.0", 7).unwrap();
-        assert_eq!(staged.files, vec!["endcord.dll".to_owned(), "endcord.exe".to_owned()]);
+        assert_eq!(staged.files, vec!["endcord.dll".to_owned(), "endcord-launch.exe".to_owned()]);
         assert_eq!(super::staged(&paths).unwrap().version, "0.2.0");
         assert!(!paths.staged().join("evil.bat").exists());
 
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
         fs::write(install.join("endcord.dll"), b"old dll").unwrap();
+        fs::write(install.join("endcord.exe"), b"old panel").unwrap();
         assert_eq!(apply_staged(&paths, &install).unwrap().as_deref(), Some("0.2.0"));
         assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"new dll");
-        assert_eq!(fs::read(install.join("endcord.exe")).unwrap(), b"new exe");
+        assert_eq!(fs::read(install.join("endcord-launch.exe")).unwrap(), b"new launcher");
+        assert!(!install.join("endcord.exe").exists(), "the retired panel is removed");
         assert!(!install.join("evil.bat").exists());
         assert!(super::staged(&paths).is_none(), "the staged folder is gone once applied");
         assert_eq!(apply_staged(&paths, &install).unwrap(), None, "nothing to apply twice");
@@ -398,10 +424,32 @@ mod tests {
         let paths = scratch("refuse");
         let unpacked = paths.root.join("unpacked");
         fs::create_dir_all(&unpacked).unwrap();
-        fs::write(unpacked.join("endcord.exe"), b"exe only").unwrap();
+        fs::write(unpacked.join("endcord-launch.exe"), b"launcher only").unwrap();
         assert!(stage(&paths, &unpacked, "0.2.0", 1).is_err());
         assert!(super::staged(&paths).is_none());
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn repositories_are_owner_slash_name() {
+        assert!(valid_repository("Endcord/EndcordNative"));
+        assert!(valid_repository("a-b/c.d_e"));
+        assert!(!valid_repository("Endcord"));
+        assert!(!valid_repository("a/b/c"));
+        assert!(!valid_repository("a/../b"), "three parts");
+        assert!(!valid_repository("a/b c"));
+        assert!(!valid_repository("/b"));
+        assert!(!valid_repository("a/.."));
+    }
+
+    #[test]
+    fn the_default_repository_is_used_when_none_or_invalid() {
+        let mut config = Config::default();
+        assert_eq!(repository(&config), DEFAULT_REPOSITORY);
+        config.update_repository = Some("me/fork".into());
+        assert_eq!(repository(&config), "me/fork");
+        config.update_repository = Some("not valid".into());
+        assert_eq!(repository(&config), DEFAULT_REPOSITORY);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Config, Paths, valid_plugin_id, write_atomic};
 
-/// The tokens a theme may set, in the order the panel shows them. Names follow Discord's design-token names, so a
+/// The tokens a theme may set, in a fixed order. Names follow Discord's design-token names, so a
 /// theme written for the web client's variables reads the same here.
 pub const TOKENS: &[(&str, &str)] = &[
     ("background-primary", "Chat and page background"),

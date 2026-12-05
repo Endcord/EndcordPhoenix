@@ -180,6 +180,79 @@ fn every_builtin_loads_with_a_name_and_settings() {
 }
 
 #[test]
+fn the_catalog_has_fifty_plugins_and_fourteen_popular() {
+    assert_eq!(BUILTIN.len(), 50);
+    let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
+    let mut popular = 0;
+    for builtin in BUILTIN {
+        let info = engine.load(builtin.id, builtin.source).unwrap_or_else(|error| panic!("{}: {error}", builtin.id));
+        assert!(!info.category.is_empty(), "{} has a category", builtin.id);
+        popular += usize::from(info.tags.iter().any(|tag| tag == "popular"));
+    }
+    assert_eq!(popular, 14);
+}
+
+/// Every built-in, turned on, shows each of its options on Discord's Plugins page: a switch for an on/off option, one
+/// switch per choice (exactly one on) for a pick-one option, and a line naming its file for a number or text option.
+/// A switch flipped there writes a value the engine accepts.
+#[test]
+fn every_builtins_options_show_on_the_plugins_page() {
+    use endcord_common::page::{self, Action, Catalog, PluginMeta};
+    use endcord_common::{Paths, tab};
+
+    let root = std::env::temp_dir().join(format!("endcord-builtin-page-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&root);
+    let paths = Paths::at(&root);
+    let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
+    let mut catalog = Catalog::new();
+    for builtin in BUILTIN {
+        let info = engine.load(builtin.id, builtin.source).unwrap();
+        catalog.insert(builtin.id.into(), PluginMeta { name: info.name, description: info.description, settings: info.settings });
+        tab::set_plugin(&paths, builtin.id, true).unwrap();
+    }
+    let built = page::build(&paths, "plugins", &catalog, "0.0.0");
+    let lines: Vec<&str> = built.lines().collect();
+    let flags = built.rows().filter(|row| matches!(row.action, Action::Flag { .. })).count();
+    let choices = built.rows().filter(|row| matches!(row.action, Action::Choice { .. })).count();
+    assert_eq!(flags, 99, "every on/off option of the built-ins");
+    assert!(choices >= 18, "nine pick-one options with two choices or more: {choices}");
+    assert_eq!(lines.iter().filter(|line| line.contains(r"settings\")).count(), 50, "43 number and 7 text options");
+    for (id, meta) in &catalog {
+        for (key, setting) in meta.settings.as_object().into_iter().flatten() {
+            let mine = |action: &Action| matches!(action, Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key);
+            let rows: Vec<_> = built.rows().filter(|row| mine(&row.action)).collect();
+            match setting["type"].as_str() {
+                Some("boolean") => assert_eq!(rows.len(), 1, "{id}.{key} has one switch"),
+                Some("select") => {
+                    assert!(rows.len() >= 2, "{id}.{key} has a switch per choice");
+                    assert_eq!(rows.iter().filter(|row| row.on).count(), 1, "{id}.{key} has one choice picked");
+                }
+                _ => {
+                    assert!(rows.is_empty(), "{id}.{key} is not a switch");
+                    let file = format!(r"settings\{id}.json");
+                    assert!(lines.iter().any(|line| line.contains(&file) && line.starts_with(&meta.name)), "{id}.{key} names its file");
+                }
+            }
+        }
+    }
+
+    // Flip every switch on the page the way Discord would, then hand the files to the engine as the loader does.
+    let actions: Vec<Action> =
+        built.rows().map(|row| row.action.clone()).filter(|action| matches!(action, Action::Flag { .. } | Action::Choice { .. })).collect();
+    for action in &actions {
+        page::act(&paths, action, true).unwrap();
+    }
+    for id in catalog.keys() {
+        let Ok(text) = std::fs::read_to_string(paths.settings(id)) else { continue };
+        let values: serde_json::Map<String, Value> = serde_json::from_str(&text).unwrap();
+        for (key, value) in values {
+            engine.set_setting(id, &key, &value.to_string()).unwrap_or_else(|error| panic!("{id}.{key} = {value}: {error}"));
+        }
+    }
+    _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn message_logger_keeps_deleted_messages_marked() {
     let (mut engine, host) = engine_with("message-logger");
     host.sign_in(r#"{"id":"1","username":"me"}"#);
