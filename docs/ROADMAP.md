@@ -92,8 +92,11 @@ behaviour plugins written and tested against `StandIn`. What is left is the **li
 builder (candidates noted in `docs/HOOKING-NOTES.md`), confirming its calling convention with a first-call argument
 dump, then the loader's detour and `PhoenixHost::api`, so the host can sign a call as the user without the token ever
 reaching JavaScript. That path belongs in `crates/http`, shared with mobile and far from the UI, so it is among the least
-likely to move. Until then the built-ins only use gateway events and local storage; the outgoing plugins (Silent
-Typing, No Track, No Reply Mention) are not shipped rather than shipped broken.
+likely to move. Until then the outgoing plugins (No Track, No Reply Mention) are not shipped rather than shipped broken.
+
+**Done (one request):** "typing". Phoenix's `typing` command calls one function in `client/src\ops\typing.rs`, found by
+that shape and cached per build; the loader asks the plugins about `POST /channels/{id}/typing` there and skips the
+function when they block it. Hide Typing is that plugin.
 
 ## Phase 4: settings in our own window — retired
 

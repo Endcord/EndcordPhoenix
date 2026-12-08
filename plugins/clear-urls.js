@@ -7,7 +7,7 @@ export default definePlugin({
     authors: [{ name: "Endcord" }],
     version: "2.0.0",
     category: "privacy",
-    tags: ["popular"],
+    tags: [],
     settings: {
         params: {
             type: "string",

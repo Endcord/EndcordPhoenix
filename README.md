@@ -4,7 +4,8 @@ Endcord for Discord's native desktop client (Rust + GPUI, codename Phoenix). Ori
 GPL-3.0-or-later: fork it, and keep your fork open.
 
 **Status: usable.** The loader, the gateway hook, Endcord's pages in Discord's own settings, and 6 built-in plugins
-work against the real Phoenix build. The HTTP hook (outgoing request rewriting) is the main piece still missing. How it
+work against the real Phoenix build. Of Discord's outgoing requests only "typing" goes through the plugins so far
+(Hide Typing); a general HTTP hook is the main piece still missing. How it
 fits together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), what the client turned out to be and what happens next
 in [docs/ROADMAP.md](docs/ROADMAP.md), and every plugin is listed in [docs/PLUGINS.md](docs/PLUGINS.md).
 
@@ -38,8 +39,8 @@ export default definePlugin({
 ```
 
 Plugins never see your token: events and requests reach them without headers, and `ctx.discord.request` is signed
-outside JavaScript. The built-ins only need gateway events and local storage today, because the HTTP hook is not
-wired up yet.
+outside JavaScript. The built-ins need gateway events and local storage, and Hide Typing the typing request, the one
+request routed to the plugins so far.
 
 ## Build and run
 
@@ -83,7 +84,8 @@ Details and a live-test checklist are in [docs/SETTINGS-PAGE.md](docs/SETTINGS-P
 ## Releases
 
 Pushing a tag `vX.Y.Z` (matching the workspace version) runs `.github/workflows/release.yml`: it tests, builds, and
-publishes `endcord-phoenix-windows-x64.zip` with `endcord.dll` and `endcord-launch.exe`.
+publishes `endcord-phoenix-windows-x64.zip` with `endcord.dll`, `endcord-launch.exe` and `endcord-start.exe` (the
+windowless starter that Start with Windows runs).
 
 That archive is what `endcord-launch` downloads. When updates are on (the default), it looks for a newer release at most
 once an hour, before it starts Discord. It puts the new files in place, so Discord starts on the new version, and

@@ -121,11 +121,79 @@ pub struct Config {
     pub prerelease_updates: bool,
     /// Look for an update, and install it, each time `endcord-launch` starts Discord
     pub auto_update: bool,
+    /// Start Discord with Endcord when the user signs in to Windows: the loader keeps a Run entry for `endcord-launch`
+    pub start_on_login: bool,
+    /// When it starts that way, minimize its window
+    pub start_minimized: bool,
+    /// Where the Endcord Settings group sits in Discord's settings sidebar
+    pub settings_location: SettingsLocation,
+    /// Write every event the plugins see to the log
+    pub debug_log: bool,
+    /// Log where Discord crashed, from the next start (`ENDCORD_CRASH_PROBE` does the same)
+    pub crash_probe: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { plugins: BTreeMap::new(), discord: None, update_repository: None, prerelease_updates: false, auto_update: true }
+        Self {
+            plugins: BTreeMap::new(),
+            discord: None,
+            update_repository: None,
+            prerelease_updates: false,
+            auto_update: true,
+            start_on_login: false,
+            start_minimized: false,
+            settings_location: SettingsLocation::default(),
+            debug_log: false,
+            crash_probe: false,
+        }
+    }
+}
+
+/// Where the Endcord Settings group goes among the groups of Discord's settings sidebar (General, Billing, Experience,
+/// Games & Apps, then the unheaded group with Developer and Log Out)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsLocation {
+    /// Before every group
+    Top,
+    #[default]
+    AboveBilling,
+    AboveExperience,
+    AboveGames,
+    /// After the other groups, before the last one (Developer, Log Out)
+    Bottom,
+}
+
+impl SettingsLocation {
+    pub const ALL: [SettingsLocation; 5] =
+        [SettingsLocation::Top, SettingsLocation::AboveBilling, SettingsLocation::AboveExperience, SettingsLocation::AboveGames, SettingsLocation::Bottom];
+
+    /// As the choice reads
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsLocation::Top => "Top",
+            SettingsLocation::AboveBilling => "Above Billing",
+            SettingsLocation::AboveExperience => "Above Experience",
+            SettingsLocation::AboveGames => "Above Games & Apps",
+            SettingsLocation::Bottom => "Bottom",
+        }
+    }
+
+    /// The Discord section ids that mark the group ours goes before; empty means the first group, and a group that
+    /// isn't found means the end
+    pub fn before(self) -> &'static [u8] {
+        match self {
+            SettingsLocation::Top => &[],
+            // Nitro, Billing
+            SettingsLocation::AboveBilling => &[0x19, 0x1d],
+            // Appearance, Accessibility
+            SettingsLocation::AboveExperience => &[0x0a, 0x0c],
+            // Registered Games, Connected Apps
+            SettingsLocation::AboveGames => &[0x13, 0x12],
+            // Developer, Log Out
+            SettingsLocation::Bottom => &[0x10, 0x18],
+        }
     }
 }
 

@@ -87,3 +87,18 @@ fn the_native_page_builders_are_where_they_were_measured() {
     let image = Image::parse(&bytes, Layout::File).expect("the build parses");
     endcord::native_map::verify(&image).unwrap_or_else(|error| panic!("{error}"));
 }
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn the_typing_function_is_found_by_its_shape() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let index = endcord::scan::LazyIndex::new(&image);
+    let function = endcord::typing::derive(&index).unwrap_or_else(|error| panic!("{error}"));
+    println!("typing: {:#x}..{:#x}", function.begin, function.end);
+    if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
+        // Measured by hand on this build: the `typing` command's call into `ops	yping.rs`
+        assert_eq!((function.begin, function.end), (0x5e96dd0, 0x5e971a8));
+    }
+}

@@ -180,7 +180,7 @@ fn every_builtin_loads_with_a_name_and_settings() {
 }
 
 #[test]
-fn the_catalog_has_six_plugins_and_four_popular() {
+fn the_catalog_has_six_plugins_and_three_popular() {
     assert_eq!(BUILTIN.len(), 6);
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     let mut popular = 0;
@@ -189,11 +189,11 @@ fn the_catalog_has_six_plugins_and_four_popular() {
         assert!(!info.category.is_empty(), "{} has a category", builtin.id);
         popular += usize::from(info.tags.iter().any(|tag| tag == "popular"));
     }
-    assert_eq!(popular, 4);
+    assert_eq!(popular, 3);
 }
 
-/// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, one switch
-/// per choice (exactly one on) for a pick-one option, and a line naming its file for a number or text option. A switch
+/// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, a button
+/// per choice (exactly one picked) for a pick-one option, and a line naming its file for a number or text option. A control
 /// flipped there writes a value the engine accepts.
 #[test]
 fn every_builtins_options_show_in_its_settings() {
@@ -216,36 +216,39 @@ fn every_builtins_options_show_in_its_settings() {
         let view = View { settings: Some(id.clone()), ..View::default() };
         let built = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
         let switches = built.switches();
+        let picks = built.choices();
         let lines: Vec<&str> = built.notes().collect();
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
             let mine = |action: &Action| matches!(action, Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key);
             let rows: Vec<_> = switches.iter().filter(|(action, ..)| mine(action)).collect();
+            let buttons: Vec<_> = picks.iter().filter(|(action, ..)| mine(action)).collect();
             match setting["type"].as_str() {
                 Some("boolean") => {
-                    assert_eq!(rows.len(), 1, "{id}.{key} has one switch");
+                    assert_eq!((rows.len(), buttons.len()), (1, 0), "{id}.{key} has one switch");
                     flags += 1;
                 }
                 Some("select") => {
-                    assert!(rows.len() >= 2, "{id}.{key} has a switch per choice");
-                    assert_eq!(rows.iter().filter(|(.., on)| *on).count(), 1, "{id}.{key} has one choice picked");
-                    choices += rows.len();
+                    assert!(rows.is_empty() && buttons.len() >= 2, "{id}.{key} has a button per choice");
+                    assert_eq!(buttons.iter().filter(|(.., picked)| *picked).count(), 1, "{id}.{key} has one choice picked");
+                    choices += buttons.len();
                 }
                 _ => {
-                    assert!(rows.is_empty(), "{id}.{key} is not a switch");
+                    assert!(rows.is_empty() && buttons.is_empty(), "{id}.{key} is not a switch");
                     let file = format!(r"settings\{id}.json");
                     assert!(lines.iter().any(|line| line.contains(&file)), "{id}.{key} names its file");
                     files += 1;
                 }
             }
         }
-        actions.extend(switches.iter().map(|(action, ..)| (*action).clone()).filter(|action| matches!(action, Action::Flag { .. } | Action::Choice { .. })));
+        actions.extend(switches.iter().map(|(action, ..)| (*action).clone()).filter(|action| matches!(action, Action::Flag { .. })));
+        actions.extend(picks.iter().map(|(action, ..)| (*action).clone()));
     }
     let kinds =
         |kind: &str| catalog.values().flat_map(|meta| meta.settings.as_object().into_iter().flatten()).filter(|(_, setting)| setting["type"] == kind).count();
     assert_eq!(flags, kinds("boolean"), "every on/off option of the built-ins");
     assert!(choices >= 2 * kinds("select"), "pick-one options with two choices or more: {choices}");
     assert_eq!(files, kinds("number") + kinds("string"), "every number and text option");
-    assert!(flags > 0 && files > 0);
+    assert!(flags > 0 && choices > 0);
 
     // Flip every switch the way Discord would, then hand the files to the engine as the loader does.
     let mut view = View::default();
@@ -269,42 +272,71 @@ fn message_logger_keeps_deleted_messages_marked() {
     gateway(&mut engine, "MESSAGE_CREATE", message("10", "2", "hello there"));
     let (event, kept) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "10", "channel_id": "100", "guild_id": "200" })));
     assert_eq!(event, "MESSAGE_UPDATE");
-    assert_eq!(kept["content"], "hello there\n-# 🗑️ deleted");
+    assert_eq!(kept["content"], "hello there\n-# (deleted)");
     assert_eq!(kept["author"]["id"], "2", "the whole message goes back, not just the text");
 
     let log: Value = serde_json::from_str(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
     assert_eq!(log["deleted"][0]["content"], "hello there");
     assert_eq!(log["deleted"][0]["author"]["username"], "user2");
+
+    set(&mut engine, "message-logger", "deleteStyle", json!("strike"));
+    gateway(&mut engine, "MESSAGE_CREATE", message("11", "2", "two\n\nlines"));
+    let (_, crossed) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "11", "channel_id": "100" })));
+    assert_eq!(crossed["content"], "~~two~~\n\n~~lines~~\n-# (deleted)");
+    gateway(&mut engine, "MESSAGE_CREATE", message("12", "2", "```\ncode\n```"));
+    let (_, code) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "12", "channel_id": "100" })));
+    assert_eq!(code["content"], "```\ncode\n```\n-# (deleted)", "a code block isn't crossed out");
 }
 
 #[test]
-fn message_logger_leaves_unknown_own_and_bot_messages_alone() {
+fn message_logger_leaves_what_it_is_told_to_alone() {
     let (mut engine, host) = engine_with("message-logger");
     host.sign_in(r#"{"id":"1","username":"me"}"#);
     let delete = |id: &str| json!({ "id": id, "channel_id": "100" });
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("never-seen")), Outcome::Pass);
+
     gateway(&mut engine, "MESSAGE_CREATE", message("11", "1", "mine"));
-    assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("11")), Outcome::Pass);
+    assert!(matches!(gateway(&mut engine, "MESSAGE_DELETE", delete("11")), Outcome::Retype { .. }), "your own are kept unless ignored");
+    set(&mut engine, "message-logger", "ignoreSelf", json!(true));
+    gateway(&mut engine, "MESSAGE_CREATE", message("14", "1", "mine too"));
+    assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("14")), Outcome::Pass);
+
     let mut bot = message("12", "3", "beep");
     bot["author"]["bot"] = json!(true);
+    set(&mut engine, "message-logger", "ignoreBots", json!(true));
     gateway(&mut engine, "MESSAGE_CREATE", bot);
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("12")), Outcome::Pass);
-    set(&mut engine, "message-logger", "keepDeleted", json!(false));
+
+    let mut ephemeral = message("15", "2", "only you can see this");
+    ephemeral["flags"] = json!(64);
+    gateway(&mut engine, "MESSAGE_CREATE", ephemeral);
+    assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("15")), Outcome::Pass, "Discord removes those itself");
+
+    set(&mut engine, "message-logger", "logDeletes", json!(false));
     gateway(&mut engine, "MESSAGE_CREATE", message("13", "2", "x"));
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("13")), Outcome::Pass);
 }
 
 #[test]
 fn message_logger_shows_earlier_versions_of_edits() {
-    let (mut engine, _) = engine_with("message-logger");
+    let (mut engine, host) = engine_with("message-logger");
+    host.sign_in(r#"{"id":"1","username":"me"}"#);
     gateway(&mut engine, "MESSAGE_CREATE", message("20", "2", "first"));
     let (_, edited) = json_of(gateway(&mut engine, "MESSAGE_UPDATE", message("20", "2", "second")));
-    assert_eq!(edited["content"], "second\n-# ✏️ was: first");
+    assert_eq!(edited["content"], "-# first (edited)\nsecond");
     let (_, again) = json_of(gateway(&mut engine, "MESSAGE_UPDATE", message("20", "2", "third")));
-    assert_eq!(again["content"], "third\n-# ✏️ was: first\n-# ✏️ was: second", "the cache holds the real text, not our notes");
-    assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", message("20", "2", "third")), Outcome::Pass, "an embed-only update changes nothing");
+    assert_eq!(again["content"], "-# first (edited)\n-# second (edited)\nthird", "the cache holds the real text, not our marks");
+    let (_, embed) = json_of(gateway(&mut engine, "MESSAGE_UPDATE", message("20", "2", "third")));
+    assert_eq!(embed["content"], again["content"], "an update carrying the same text keeps the earlier versions showing");
+    assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", json!({ "id": "20", "channel_id": "100", "embeds": [] })), Outcome::Pass);
     let (_, deleted) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "20", "channel_id": "100" })));
-    assert_eq!(deleted["content"], "third\n-# ✏️ was: first\n-# ✏️ was: second\n-# 🗑️ deleted");
+    assert_eq!(deleted["content"], "-# first (edited)\n-# second (edited)\nthird\n-# (deleted)");
+
+    gateway(&mut engine, "MESSAGE_CREATE", message("21", "1", "my typo"));
+    assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", message("21", "1", "my fix")), Outcome::Pass, "your own edits are never marked");
+    set(&mut engine, "message-logger", "logEdits", json!(false));
+    gateway(&mut engine, "MESSAGE_CREATE", message("22", "2", "a"));
+    assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", message("22", "2", "b")), Outcome::Pass);
 }
 
 #[test]
@@ -314,22 +346,28 @@ fn message_logger_keeps_what_it_knows_from_a_bulk_delete() {
     let (_, rest) = json_of(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["30", "31"], "channel_id": "100" })));
     assert_eq!(rest["ids"], json!(["31"]));
     gateway(&mut engine, "MESSAGE_CREATE", message("32", "2", "b"));
-    assert_eq!(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["32"], "channel_id": "100" })), Outcome::Drop);
+    let (event, lone) = json_of(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["32"], "channel_id": "100" })));
+    assert_eq!((event.as_str(), lone["content"].as_str()), ("MESSAGE_UPDATE", Some("b\n-# (deleted)")), "a lone message is marked");
+    gateway(&mut engine, "MESSAGE_CREATE", message("33", "2", "c"));
+    gateway(&mut engine, "MESSAGE_CREATE", message("34", "2", "d"));
+    assert_eq!(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["33", "34"], "channel_id": "100" })), Outcome::Drop);
 }
 
 #[test]
-fn hide_typing_hides_where_asked() {
+fn hide_typing_stops_your_typing_from_being_sent() {
     let (mut engine, _) = engine_with("hide-typing");
-    let in_server = json!({ "channel_id": "1", "guild_id": "2", "user_id": "3", "timestamp": 1 });
-    let in_dm = json!({ "channel_id": "1", "user_id": "3", "timestamp": 1 });
-    assert_eq!(gateway(&mut engine, "TYPING_START", in_server.clone()), Outcome::Drop);
-    assert_eq!(gateway(&mut engine, "TYPING_START", in_dm.clone()), Outcome::Drop);
-    set(&mut engine, "hide-typing", "where", json!("servers"));
-    assert_eq!(gateway(&mut engine, "TYPING_START", in_server.clone()), Outcome::Drop);
-    assert_eq!(gateway(&mut engine, "TYPING_START", in_dm.clone()), Outcome::Pass);
-    set(&mut engine, "hide-typing", "where", json!("dms"));
-    assert_eq!(gateway(&mut engine, "TYPING_START", in_server), Outcome::Pass);
-    assert_eq!(gateway(&mut engine, "TYPING_START", in_dm), Outcome::Drop);
+    assert!(engine.wants().requests(), "it listens to requests");
+    let typing = json!({ "method": "POST", "path": "/channels/123/typing", "query": {}, "body": null });
+    assert_eq!(engine.request(&typing.to_string()), Outcome::Drop);
+    let send = json!({ "method": "POST", "path": "/channels/123/messages", "query": {}, "body": { "content": "hi" } });
+    assert_eq!(engine.request(&send.to_string()), Outcome::Pass, "messages still go");
+
+    let others = json!({ "channel_id": "1", "guild_id": "2", "user_id": "3", "timestamp": 1 });
+    assert_eq!(gateway(&mut engine, "TYPING_START", others.clone()), Outcome::Pass, "others typing shows unless asked");
+    set(&mut engine, "hide-typing", "hideOthers", json!(true));
+    assert_eq!(gateway(&mut engine, "TYPING_START", others.clone()), Outcome::Drop);
+    set(&mut engine, "hide-typing", "hideOthers", json!(false));
+    assert_eq!(gateway(&mut engine, "TYPING_START", others), Outcome::Pass);
 }
 
 #[test]

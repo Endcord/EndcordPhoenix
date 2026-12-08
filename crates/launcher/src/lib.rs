@@ -14,7 +14,7 @@ pub mod updater;
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{launch, running, stop};
+pub use windows::{launch, minimize_when_shown, running, stop};
 
 /// Where the Phoenix installer puts Discord
 pub fn phoenix_exe() -> Option<PathBuf> {

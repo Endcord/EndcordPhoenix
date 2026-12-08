@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use endcord_common::{DiscordBuild, HookStatus, Paths, Status};
+use endcord_common::{Config, DiscordBuild, HookStatus, Paths, Status};
 use endcord_hook::Hook;
 use endcord_runtime::{EngineThread, Options, Outcome};
 use endcord_sigscan::{Image, Layout};
@@ -22,6 +22,7 @@ use crate::log::{Log, unix_millis};
 use crate::plugins::Plugins as PluginFolder;
 use crate::scan;
 use crate::settings;
+use crate::typing;
 
 /// Everything the hook and the watcher share, set once by init
 struct Loader {
@@ -55,6 +56,37 @@ pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
 
 /// Set by the settings page; the watch thread loads every plugin again on its next tick
 static RELOAD: AtomicBool = AtomicBool::new(false);
+/// The config's Debug logging, kept current by the watch thread: every event handed to the plugins is logged (its name,
+/// size and what came of it, never its contents)
+static DEBUG_LOG: AtomicBool = AtomicBool::new(false);
+
+/// How long Discord's UI thread waits for the plugins to say whether a request goes
+const REQUEST_WAIT: Duration = Duration::from_millis(100);
+
+/// Whether the running plugins block a request (`http.onRequest` returning false). Asks the engine only when a plugin
+/// listens to requests at all; an engine that doesn't answer within `REQUEST_WAIT` counts as "not blocked", so Discord's
+/// UI never waits longer than that.
+pub(crate) fn request_blocked(method: &str, path: &str) -> bool {
+    let Some(loader) = LOADER.get() else { return false };
+    if !loader.engine.wants().requests() {
+        return false;
+    }
+    let request = serde_json::json!({ "method": method, "path": path, "query": {}, "body": null }).to_string();
+    let outcome = loader.engine.call(REQUEST_WAIT, move |engine| engine.request(&request)).unwrap_or(Outcome::Pass);
+    if DEBUG_LOG.load(Ordering::Relaxed) {
+        loader.log.info(&format!("debug: {method} {path}: {}", describe(&outcome)));
+    }
+    matches!(outcome, Outcome::Drop)
+}
+
+fn describe(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Pass => "unchanged",
+        Outcome::Replace(_) => "replaced",
+        Outcome::Retype { .. } => "retyped",
+        Outcome::Drop => "dropped",
+    }
+}
 
 /// Asks for every plugin to be loaded again from its file, without waiting on the folder lock (this runs on Discord's
 /// UI thread)
@@ -85,7 +117,13 @@ impl Plugins for EngineThread {
     }
 
     fn gateway(&self, event: &str, payload: &str) -> Outcome {
-        EngineThread::gateway(self, event.to_owned(), payload.to_owned())
+        let outcome = EngineThread::gateway(self, event.to_owned(), payload.to_owned());
+        if DEBUG_LOG.load(Ordering::Relaxed)
+            && let Some(log) = FRAME_LOG.get()
+        {
+            log.info(&format!("debug: {event} ({} bytes): {}", payload.len(), describe(&outcome)));
+        }
+        outcome
     }
 }
 
@@ -217,6 +255,8 @@ fn init() -> Result<(), ()> {
         // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it.
         unsafe { settings::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     }
+    // SAFETY: as above.
+    unsafe { typing::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };
     if hooks.is_empty() {
@@ -237,10 +277,13 @@ fn init() -> Result<(), ()> {
 fn watch() {
     let Some(loader) = LOADER.get() else { return };
     let mut ticks = 0u64;
+    // The Start with Windows entry follows the install, should it have moved since it was written
+    _ = catch_unwind(settings::apply_login);
     loop {
         std::thread::sleep(Duration::from_secs(1));
         ticks += 1;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
+            DEBUG_LOG.store(Config::load(&loader.paths).debug_log, Ordering::Relaxed);
             let mut folder = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if RELOAD.swap(false, Ordering::Relaxed) {
                 folder.forget();

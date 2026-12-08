@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a tag like v0.2.0 builds the Windows binaries and publishes them as a GitHub release. The launcher's updater
 # looks for exactly this: a release whose tag is a version, with an `endcord-phoenix-windows-x64.zip` holding
-# endcord.dll and endcord-launch.exe at its top level.
+# endcord.dll, endcord-launch.exe and endcord-start.exe at its top level.
 
 on:
   push:
@@ -36,7 +36,7 @@ jobs:
         run: |
           $out = "endcord-phoenix-windows-x64"
           New-Item -ItemType Directory -Force $out | Out-Null
-          foreach ($file in "endcord.dll", "endcord-launch.exe") {
+          foreach ($file in "endcord.dll", "endcord-launch.exe", "endcord-start.exe") {
             Copy-Item "target/release/$file" $out
           }
           Copy-Item README.md, LICENSE $out

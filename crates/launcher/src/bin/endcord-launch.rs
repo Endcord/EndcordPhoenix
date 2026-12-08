@@ -1,6 +1,7 @@
-//! Starts Discord Phoenix with Endcord: `endcord-launch [--restart] [--plain] [--no-update] [--exe <Discord.exe>]
-//! [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first; `--plain` starts it
-//! without Endcord; `--no-update` skips the update check this once; `--dry-run` loads and initialises Endcord in a
+//! Starts Discord Phoenix with Endcord: `endcord-launch [--restart] [--plain] [--no-update] [--minimized]
+//! [--exe <Discord.exe>] [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first;
+//! `--plain` starts it without Endcord; `--no-update` skips the update check this once; `--minimized` minimizes its
+//! window once it shows (Start with Windows, through `endcord-start`); `--dry-run` loads and initialises Endcord in a
 //! Discord that never runs, then ends it, to check a build while the real one keeps running. Prints what the loader
 //! said and its status.
 //!
@@ -18,10 +19,10 @@ use std::time::Duration;
 #[cfg(windows)]
 fn main() -> ExitCode {
     use endcord_common::{Config, Paths, Status};
-    use endcord_launcher::{Init, Launch, bundled_dll, launch, phoenix_exe, running, stop};
+    use endcord_launcher::{Init, Launch, bundled_dll, launch, minimize_when_shown, phoenix_exe, running, stop};
 
     let mut args = std::env::args().skip(1);
-    let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only) = (false, false, false, false, false);
+    let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only, mut minimized) = (false, false, false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
             "--dry-run" => dry_run = true,
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
+            "--minimized" => minimized = true,
             "--exe" => exe = args.next().map(PathBuf::from),
             "--dll" => dll = args.next().map(PathBuf::from),
             "--home" => home = args.next().map(PathBuf::from),
@@ -106,6 +108,9 @@ fn main() -> ExitCode {
         }
     };
     println!("Discord pid {}: {:?}", launched.pid, launched.init);
+    if minimized && !dry_run && !minimize_when_shown(launched.pid, Duration::from_secs(60)) {
+        eprintln!("Discord's window didn't show within a minute, so it wasn't minimized");
+    }
     if let Some(status) = Status::load(&paths).filter(|status| status.pid == launched.pid) {
         println!("state {}, scan {} ms{}", status.state, status.scan_ms, if status.from_cache { " (cached)" } else { "" });
         if let Some(problem) = status.problem {

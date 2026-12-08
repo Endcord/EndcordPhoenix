@@ -9,9 +9,9 @@
 //!
 //! How it works:
 //! - **The rows.** The sidebar reads its sections from a table of groups, each 0x40 bytes with a heading and a run of
-//!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids, just above the
-//!   billing group) is placed near the image; the walk's loop bound is raised by one group and its table loads are
-//!   repointed at the copy. The per-id
+//!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids, where the config's
+//!   `settings_location` says: above Billing unless moved) is placed near the image; the walk's loop bound is raised by
+//!   one group and its table loads are repointed at the copy. Moving the group later rewrites the copy in place. The per-id
 //!   filter is hooked to list our ids, and the label lookup answers them with our labels. Each row's icon is copied from
 //!   a real section's (Developer, Connected Apps, Registered Games) through a relocated icon-flag table.
 //! - **The click.** A click stores the row's id as the selected section and calls the load path. The load path is
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use endcord_common::{HookStatus, Paths};
+use endcord_common::{Config, HookStatus, Paths, SettingsLocation};
 use endcord_hook::Hook;
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, FlushInstructionCache};
@@ -52,8 +52,6 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
 /// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
-/// Nitro and Billing: our group goes just above the group that lists them
-const BILLING_IDS: [u8; 2] = [0x19, 0x1d];
 
 /// One sidebar row: its label, the title in the page's header bar, the real section whose icon it borrows, and the page
 /// it shows (`common::page::build`).
@@ -122,6 +120,17 @@ static SECTIONS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTION_VIEW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTION_LOAD_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
+/// Discord's group table, our copy with one more group, how many groups Discord's has, and our group's 0x40 bytes: what
+/// moving the group needs
+static GROUPS: OnceLock<GroupTables> = OnceLock::new();
+
+struct GroupTables {
+    original: usize,
+    copy: usize,
+    count: usize,
+    ours: [u8; GROUP_STRIDE as usize],
+}
+
 pub fn enabled() -> bool {
     std::env::var_os(SIDEBAR_VARIABLE).is_none_or(|value| value != "0") || std::env::var_os(CRASH_VARIABLE).is_some()
 }
@@ -150,8 +159,9 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
     IMAGE_BASE.store(image.image_base as usize, Ordering::Relaxed);
-    if std::env::var_os(CRASH_VARIABLE).is_some() {
+    if std::env::var_os(CRASH_VARIABLE).is_some() || Config::load(paths).crash_probe {
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
+        log.info("settings: the crash probe is on");
     }
     if std::env::var_os(SIDEBAR_VARIABLE).is_some_and(|value| value == "0") {
         return;
@@ -190,7 +200,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         return;
     }
 
-    let listed = unsafe { install_group(image, &map, log) };
+    let listed = unsafe { install_group(image, &map, Config::load(paths).settings_location, log) };
     STARTED_AT.store(now_millis(), Ordering::Relaxed);
     GROUP_ON.store(listed, Ordering::Relaxed);
     statuses.push(HookStatus {
@@ -578,7 +588,7 @@ fn module_dir() -> Option<std::path::PathBuf> {
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
-unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, log: &Log) -> bool {
+unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: SettingsLocation, log: &Log) -> bool {
     let base = image.image_base as usize;
     let table = base + map.group_table as usize;
     let groups = map.groups as usize;
@@ -612,38 +622,26 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, log: &Log) -> bool
     let first = FIRST_ID.load(Ordering::Relaxed);
     let run: &'static [u8] = Box::leak((0..ENTRIES.len() as u8).map(|index| first + index).collect::<Vec<u8>>().into_boxed_slice());
 
-    // Ours goes just above the billing group (the one listing Nitro or Billing), or last when there is none.
-    let place = (0..groups)
-        .find(|&group| {
-            let entry = table + group * stride;
-            let run = unsafe { std::ptr::read_unaligned((entry + 0x30) as *const usize) };
-            let len = unsafe { std::ptr::read_unaligned((entry + 0x38) as *const usize) };
-            (1..=0x40).contains(&len)
-                && unsafe { readable(run, len) }
-                && unsafe { std::slice::from_raw_parts(run as *const u8, len) }.iter().any(|id| BILLING_IDS.contains(id))
-        })
-        .unwrap_or(groups);
+    // Our group, made from the template: a heading carries both the i18n key (+0x08) and the resolved display text
+    // (+0x18). Our key won't translate, so the display text is what shows; both are set to our heading.
+    let mut ours = [0u8; GROUP_STRIDE as usize];
+    unsafe { std::ptr::copy_nonoverlapping((table + template * stride) as *const u8, ours.as_mut_ptr(), stride) };
+    let mut word = |offset: usize, value: usize| ours[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    word(0x08, HEADING.as_ptr() as usize);
+    word(0x10, HEADING.len());
+    word(0x18, HEADING.as_ptr() as usize);
+    word(0x20, HEADING.len());
+    word(0x28, 0); // a fresh hash, so no stale translation is cached
+    word(0x30, run.as_ptr() as usize);
+    word(0x38, run.len());
 
     // A table of one more group, near the image so the rip-relative loads can still reach it.
     let Some(new_table) = (unsafe { alloc_near(base, (groups + 1) * stride) }) else {
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
-    unsafe {
-        std::ptr::copy_nonoverlapping(table as *const u8, new_table as *mut u8, place * stride);
-        std::ptr::copy_nonoverlapping((table + place * stride) as *const u8, (new_table + (place + 1) * stride) as *mut u8, (groups - place) * stride);
-        let ours = new_table + place * stride;
-        std::ptr::copy_nonoverlapping((table + template * stride) as *const u8, ours as *mut u8, stride);
-        // A heading carries both the i18n key (+0x08) and the resolved display text (+0x18). Our key won't translate,
-        // so the display text is what shows; both are set to our heading.
-        std::ptr::write_unaligned((ours + 0x08) as *mut usize, HEADING.as_ptr() as usize);
-        std::ptr::write_unaligned((ours + 0x10) as *mut usize, HEADING.len());
-        std::ptr::write_unaligned((ours + 0x18) as *mut usize, HEADING.as_ptr() as usize);
-        std::ptr::write_unaligned((ours + 0x20) as *mut usize, HEADING.len());
-        std::ptr::write_unaligned((ours + 0x28) as *mut usize, 0); // a fresh hash, so no stale translation is cached
-        std::ptr::write_unaligned((ours + 0x30) as *mut usize, run.as_ptr() as usize);
-        std::ptr::write_unaligned((ours + 0x38) as *mut usize, run.len());
-    }
+    let tables = GroupTables { original: table, copy: new_table, count: groups, ours };
+    let place = unsafe { tables.fill(location) };
 
     // Raise the loop bound by one group, and repoint every table load at the new table.
     let new_bound = (map.groups + 1) * GROUP_STRIDE;
@@ -662,7 +660,101 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, log: &Log) -> bool
         }
     }
     log.info(&format!("settings: Endcord Settings group added at {new_table:#x} as group {place} (ids {first:#x}..), template group {template}"));
+    _ = GROUPS.set(tables);
     true
+}
+
+impl GroupTables {
+    /// Where our group goes for `location`: before the first group listing one of its ids, last when none does
+    ///
+    /// # Safety
+    /// `original` is Discord's live group table of `count` groups.
+    unsafe fn place(&self, location: SettingsLocation) -> usize {
+        let wanted = location.before();
+        if wanted.is_empty() {
+            return 0;
+        }
+        (0..self.count)
+            .find(|&group| {
+                let entry = self.original + group * GROUP_STRIDE as usize;
+                let run = unsafe { std::ptr::read_unaligned((entry + 0x30) as *const usize) };
+                let len = unsafe { std::ptr::read_unaligned((entry + 0x38) as *const usize) };
+                (1..=0x40).contains(&len)
+                    && unsafe { readable(run, len) }
+                    && unsafe { std::slice::from_raw_parts(run as *const u8, len) }.iter().any(|id| wanted.contains(id))
+            })
+            .unwrap_or(self.count)
+    }
+
+    /// Writes the copy: Discord's groups with ours at `location`. Returns where ours went.
+    ///
+    /// # Safety
+    /// As [`Self::place`], and `copy` holds `count + 1` groups that nothing reads while this runs (init, or Discord's UI
+    /// thread between frames).
+    unsafe fn fill(&self, location: SettingsLocation) -> usize {
+        let stride = GROUP_STRIDE as usize;
+        let place = unsafe { self.place(location) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.original as *const u8, self.copy as *mut u8, place * stride);
+            std::ptr::copy_nonoverlapping(self.ours.as_ptr(), (self.copy + place * stride) as *mut u8, stride);
+            std::ptr::copy_nonoverlapping(
+                (self.original + place * stride) as *const u8,
+                (self.copy + (place + 1) * stride) as *mut u8,
+                (self.count - place) * stride,
+            );
+        }
+        place
+    }
+}
+
+/// Moves the Endcord Settings group to `location`. Runs on Discord's UI thread (a button on our page), between frames,
+/// so the sidebar is never read halfway through; it shows the new place when it draws next.
+pub(crate) fn move_group(location: SettingsLocation) {
+    let Some(tables) = GROUPS.get() else { return };
+    let place = unsafe { tables.fill(location) };
+    log_info(&format!("settings: Endcord Settings group moved to {location:?} (group {place})"));
+}
+
+/// Where Windows keeps what starts when the user signs in, and our entry's name there
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Endcord Phoenix";
+
+/// Makes the Run entry match the config: when Start with Windows is on, it starts `endcord-start.exe` (next to this
+/// DLL, no window) with this Discord and this home, `--minimized` when asked; when it's off, the entry goes. Run at
+/// start too, so the entry follows the install if it moved.
+pub(crate) fn apply_login() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
+
+    let Some(paths) = PATHS.get() else { return };
+    let config = Config::load(paths);
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    if !config.start_on_login {
+        let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) };
+        // 2: there was none
+        if result != 0 && result != 2 {
+            log_warn(&format!("settings: couldn't remove the Start with Windows entry (error {result})"));
+        }
+        return;
+    }
+    let Some(starter) = module_dir().map(|dir| dir.join("endcord-start.exe")).filter(|path| path.is_file()) else {
+        log_warn("settings: endcord-start.exe isn't next to the loader, so Start with Windows can't be set");
+        return;
+    };
+    let mut command = format!("\"{}\" --home \"{}\"", starter.display(), paths.root.display());
+    if let Ok(discord) = std::env::current_exe() {
+        command.push_str(&format!(" --exe \"{}\"", discord.display()));
+    }
+    if config.start_minimized {
+        command.push_str(" --minimized");
+    }
+    let data = wide(&command);
+    let result = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, data.as_ptr() as *const c_void, (data.len() * 2) as u32) };
+    if result == 0 {
+        log_info(&format!("settings: Start with Windows runs {command}"));
+    } else {
+        log_warn(&format!("settings: couldn't write the Start with Windows entry (error {result})"));
+    }
 }
 
 /// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down.

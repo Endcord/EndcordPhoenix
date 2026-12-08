@@ -122,6 +122,8 @@ pub const ICON_ID: usize = 0x38;
 /// Icons by their number in Discord's icon set, the icon names in alphabetical order: Settings (a gear) and XSmall
 pub const ICON_SETTINGS: u16 = 0x0223;
 pub const ICON_CLOSE: u16 = 0x02bb;
+/// MagnifyingGlass, for the search box
+pub const ICON_SEARCH: u16 = 0x0184;
 
 /// The Interactivity's hitbox behaviour: 1 is BlockMouse (Discord's floating layers set it), so what is under it gets no
 /// clicks
@@ -170,6 +172,12 @@ pub mod style {
     pub const SIZE: usize = 0x1e8;
     /// `Option<JustifyContent>`: 4 is Center
     pub const JUSTIFY: usize = 0x27c;
+    /// `Option<FlexDirection>` value: children laid out bottom to top
+    pub const COLUMN_REVERSE: u8 = 3;
+    /// `Edges<Option<AbsoluteLength>>`: top, right, bottom, left, each `{tag u32 (0 = pixels), f32}`
+    pub const BORDER_WIDTHS: usize = 0x110;
+    /// `Option<Hsla>` as `{tag u32 (1 = some), h, s, l, a}`
+    pub const BORDER_COLOR: usize = 0x250;
 }
 
 /// Every entry's RVA, in `FUNCTIONS` order, once each checks out on `image`

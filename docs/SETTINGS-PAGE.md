@@ -32,7 +32,7 @@ The walk loops while its byte offset is below `groups × 0x40` and loads the tab
 
 ### What the loader does
 
-1. Copies the table near the image with one more group: heading "Endcord Settings", and our ids just above Discord's highest (0x20–0x22 on this build). It goes just above the billing group (the one listing Nitro 0x19 or Billing 0x1d), or last if there is none. On this build the groups are: user (heading hidden), Billing, app settings, Games & Apps, Staff Only, utility (heading hidden).
+1. Copies the table near the image with one more group: heading "Endcord Settings", and our ids just above Discord's highest (0x20–0x22 on this build). Where it goes is the config's `settings_location`, picked on the Endcord page: **Top**, **Above Billing** (the default; the group listing Nitro 0x19 or Billing 0x1d), **Above Experience** (Appearance 0x0a, Accessibility 0x0c), **Above Games & Apps** (Registered Games 0x13, Connected Apps 0x12) or **Bottom** (before the unheaded group with Developer 0x10 and Log Out 0x18); last if the group isn't found. On this build the groups are: General (heading hidden), Billing, Experience, Games & Apps, Staff Only, Other (heading hidden). Picking another place rewrites the copy on Discord's UI thread between frames, so the group moves without a restart.
 2. Raises the loop bound by one group and repoints the table loads at the copy.
 3. Hooks four functions:
    - the per-id filter, which then lists our ids;
@@ -91,9 +91,9 @@ Three other things happen while our page is open:
 
 A page from [`common::page`](../crates/common/src/page.rs) is drawn the way Discord draws its own settings, as a column 24 px apart. Every card has 16 px of padding set in its own style; text columns are `flex_1().min_w_0()`, so long text wraps instead of pushing a button out of its card.
 
-1. **A header card**: the title (`heading-xl/semibold`), a dimmed line and a coloured status line on the left, the page's buttons on the right; filter buttons under them (the one in use primary), wrapping.
+1. **A header card**: the title (`heading-xl/semibold`), a dimmed line and a red line when something is wrong on the left, the page's buttons on the right; then a search box (Plugins), then filter buttons (the one in use primary), wrapping.
 2. **Blocks**, each a small title (`heading-xs/semibold`) and 8 px under it:
-   - a **section**: a card of items, 12 px apart with Discord's divider between each two. An item is Discord's settings switch row, a **button row** (label `body-md/medium` and dimmed description on the left, a secondary button on the right) or a dimmed **note**;
+   - a **section**: a card of items, 12 px apart with Discord's divider between each two. An item is Discord's settings switch row, a **button row** (label `body-md/medium` and dimmed description on the left, a secondary button on the right), a **pick-one row** (label and description over a row of buttons, the one picked primary) or a dimmed **note**;
    - a **grid**: cards side by side in rows 12 px apart, each `flex_1().min_w_0()` so they are the same width, a short last row filled with empty space. A **plugin card** is a row of its name (`body-md/semibold`) and tags, a settings gear and its bare switch, then its dimmed description. A tag is a pill: `body-xs/semibold` in the tag's colour on a 16% wash of it, 4 px corners (background `{0u64, hsla}` at +0x150, corners at +0x130). The gear is the Settings icon in a Clickable. A **stat card** is a dimmed label, a value (`heading-lg/semibold`) and a line;
    - **actions**: a card of secondary buttons that wrap.
 
@@ -159,11 +159,17 @@ A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`, a Button's c
 
 | Page | Header | Blocks |
 |---|---|---|
-| **Endcord** | version; status from `status.json`; **Relaunch Discord** | **General**: Endcord folder, Plugins folder, Reload plugins. **Troubleshooting**: Safe mode, Log. **About**: Source code |
-| **Plugins** | filters All / Enabled / Disabled / Popular | a card per plugin the filter lists, two to a row, on first, then popular, then by name: its name and tags (blue POPULAR, green NEW), a settings gear and its switch, its description. The gear opens a small panel over the cards, in the card's row and just under its title line, with the plugin's name, a close cross, and a switch per on/off setting, a switch per choice, a note naming `settings\<id>.json` for a number or text setting; the cards behind it are dimmed |
+| **Endcord** | version; a red line only when `status.json` reports a problem; **Relaunch Discord** | **General**: Start with Windows, Start minimized, Endcord Settings position (Top / Above Billing / Above Experience / Above Games & Apps / Bottom), Endcord folder, Plugins folder. **Developer**: Debug logging, Crash probe, Log, Reload plugins, Clear cache. **Troubleshooting**: Safe mode. **About**: Source code |
+| **Plugins** | search box; filters All / Enabled / Disabled / Popular | a card per plugin the search and the filter list, two to a row, popular first, then by name (turning one on doesn't move it): its name and tags (blue POPULAR, green NEW), a settings gear and its switch, its description. The gear opens a small panel over the cards, in the card's row and just under its title line, with the plugin's name, a close cross, and a switch per on/off setting, a row of buttons per pick-one setting, a note naming `settings\<id>.json` for a number or text setting; the cards behind it are dimmed |
 | **Updater** | version; the last check, coloured; **Check for Updates** (runs `endcord-launch --check-update`, which asks GitHub and downloads a newer release for the next start), **What's New** | **Updates**: Automatically update, Include pre-releases, a problem or a staged update |
 
-The filter and the open settings are kept in the loader while Discord runs (`page::View`). **Reload Plugins** sets a flag the watch thread reads on its next tick: it forgets every plugin, so the next sync loads each one again from its file and starts the ones that are on.
+The filter, the open settings and the search are kept in the loader while Discord runs (`page::View`); the search empties when the page closes.
+
+- **Search.** A plugin matches when every word typed is in its name, its initials ("ml" is Message Logger), its id, description or tags, or (from three letters on) one of its settings' descriptions. Case doesn't matter.
+- **Typing into it.** Discord's own text field needs an entity Endcord can't make yet (below), so the box is a Clickable that shows the query, a caret and a cross. A click on it puts in a `WH_GETMESSAGE` hook on Discord's UI thread (once). While the box has the keys, the hook turns each key press into a key for the box and hands Discord `WM_NULL` instead: characters come through `TranslateMessage` as `WM_CHAR` (surrogate pairs joined), Backspace and Ctrl+Backspace delete, Ctrl+V pastes the clipboard's first line, Escape, Enter and Tab stop. Modifiers and Alt combinations pass, so Discord's idea of the held keys stays right and AltGr characters arrive. A mouse click anywhere stops it; a click on the box starts it again. The page is asked to redraw through `App::notify`, only while nobody holds the App: the App sits in a `RefCell` whose flag, just before it, was seen at -1 while drawing (the layout check), and reads 0 between Discord's handlers.
+- **The settings panel.** The panel sits in its card's row with `position: absolute` under the title line, in a box that blocks the mouse. Discord paints a div's children in the order they were added, so with a panel open the rows are added bottom row first into a `flex-direction: column-reverse` column: each row paints over the rows under it, and the panel over the cards below it. The column gets bottom padding as tall as the panel can be, so a panel opened low down isn't cut off. (The first version used gpui's `Deferred`; in the live Discord the cards dimmed but the panel never showed.)
+- **Start with Windows.** A `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value, "Endcord Phoenix", runs `endcord-start.exe --home <home> --exe <this Discord> [--minimized]`. `endcord-start` has no window; it starts `endcord-launch` with the same arguments and no console. `--minimized` makes the launcher minimize Discord's window once it shows. The loader writes or removes the value when the switch changes, and again at every start so it follows the install.
+- **Developer.** Debug logging writes each event handed to the plugins (its name, size and what came of it, never its contents) and each request decision to the log. Crash probe is `ENDCORD_CRASH_PROBE` as a setting, read at start. Clear cache deletes `cache\`, so the next start maps Discord again. **Reload plugins** sets a flag the watch thread reads on its next tick: it forgets every plugin, so the next sync loads each one again from its file and starts the ones that are on.
 
 The loader never uses the network: `endcord-launch` checks for updates.
 
@@ -180,18 +186,20 @@ Run these in this order. Use `ENDCORD_CRASH_PROBE=1` for any step that could cra
 
 1. **Map and rows.**
    - Log: `settings: the in-Discord page is ready`.
-   - Discord: User Settings shows "Endcord Settings" with three rows and icons, just above Billing.
+   - Discord: User Settings shows "Endcord Settings" with three rows and icons, just above Billing (or where Endcord Settings position says).
    - Log: `settings: Endcord Settings group added at … as group 1`.
 2. **Layout.**
-   - Click "Endcord": a header card (title, version line, a green status line, two buttons), three Overview cards side by side, the Quick Actions buttons, then Troubleshooting and About. Every card has room inside; no text runs out of its card.
+   - Click "Endcord": a header card (title, version line, Relaunch Discord), then General, Developer, Troubleshooting and About. Every card has room inside; no text runs out of its card.
    - If it crashes, the probe names the builder: check it against the table above.
    - If the status line or the tags aren't coloured, the text refinement's colour is off; nothing else depends on it.
-   - Click "Plugins": the filters, then plugin cards two to a row, the same width, scrolling to the bottom.
+   - Click "Plugins": the search box, the filters, then plugin cards two to a row, the same width, scrolling to the bottom.
    - Click "Account": the page closes and Account works as normal.
 3. **Switches and buttons.**
-   - Turn a plugin on: its card moves to the top, `config.json` says so within a second, and the log says the plugin started.
+   - Turn a plugin on: its card stays where it is, `config.json` says so within a second, and the log says the plugin started.
    - Press a filter: the list follows and the filter turns primary.
-   - Press a card's gear: its settings open on their own screen, Back returns. Flip an on/off setting and pick another choice: `settings\<id>.json` follows, and the log shows no "not applied". Close closes them.
+   - Click the search box: its border turns blue and a caret shows (log: `the search box takes keys`). Type: the cards narrow with each key. Backspace, Escape, a click elsewhere. If keys only show after moving the mouse, the log says why (`the App's cell wasn't confirmed`).
+   - Press a card's gear: a panel opens over the cards under it, the cards dim. A click on the panel never flips a card under it. Flip an on/off setting and pick another choice: `settings\<id>.json` follows, and the log shows no "not applied". The cross or the gear closes it.
+   - Endcord page: pick another Endcord Settings position: the group moves. Turn Start with Windows on: the log shows the command it runs; `endcord-start.exe` must be next to the loader.
    - "Reload Plugins": the log says `reloading every plugin`, then each plugin that is on starts again.
    - "Open Plugins Folder" opens the folder in Explorer. "GitHub" opens the browser.
    - "Relaunch Discord": Discord closes and comes back with Endcord within a few seconds. If it closes and stays closed, the launcher died with it: check the log for `relaunching Discord`.
@@ -212,5 +220,5 @@ Run these in this order. Use `ENDCORD_CRASH_PROBE=1` for any step that could cra
 
 ## Not done yet
 
-- **Search box.** Discord's text field (`hosted::EditableText`, `SearchBar`, `TextInput`) is bound to a model entity its caller owns (EditableText reads an `Entity<…>` at `+0x228` and checks its TypeId against the constant at `0x130200b0`, used in 398 places), so a search box needs Endcord to create that entity inside Discord through the model's own `App::new` instantiation. `0x7d2e4a0` makes an `EditableTextState` from a boxed builder, and keyed state lives in `0xa1bb110`; the model type itself is still to be named.
-- **A real modal.** Discord's modals are views pushed onto its modal stack, which needs the same entity creation. Plugin settings use the Deferred panel above until then.
+- **Discord's own text field.** Discord's text field (`hosted::EditableText`, `SearchBar`, `TextInput`) is bound to a model entity its caller owns (EditableText reads an `Entity<…>` at `+0x228` and checks its TypeId against the constant at `0x130200b0`, used in 398 places), so using it needs Endcord to create that entity inside Discord through the model's own `App::new` instantiation. `0x7d2e4a0` makes an `EditableTextState` from a boxed builder, and keyed state lives in `0xa1bb110`; the model type itself is still to be named. The search box takes its keys through a message hook until then: no text selection or caret movement.
+- **A real modal.** Discord's modals are views pushed onto its modal stack, which needs the same entity creation. Plugin settings use the panel above until then.

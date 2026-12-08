@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Config, Paths, write_atomic};
 
 /// Where releases are published, from the workspace manifest: `owner/name` on GitHub
-pub const DEFAULT_REPOSITORY: &str = "Endcord/EndcordNative";
+pub const DEFAULT_REPOSITORY: &str = "Endcord/EndcordPhoenix";
+/// The repository releases came from before the rename; a config still naming it means the default
+const OLD_REPOSITORY: &str = "Endcord/EndcordNative";
 
 /// `owner/name`, each part letters, digits, dots, dashes or underscores
 pub fn valid_repository(repository: &str) -> bool {
@@ -38,12 +40,16 @@ pub fn valid_repository(repository: &str) -> bool {
 
 /// The repository the config names, else the default
 pub fn repository(config: &Config) -> String {
-    config.update_repository.clone().filter(|repository| valid_repository(repository)).unwrap_or_else(|| DEFAULT_REPOSITORY.to_owned())
+    config
+        .update_repository
+        .clone()
+        .filter(|repository| valid_repository(repository) && !repository.eq_ignore_ascii_case(OLD_REPOSITORY))
+        .unwrap_or_else(|| DEFAULT_REPOSITORY.to_owned())
 }
 
 /// The files an update may replace. Anything else in an archive is ignored, so a release can't drop arbitrary files
 /// into the install folder.
-pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe"];
+pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe", "endcord-start.exe"];
 
 /// Files earlier releases installed that Endcord no longer ships (the old control panel). An update removes them from
 /// the install folder; one still in use stays until a later update.
@@ -432,7 +438,7 @@ mod tests {
 
     #[test]
     fn repositories_are_owner_slash_name() {
-        assert!(valid_repository("Endcord/EndcordNative"));
+        assert!(valid_repository("Endcord/EndcordPhoenix"));
         assert!(valid_repository("a-b/c.d_e"));
         assert!(!valid_repository("Endcord"));
         assert!(!valid_repository("a/b/c"));
@@ -450,6 +456,8 @@ mod tests {
         assert_eq!(repository(&config), "me/fork");
         config.update_repository = Some("not valid".into());
         assert_eq!(repository(&config), DEFAULT_REPOSITORY);
+        config.update_repository = Some(OLD_REPOSITORY.into());
+        assert_eq!(repository(&config), "Endcord/EndcordPhoenix", "the name from before the rename means the default");
     }
 
     #[test]

@@ -1,29 +1,30 @@
-// Hide Typing: nobody shows as typing. Your own typing is untouched; Silent Typing is the one for that.
+// Hide Typing: others don't see you typing. Discord never sends "typing" for you while it's on; your messages still
+// send as usual. It can hide when others type, too.
 
 export default definePlugin({
     name: "Hide Typing",
-    description: "Stops showing who is typing, everywhere or only in servers or DMs.",
+    description: "Others don't see you typing. Can hide when others type, too.",
     authors: [{ name: "Endcord" }],
-    version: "1.0.0",
+    version: "2.0.0",
     category: "privacy",
     tags: ["popular"],
     settings: {
-        where: {
-            type: "select",
-            default: "everywhere",
-            description: "Where to hide it",
-            options: [
-                { label: "Everywhere", value: "everywhere" },
-                { label: "Only in servers", value: "servers" },
-                { label: "Only in DMs", value: "dms" }
-            ]
-        }
+        hideOthers: { type: "boolean", default: false, description: "Also hide when others type" }
     },
     start(ctx) {
-        ctx.gateway.intercept("TYPING_START", typing => {
-            const inServer = Boolean(typing.guild_id);
-            const where = ctx.settings.where;
-            if (where === "everywhere" || (where === "servers") === inServer) return null;
-        });
+        // The request Discord sends while you type; blocked, nobody sees "… is typing" for you
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/typing" }, () => false);
+
+        let others = null;
+        const follow = () => {
+            if (ctx.settings.hideOthers && !others) {
+                others = ctx.gateway.intercept("TYPING_START", () => null);
+            } else if (!ctx.settings.hideOthers && others) {
+                others();
+                others = null;
+            }
+        };
+        follow();
+        ctx.onSettingsChange(follow);
     }
 });

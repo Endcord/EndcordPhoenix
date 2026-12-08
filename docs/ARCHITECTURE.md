@@ -79,8 +79,9 @@ is kept either way, so resuming the session still works. A replaced or retyped f
 own bytes, borrowed for the one call: Discord's buffers and allocator are never touched.
 
 HTTP requests go through `http.onRequest` the same way (`false` or `null` blocks the request); answers go through
-`http.onResponse`. Paths are without the `/api/vN` prefix: `/channels/123/messages`. (The HTTP hook is not wired up
-yet; see the roadmap.)
+`http.onResponse`. Paths are without the `/api/vN` prefix: `/channels/123/messages`. (A general HTTP hook is not wired
+up yet; see the roadmap. One request is: `POST /channels/:id/typing`, asked about from the function Phoenix's `typing`
+command calls, `crates/loader/src/typing.rs`.)
 
 ## Threading
 
@@ -106,5 +107,5 @@ Endcord were not there. A build we do not recognise gets a plain Discord, never 
 3. **Done, then retired:** a separate control-panel window (WebView2). Its job moved into Discord's own settings
    (phase 5), and the window was removed.
 4. **Next:** the HTTP hook (`ctx.discord.request` and request/response rewriting), which brings back the outgoing half
-   (silent typing, no track, no reply mention) as real plugins.
+   (no track, no reply mention) as real plugins. Typing is already routed: Hide Typing blocks it.
 5. **Later:** installer integration, and more of the Endcord plugins worth re-implementing.

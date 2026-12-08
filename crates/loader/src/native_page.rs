@@ -23,15 +23,17 @@ use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
 use endcord_common::page::{
-    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Effect, Grid, Header, Item, Page, Popup, Section, Tone, View,
+    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Effect, Grid, Header, Item, Key, Page, Popup, Search, Section, Tone, View,
 };
 use endcord_sigscan::Image;
+use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE, SetWindowsHookExW, WH_GETMESSAGE};
 
 use crate::log::Log;
 use crate::native_map::{
     self, ANY_SIZE, BLOCK_MOUSE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV,
-    CLICKABLE_SIZE, DEFERRED_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SETTINGS, ICON_SIZE,
+    CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE,
     SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG,
     TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
 };
@@ -54,8 +56,19 @@ static SELECTED_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static BUILDERS: OnceLock<Builders> = OnceLock::new();
 static PATHS: OnceLock<Paths> = OnceLock::new();
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-/// What the pages show beyond the files (the plugin filter, the plugin whose settings are open)
-static VIEW: Mutex<View> = Mutex::new(View { filter: page::Filter::All, settings: None });
+/// What the pages show beyond the files (the plugin filter, the plugin whose settings are open, the search box)
+static VIEW: Mutex<View> = Mutex::new(View { filter: page::Filter::All, settings: None, query: String::new(), searching: false });
+/// `VIEW.searching`, readable without the lock: whether keys go into the search box
+static SEARCHING: AtomicBool = AtomicBool::new(false);
+/// The message hook that takes keys for the search box, once it is in (an HHOOK)
+static KEY_HOOK: AtomicUsize = AtomicUsize::new(0);
+/// The first half of a character typed as a surrogate pair
+static HIGH_SURROGATE: AtomicU32 = AtomicU32::new(0);
+/// Discord's `&mut App`, as last seen while drawing
+static APP: AtomicUsize = AtomicUsize::new(0);
+/// Set once the App was seen inside a `RefCell` borrowed for drawing: the borrow flag just before it read -1. Only then
+/// is that flag trusted to say when nobody holds the App, so a redraw can be asked for from a key.
+static APP_CELL_SEEN: AtomicBool = AtomicBool::new(false);
 /// The most switches and buttons a page holds; each has its own callback box and element id
 const MAX_CONTROLS: usize = 256;
 /// How long a built page is reused before the files are read again
@@ -74,7 +87,7 @@ const GRID_GAP: f32 = 12.0;
 const DIMMED: f32 = 0.35;
 /// The popup's width, and how far under the top of its card's row it starts (under the cards' title line)
 const POPUP_WIDTH: f32 = 440.0;
-const POPUP_TOP: f32 = 48.0;
+const POPUP_TOP: f32 = 44.0;
 
 /// How a card is drawn
 #[derive(Default)]
@@ -174,7 +187,6 @@ struct Builders {
     icon_into_any: IntoAny,
     theme_of: ThemeOf,
     interactivity_of: StyleOf,
-    deferred_into_any: IntoAny,
 }
 
 #[repr(C, align(16))]
@@ -237,7 +249,6 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
             icon_into_any: std::mem::transmute::<usize, IntoAny>(at(25)),
             theme_of: std::mem::transmute::<usize, ThemeOf>(at(26)),
             interactivity_of: std::mem::transmute::<usize, StyleOf>(at(27)),
-            deferred_into_any: std::mem::transmute::<usize, IntoAny>(at(28)),
         }
     };
 
@@ -291,7 +302,9 @@ pub fn open(index: usize) -> bool {
     if !ready() || index >= ENTRIES.len() {
         return false;
     }
-    OPEN.store(index + 1, Ordering::Relaxed);
+    if OPEN.swap(index + 1, Ordering::Relaxed) != index + 1 {
+        stop_search(true);
+    }
     if let Ok(mut cache) = CACHE.try_lock() {
         *cache = None;
     }
@@ -300,7 +313,20 @@ pub fn open(index: usize) -> bool {
 
 /// Closes our page; a real section was chosen
 pub fn close() {
-    OPEN.store(0, Ordering::Relaxed);
+    if OPEN.swap(0, Ordering::Relaxed) != 0 {
+        stop_search(true);
+    }
+}
+
+/// Keys stop going into the search box; `clear` empties it too
+fn stop_search(clear: bool) {
+    SEARCHING.store(false, Ordering::Relaxed);
+    if let Ok(mut view) = VIEW.try_lock() {
+        view.searching = false;
+        if clear {
+            view.query.clear();
+        }
+    }
 }
 
 /// The sidebar's selected-section mapping: our row while our page is open, Discord's answer otherwise
@@ -335,6 +361,16 @@ pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
     }
     let page = current_page(index)?;
     let app = if cx != 0 && unsafe { crate::settings::readable(cx, 8) } { unsafe { std::ptr::read_unaligned(cx as *const usize) } } else { 0 };
+    if app != 0 {
+        APP.store(app, Ordering::Relaxed);
+        // Drawing happens with the App borrowed: a RefCell's flag, just before the App, reads -1 now.
+        if !APP_CELL_SEEN.load(Ordering::Relaxed)
+            && unsafe { crate::settings::readable(app - 8, 8) }
+            && unsafe { std::ptr::read_unaligned((app - 8) as *const isize) } == -1
+        {
+            APP_CELL_SEEN.store(true, Ordering::Relaxed);
+        }
+    }
     let ui = Ui { b: builders, next: 0, app };
     unsafe { ui.page(&page, out as *mut u8) };
     Some(out)
@@ -476,6 +512,9 @@ impl Ui<'_> {
                 self.push(&mut top, buttons);
             }
             let mut children = vec![self.finish(&mut top)];
+            if let Some(search) = &header.search {
+                children.push(self.search(search));
+            }
             if !header.filters.is_empty() {
                 children.push(self.buttons(&header.filters, true));
             }
@@ -527,12 +566,14 @@ impl Ui<'_> {
     }
 
     /// Cards side by side, `columns` to a row, each the same width; a short last row is filled with empty space. An open
-    /// popup is drawn in the row of the card it belongs to, over the rows, and the cards behind it are dimmed.
+    /// popup is drawn in the row of the card it belongs to, over the rows under it, and the cards behind it are dimmed.
     unsafe fn grid(&mut self, grid: &Grid) -> Element {
         unsafe {
             let columns = grid.columns.max(1);
             let dim = grid.popup.is_some();
-            let mut rows = self.column(GRID_GAP);
+            // Built top to bottom, so the controls are numbered in the page's order
+            let mut built = Vec::new();
+            let mut popup_height = 0.0;
             for (cards, popup) in grid.rows() {
                 let mut row = self.row(GRID_GAP, false);
                 for card in cards {
@@ -546,10 +587,23 @@ impl Ui<'_> {
                     self.push(&mut row, spacer);
                 }
                 if let Some(popup) = popup {
+                    popup_height = estimated_height(popup);
                     let element = self.popup(popup);
                     self.push(&mut row, element);
                 }
-                let row = self.finish(&mut row);
+                built.push(self.finish(&mut row));
+            }
+            let mut rows = self.column(GRID_GAP);
+            if dim {
+                // Discord paints children in the order they were added. With the rows added bottom row first and laid
+                // out bottom to top, every row paints over the rows under it, so the popup lies over them; room is
+                // left under the last row so a popup opened low down isn't cut off.
+                let style = self.style(&mut rows);
+                set(style, style::DIRECTION, style::COLUMN_REVERSE);
+                set(style, style::PADDING + 16, pixels(popup_height));
+                built.reverse();
+            }
+            for row in built {
                 self.push(&mut rows, row);
             }
             let rows = self.finish(&mut rows);
@@ -557,8 +611,8 @@ impl Ui<'_> {
         }
     }
 
-    /// A plugin's settings as a small panel over the cards: drawn after everything else (Deferred), placed out of the
-    /// row's flow just under the cards' title line, centred, and blocking the mouse for what is under it
+    /// A plugin's settings as a small panel over the cards: placed out of the row's flow just under the cards' title
+    /// line, centred, and taking the mouse for what is under it
     unsafe fn popup(&mut self, popup: &Popup) -> Element {
         unsafe {
             let mut head = self.row(12.0, true);
@@ -579,6 +633,13 @@ impl Ui<'_> {
             }
             let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), ..Look::default() });
 
+            // The card in a box that blocks the mouse, so a click on the panel never reaches a card under it
+            let mut shield = self.row(0.0, false);
+            set(self.style(&mut shield), style::FLEX_SHRINK, some(0.0));
+            *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE;
+            self.push(&mut shield, card);
+            let shield = self.finish(&mut shield);
+
             let mut layer = self.row(0.0, false);
             let style = self.style(&mut layer);
             set(style, style::POSITION, 1u8);
@@ -586,16 +647,8 @@ impl Ui<'_> {
             set(style, style::INSET + 8, pixels(0.0));
             set(style, style::INSET + 24, pixels(0.0));
             set(style, style::JUSTIFY, style::CENTER);
-            *(self.b.interactivity_of)(layer.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE;
-            self.push(&mut layer, card);
-            let mut layer = self.finish(&mut layer);
-
-            let mut deferred = Buf::<DEFERRED_SIZE>::new();
-            std::ptr::copy_nonoverlapping(layer.ptr(), deferred.ptr(), ANY_SIZE);
-            set(deferred.ptr(), ANY_SIZE, 1u64);
-            let mut element = Buf::<ANY_SIZE>::new();
-            (self.b.deferred_into_any)(element.ptr(), deferred.ptr(), &LOCATION);
-            element
+            self.push(&mut layer, shield);
+            self.finish(&mut layer)
         }
     }
 
@@ -674,6 +727,19 @@ impl Ui<'_> {
                     let end = self.buttons(std::slice::from_ref(button), false);
                     self.push(&mut row, end);
                     Some(self.finish(&mut row))
+                }
+                Item::Choices { label, description, choices } => {
+                    let mut column = self.column(8.0);
+                    let mut titles = self.column(2.0);
+                    self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
+                    if !description.is_empty() {
+                        self.push(&mut titles, self.text(TEXT_SMALL, description, Tone::Muted));
+                    }
+                    let titles = self.finish(&mut titles);
+                    self.push(&mut column, titles);
+                    let buttons = self.buttons(choices, true);
+                    self.push(&mut column, buttons);
+                    Some(self.finish(&mut column))
                 }
                 Item::Note(text) => Some(self.text(TEXT_SMALL, text, Tone::Muted)),
             }
@@ -851,11 +917,8 @@ impl Ui<'_> {
         }
     }
 
-    /// One of Discord's icons in a Clickable, a button with no text (a plugin's settings gear, a close cross)
-    unsafe fn icon_button(&mut self, icon_id: u16, label: &str) -> Option<Element> {
-        let vtable = BUTTON_VTABLE.get()?;
-        // The control is taken first, whatever happens next, so the numbering stays the page's
-        let (id, callback_box) = self.control()?;
+    /// One of Discord's icons, in the theme's icon colour
+    unsafe fn icon(&self, icon_id: u16) -> Element {
         // Discord's light grey (`#b5bac1`) when the theme can't be read
         let color = unsafe { self.icon_color() }.unwrap_or(0xb5ba_c1ff);
         unsafe {
@@ -866,9 +929,18 @@ impl Ui<'_> {
             set(base, ICON_COLOR, color);
             set(base, ICON_ID, icon_id);
             *base.add(0x3b) = 1;
-            let mut icon_element = Buf::<ANY_SIZE>::new();
-            (self.b.icon_into_any)(icon_element.ptr(), icon.ptr(), &LOCATION);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.icon_into_any)(element.ptr(), icon.ptr(), &LOCATION);
+            element
+        }
+    }
 
+    /// A Clickable, Discord's bare clickable area, holding `children` in a row; `grow` lets it take the room left in its
+    /// row. The next control is its click.
+    unsafe fn clickable(&mut self, label: &str, children: Vec<Element>, grow: bool, padding: f32) -> Option<Element> {
+        let vtable = BUTTON_VTABLE.get()?;
+        let (id, callback_box) = self.control()?;
+        unsafe {
             let mut label = self.shared_string(label);
             let mut clickable = Buf::<CLICKABLE_SIZE>::new();
             (self.b.clickable_new)(clickable.ptr(), id.as_ptr(), id.len(), label.ptr());
@@ -876,17 +948,93 @@ impl Ui<'_> {
             let style = (self.b.style_of)(div);
             set(style, style::DISPLAY, 1u8);
             set(style, style::ALIGN_ITEMS, style::CENTER);
-            for side in 0..4 {
-                set(style, style::PADDING + side * 8, pixels(4.0));
+            set(style, style::GAP, pixels(8.0));
+            set(style, style::GAP + 8, pixels(8.0));
+            pad(style, padding);
+            if grow {
+                share(style);
+            } else {
+                set(style, style::FLEX_SHRINK, some(0.0));
             }
-            set(style, style::FLEX_SHRINK, some(0.0));
-            (self.b.push_child)(div, icon_element.ptr());
+            for mut child in children {
+                (self.b.push_child)(div, child.ptr());
+            }
             let callback = clickable.ptr().add(CLICKABLE_CALLBACK);
             std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
             std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
             let mut element = Buf::<ANY_SIZE>::new();
             (self.b.clickable_into_any)(element.ptr(), clickable.ptr(), &LOCATION);
             Some(element)
+        }
+    }
+
+    /// One of Discord's icons as a button with no text (a plugin's settings gear, a close cross)
+    unsafe fn icon_button(&mut self, icon_id: u16, label: &str) -> Option<Element> {
+        unsafe {
+            let icon = self.icon(icon_id);
+            self.clickable(label, vec![icon], false, 4.0)
+        }
+    }
+
+    /// The search box: a rounded field with a magnifying glass and what it holds (or a faint placeholder), a caret while
+    /// keys go into it, and a cross that empties it. A click on the field sends keys to it.
+    unsafe fn search(&mut self, search: &Search) -> Element {
+        unsafe {
+            let mut field = self.row(4.0, true);
+            let style = self.style(&mut field);
+            set(style, style::PADDING, pixels(4.0));
+            set(style, style::PADDING + 8, pixels(6.0));
+            set(style, style::PADDING + 16, pixels(4.0));
+            set(style, style::PADDING + 24, pixels(6.0));
+            for corner in 0..4 {
+                set(style, style::CORNER_RADII + corner * 8, pixels(8.0));
+            }
+            set(style, style::BACKGROUND, 0u64);
+            set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.22]);
+            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+            for side in 0..4 {
+                set(style, style::BORDER_WIDTHS + side * 8, pixels(1.0));
+            }
+            let [h, s, l] = BRAND;
+            let border = if search.active { [h, s, l, 0.9f32] } else { [0.0f32, 0.0, 1.0, 0.06] };
+            set(style, style::BORDER_COLOR, 1u32);
+            set(style, style::BORDER_COLOR + 4, border);
+
+            let mut inside = vec![self.icon(ICON_SEARCH)];
+            if !search.query.is_empty() {
+                inside.push(self.text(TEXT_LABEL, &search.query, Tone::Plain));
+            }
+            if search.active {
+                inside.push(self.caret());
+            }
+            if search.query.is_empty() {
+                inside.push(self.text(TEXT_LABEL, &search.placeholder, Tone::Muted));
+            }
+            if let Some(clickable) = self.clickable(&search.placeholder, inside, true, 4.0) {
+                self.push(&mut field, clickable);
+            }
+            if search.clear
+                && let Some(clear) = self.icon_button(ICON_CLOSE, "Clear search")
+            {
+                self.push(&mut field, clear);
+            }
+            self.finish(&mut field)
+        }
+    }
+
+    /// A thin upright bar in the brand colour where the next key goes
+    unsafe fn caret(&self) -> Element {
+        unsafe {
+            let mut caret = self.div();
+            let style = self.style(&mut caret);
+            set(style, style::SIZE, pixels(2.0));
+            set(style, style::SIZE + 8, pixels(18.0));
+            set(style, style::FLEX_SHRINK, some(0.0));
+            let [h, s, l] = BRAND;
+            set(style, style::BACKGROUND, 0u64);
+            set(style, style::BACKGROUND + 8, [h, s, l, 1.0f32]);
+            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+            self.finish(&mut caret)
         }
     }
 
@@ -971,7 +1119,9 @@ fn run(control: usize, on: bool, app: usize) {
         let paths = PATHS.get()?;
         let action = control_action(control)?;
         let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        Some((action.clone(), page::act(paths, &action, on, &mut view)))
+        let outcome = page::act(paths, &action, on, &mut view);
+        SEARCHING.store(view.searching, Ordering::Relaxed);
+        Some((action.clone(), outcome))
     });
     match result {
         Ok(Some((_, Ok(Some(Effect::Open(target)))))) => open_target(target),
@@ -981,6 +1131,9 @@ fn run(control: usize, on: bool, app: usize) {
             log_info("settings page: reloading every plugin");
         }
         Ok(Some((_, Ok(Some(Effect::CheckUpdates))))) => crate::settings::check_updates(),
+        Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook(),
+        Ok(Some((_, Ok(Some(Effect::Login))))) => crate::settings::apply_login(),
+        Ok(Some((_, Ok(Some(Effect::Location(location)))))) => crate::settings::move_group(location),
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}
@@ -995,6 +1148,177 @@ fn run(control: usize, on: bool, app: usize) {
     {
         unsafe { (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed)) };
     }
+}
+
+/// How tall a popup is drawn, at most, so the grid can leave room for it under its last row
+fn estimated_height(popup: &Popup) -> f32 {
+    let item = |item: &Item| -> f32 {
+        match item {
+            Item::Switch { description, .. } if description.is_empty() => 36.0,
+            Item::Switch { .. } | Item::Button { .. } => 56.0,
+            Item::Choices { choices, .. } => 64.0 + 40.0 * (choices.len().saturating_sub(1) / 3) as f32,
+            Item::Note(text) => 20.0 * (1 + text.chars().count() / 60) as f32,
+        }
+    };
+    let items: f32 = popup.items.iter().map(|entry| item(entry) + 2.0 * ITEM_GAP + 1.0).sum();
+    2.0 * CARD_PADDING + 56.0 + items
+}
+
+/// Puts the message hook in that takes keys for the search box while it is in use. It watches the messages of this
+/// thread only (Discord's UI thread, where a click on the box arrives), and only acts while keys go to the box.
+fn install_key_hook() {
+    if KEY_HOOK.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(key_hook), std::ptr::null_mut(), thread) };
+    if hook.is_null() {
+        stop_search(false);
+        log_warn("settings page: the search box can't take keys (no message hook)");
+        return;
+    }
+    KEY_HOOK.store(hook as usize, Ordering::Relaxed);
+    log_info("settings page: the search box takes keys");
+}
+
+/// Every message Discord's UI thread takes from its queue. While keys go to the search box, a key press becomes a key
+/// for the box instead of reaching Discord, and a mouse click anywhere ends it (a click on the box starts it again).
+unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 && SEARCHING.load(Ordering::Relaxed) {
+        let message = unsafe { &mut *(lparam as *mut MSG) };
+        _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take_message(message)));
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// Handles one message for the search box; a message it uses becomes `WM_NULL`, so Discord sees nothing
+fn take_message(message: &mut MSG) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU,
+        VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{TranslateMessage, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NULL, WM_RBUTTONDOWN};
+
+    match message.message {
+        WM_KEYDOWN => {
+            let key = message.wParam as u16;
+            let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+            // Modifiers pass, so Discord's idea of which are held stays right; with Alt (AltGr included) the character
+            // arrives as WM_CHAR anyway.
+            if [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_CAPITAL].contains(&key)
+                || held(VK_MENU)
+            {
+                return;
+            }
+            let control = held(VK_CONTROL);
+            let typed = match key {
+                VK_ESCAPE | VK_RETURN | VK_TAB => Some(Key::Done),
+                VK_BACK if control => Some(Key::DeleteWord),
+                VK_BACK => Some(Key::Backspace),
+                // Ctrl+V
+                0x56 if control => {
+                    paste();
+                    None
+                }
+                _ if control => None,
+                _ => {
+                    // The character this key makes arrives as WM_CHAR, which comes here too
+                    unsafe { TranslateMessage(message) };
+                    None
+                }
+            };
+            message.message = WM_NULL;
+            if let Some(typed) = typed {
+                type_key(typed);
+            }
+        }
+        WM_CHAR => {
+            let unit = message.wParam as u32;
+            message.message = WM_NULL;
+            match unit {
+                0xd800..=0xdbff => HIGH_SURROGATE.store(unit, Ordering::Relaxed),
+                0xdc00..=0xdfff => {
+                    let high = HIGH_SURROGATE.swap(0, Ordering::Relaxed);
+                    if high != 0
+                        && let Some(c) = char::from_u32(0x10000 + ((high - 0xd800) << 10) + (unit - 0xdc00))
+                    {
+                        type_key(Key::Char(c));
+                    }
+                }
+                _ => {
+                    if let Some(c) = char::from_u32(unit) {
+                        type_key(Key::Char(c));
+                    }
+                }
+            }
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => type_key(Key::Done),
+        _ => {}
+    }
+}
+
+/// Ctrl+V: the clipboard's text, up to its first line, goes into the search box
+fn paste() {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+
+    if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
+        return;
+    }
+    let mut text = String::new();
+    let data = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) };
+    if !data.is_null() {
+        let units = unsafe { GlobalLock(data) } as *const u16;
+        if !units.is_null() {
+            let mut length = 0;
+            while length < page::MAX_QUERY * 2 && unsafe { *units.add(length) } != 0 {
+                length += 1;
+            }
+            text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(units, length) });
+            unsafe { GlobalUnlock(data) };
+        }
+    }
+    unsafe { CloseClipboard() };
+    for c in text.lines().next().unwrap_or_default().chars() {
+        type_key(Key::Char(c));
+    }
+}
+
+/// A key for the search box: changes the query, and asks Discord to draw the page again when it did
+fn type_key(key: Key) {
+    let changed = {
+        let Ok(mut view) = VIEW.try_lock() else { return };
+        let changed = page::type_key(&mut view, key);
+        SEARCHING.store(view.searching, Ordering::Relaxed);
+        changed
+    };
+    if !changed {
+        return;
+    }
+    if let Ok(mut cache) = CACHE.try_lock() {
+        *cache = None;
+    }
+    redraw_outside_a_frame();
+}
+
+/// Asks the settings view to draw again from outside Discord's own handlers (a key taken from the queue). Only when
+/// nobody holds the App: the App sits in a RefCell whose flag, just before it, is 0 then. That layout was confirmed
+/// while drawing (the flag read -1 there); without it, the page shows the key the next time Discord draws.
+fn redraw_outside_a_frame() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let app = APP.load(Ordering::Relaxed);
+    let Some(builders) = BUILDERS.get() else { return };
+    if app == 0 || !APP_CELL_SEEN.load(Ordering::Relaxed) || !ENTITY_SEEN.load(Ordering::Relaxed) {
+        if !SAID.swap(true, Ordering::Relaxed) {
+            log_warn("settings page: the App's cell wasn't confirmed while drawing, so typed keys show on Discord's next redraw");
+        }
+        return;
+    }
+    if !unsafe { crate::settings::readable(app - 8, 8) } || unsafe { std::ptr::read_unaligned((app - 8) as *const isize) } != 0 {
+        return;
+    }
+    unsafe { (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed)) };
 }
 
 /// A switch on our page changed: `data` is our box's value (the control), `on` the new state, `app` Discord's `&mut App`

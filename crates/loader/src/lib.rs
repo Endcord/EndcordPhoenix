@@ -22,6 +22,8 @@ mod gate;
 mod native_page;
 #[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+pub mod typing;
 
 #[cfg(windows)]
 mod windows;

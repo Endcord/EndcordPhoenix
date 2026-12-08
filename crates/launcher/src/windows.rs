@@ -234,3 +234,54 @@ pub fn stop(pids: &[u32], timeout: Duration) -> Vec<u32> {
     }
     left
 }
+
+/// Minimizes `pid`'s main window once it shows: waits up to `timeout` for a visible, titled, unowned top-level window of
+/// that process, minimizes it, and does it once more should Discord restore it while it finishes starting. Returns
+/// whether a window was minimized.
+pub fn minimize_when_shown(pid: u32, timeout: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_MINIMIZE, ShowWindow,
+    };
+
+    struct Search {
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn each(window: HWND, data: LPARAM) -> i32 {
+        let search = unsafe { &mut *(data as *mut Search) };
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(window, &mut owner) };
+        let main = owner == search.pid
+            && unsafe { IsWindowVisible(window) } != 0
+            && unsafe { GetWindow(window, GW_OWNER) }.is_null()
+            && unsafe { GetWindowTextLengthW(window) } > 0;
+        if main {
+            search.found = window;
+            return 0;
+        }
+        1
+    }
+    let find = || {
+        let mut search = Search { pid, found: std::ptr::null_mut() };
+        unsafe { EnumWindows(Some(each), &mut search as *mut Search as LPARAM) };
+        (!search.found.is_null()).then_some(search.found)
+    };
+
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if let Some(window) = find() {
+            unsafe { ShowWindow(window, SW_MINIMIZE) };
+            // Discord may put its window back as it restores its last size and place; give that a moment, then again
+            std::thread::sleep(Duration::from_millis(1500));
+            if let Some(window) = find()
+                && unsafe { IsIconic(window) } == 0
+            {
+                unsafe { ShowWindow(window, SW_MINIMIZE) };
+            }
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
+}

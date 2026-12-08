@@ -22,6 +22,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
@@ -30,3 +31,7 @@ endcord-loader = { path = "../loader" }
 [[bin]]
 name = "endcord-launch"
 path = "src/bin/endcord-launch.rs"
+
+[[bin]]
+name = "endcord-start"
+path = "src/bin/endcord-start.rs"

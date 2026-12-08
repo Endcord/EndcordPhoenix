@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::{Config, NAME, Paths, Status, tab, update, valid_plugin_id, write_atomic};
+use crate::{Config, NAME, Paths, SettingsLocation, Status, tab, update, valid_plugin_id, write_atomic};
 
 /// Something a button opens: a folder or file in Explorer, or a page in the browser
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,10 @@ pub struct View {
     pub filter: Filter,
     /// The plugin whose settings are open on the Plugins page
     pub settings: Option<String>,
+    /// What the Plugins page's search box holds
+    pub query: String,
+    /// Whether typing goes into the search box (it was clicked, and nothing else since)
+    pub searching: bool,
 }
 
 /// What a switch or a button does
@@ -100,6 +104,22 @@ pub enum Action {
     Settings(Option<String>),
     /// Ask GitHub for a newer release now (a button)
     CheckUpdates,
+    /// Type into the Plugins page's search box (a click on it)
+    Search,
+    /// Empty the search box (a button)
+    ClearSearch,
+    /// Start Discord with Endcord when Windows starts
+    StartOnLogin,
+    /// Minimize it when it starts that way
+    StartMinimized,
+    /// Put the Endcord Settings group here in the sidebar (a button)
+    Location(SettingsLocation),
+    /// Write every event plugins see to the log
+    DebugLog,
+    /// Log where Discord crashed, from the next start
+    CrashProbe,
+    /// Forget what was found in Discord's code, so the next start looks again (a button)
+    ClearCache,
 }
 
 /// What the loader does after a switch or a button, beyond the files [`act`] wrote
@@ -114,6 +134,12 @@ pub enum Effect {
     Reload,
     /// Look for a newer release now, through `endcord-launch --check-update`
     CheckUpdates,
+    /// Typing now goes into the search box
+    Search,
+    /// Write or remove the Run entry that starts Discord with Windows, as the config now says
+    Login,
+    /// Move the Endcord Settings group in the sidebar
+    Location(SettingsLocation),
 }
 
 /// How a line of text shows
@@ -163,6 +189,8 @@ pub enum Item {
     Switch { action: Action, label: String, description: String, on: bool },
     /// Label and description, with a button at the end
     Button { label: String, description: String, button: Button },
+    /// Label and description over a row of buttons, the one picked primary: a pick-one setting
+    Choices { label: String, description: String, choices: Vec<Button> },
     /// A line of text
     Note(String),
 }
@@ -232,8 +260,21 @@ pub struct Header {
     pub status: Option<Line>,
     /// On the right of the title
     pub buttons: Vec<Button>,
-    /// Under the title, the one in use primary: what the page lists
+    /// Under the title
+    pub search: Option<Search>,
+    /// Under the title (and the search box), the one in use primary: what the page lists
     pub filters: Vec<Button>,
+}
+
+/// A search box: what it holds, or a faint placeholder when that is empty
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Search {
+    pub placeholder: String,
+    pub query: String,
+    /// Typing goes into it: it shows a caret
+    pub active: bool,
+    /// A cross at its end that empties it, when it holds something
+    pub clear: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -262,17 +303,25 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
         match item {
             Item::Switch { action, .. } => out.push(Control::Switch(action)),
             Item::Button { button, .. } => out.push(Control::Button(&button.action)),
+            Item::Choices { choices, .. } => out.extend(choices.iter().map(|choice| Control::Button(&choice.action))),
             Item::Note(_) => {}
         }
     }
 }
 
 impl Page {
-    /// Every switch and button in drawing order: the header's buttons, its filters, then each block top to bottom. In
-    /// a grid, each row's cards (a card's gear, then its switch), then the popup of that row (its close button, then
-    /// its items).
+    /// Every switch and button in drawing order: the header's buttons, its search box (the box, then its cross), its
+    /// filters, then each block top to bottom. In a grid, each row's cards (a card's gear, then its switch), then the
+    /// popup of that row (its close button, then its items).
     pub fn controls(&self) -> Vec<Control<'_>> {
-        let mut out: Vec<Control<'_>> = self.header.buttons.iter().chain(&self.header.filters).map(|button| Control::Button(&button.action)).collect();
+        let mut out: Vec<Control<'_>> = self.header.buttons.iter().map(|button| Control::Button(&button.action)).collect();
+        if let Some(search) = &self.header.search {
+            out.push(Control::Button(&Action::Search));
+            if search.clear {
+                out.push(Control::Button(&Action::ClearSearch));
+            }
+        }
+        out.extend(self.header.filters.iter().map(|button| Control::Button(&button.action)));
         for block in &self.blocks {
             match block {
                 Block::Section(section) => item_controls(&section.items, &mut out),
@@ -332,19 +381,31 @@ impl Page {
         out
     }
 
-    /// Every button on the page, the header's first
+    /// Every button on the page, the header's first (a pick-one setting's choices included)
     pub fn buttons(&self) -> Vec<&Button> {
         let mut out: Vec<&Button> = self.header.buttons.iter().chain(&self.header.filters).collect();
         for block in &self.blocks {
             match block {
-                Block::Section(section) => {
-                    out.extend(section.items.iter().filter_map(|item| if let Item::Button { button, .. } = item { Some(button) } else { None }))
-                }
+                Block::Section(section) => out.extend(section.items.iter().flat_map(|item| match item {
+                    Item::Button { button, .. } => std::slice::from_ref(button),
+                    Item::Choices { choices, .. } => choices.as_slice(),
+                    _ => &[],
+                })),
                 Block::Grid(_) => {}
                 Block::Actions { buttons, .. } => out.extend(buttons),
             }
         }
         out
+    }
+
+    /// Every choice of a pick-one setting, in the sections and the popup, as (action, label, picked)
+    pub fn choices(&self) -> Vec<(&Action, &str, bool)> {
+        self.items()
+            .flat_map(|item| match item {
+                Item::Choices { choices, .. } => choices.iter().map(|choice| (&choice.action, choice.label.as_str(), choice.primary)).collect(),
+                _ => Vec::new(),
+            })
+            .collect()
     }
 
     /// Every line of text in the sections and the popup
@@ -387,10 +448,19 @@ impl Page {
             }
         };
         self.header.buttons.retain(|_| take(1));
+        if let Some(search) = &self.header.search
+            && !take(1 + usize::from(search.clear))
+        {
+            self.header.search = None;
+        }
         self.header.filters.retain(|_| take(1));
         for block in &mut self.blocks {
             match block {
-                Block::Section(section) => section.items.retain(|item| matches!(item, Item::Note(_)) || take(1)),
+                Block::Section(section) => section.items.retain(|item| match item {
+                    Item::Note(_) => true,
+                    Item::Choices { choices, .. } => take(choices.len()),
+                    _ => take(1),
+                }),
                 Block::Grid(grid) => grid.cards.retain(|card| match card {
                     Card::Plugin { settings, .. } => take(1 + usize::from(settings.is_some())),
                     Card::Stat { .. } => true,
@@ -417,6 +487,10 @@ impl Section {
 
     fn button(&mut self, label: impl Into<String>, description: impl Into<String>, button: Button) {
         self.items.push(Item::Button { label: label.into(), description: description.into(), button });
+    }
+
+    fn choices(&mut self, label: impl Into<String>, description: impl Into<String>, choices: Vec<Button>) {
+        self.items.push(Item::Choices { label: label.into(), description: description.into(), choices });
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -548,10 +622,15 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         match setting.get("type").and_then(Value::as_str) {
             Some("boolean") => section.switch(Action::Flag { plugin: id.into(), key: key.clone() }, title, "", value == Value::Bool(true)),
             Some("select") => {
-                for (label, choice) in choices(setting) {
-                    let on = choice == value;
-                    section.switch(Action::Choice { plugin: id.into(), key: key.clone(), value: choice }, label, title.clone(), on);
-                }
+                let buttons = choices(setting)
+                    .into_iter()
+                    .map(|(label, choice)| Button {
+                        label,
+                        primary: choice == value,
+                        action: Action::Choice { plugin: id.into(), key: key.clone(), value: choice },
+                    })
+                    .collect();
+                section.choices(title, "", buttons);
             }
             _ => section.note(format!("{title}: {} ({file})", shown(&value))),
         }
@@ -562,47 +641,94 @@ fn has_options(meta: Option<&PluginMeta>) -> bool {
     meta.and_then(|meta| meta.settings.as_object()).is_some_and(|settings| !settings.is_empty())
 }
 
-/// The header's coloured line from the loader's report
-fn health(status: Option<&Status>) -> Line {
-    let Some(status) = status else { return line("Starting", Tone::Muted) };
+/// A red line for the header when something is wrong in the loader's report; nothing when all is well
+fn problem(status: Option<&Status>) -> Option<Line> {
+    let status = status?;
     if status.state != "running" {
-        return line(status.problem.clone().unwrap_or_else(|| format!("Endcord is {}", status.state)), Tone::Bad);
+        return Some(line(status.problem.clone().unwrap_or_else(|| format!("Endcord is {}", status.state)), Tone::Bad));
     }
     let off: Vec<&str> = status.hooks.iter().filter(|hook| !hook.active).map(|hook| hook.name.as_str()).collect();
     let failed = status.plugins.iter().filter(|plugin| plugin.error.is_some()).count();
     match (off.len(), failed) {
-        (0, 0) => line("Running", Tone::Good),
-        (0, failed) => line(format!("{} failed to start", plural(failed, "plugin", "plugins")), Tone::Bad),
-        (_, _) => line(format!("Off on this build: {}", off.join(", ")), Tone::Bad),
+        (0, 0) => None,
+        (0, failed) => Some(line(format!("{} failed to start", plural(failed, "plugin", "plugins")), Tone::Bad)),
+        (_, _) => Some(line(format!("Off on this build: {}", off.join(", ")), Tone::Bad)),
     }
 }
 
-/// Endcord's own page: what it is, and what to do with it
+/// Endcord's own page: how it starts, where it shows, and what a developer needs
 fn endcord(paths: &Paths, version: &str) -> Page {
+    let config = Config::load(paths);
     let header = Header {
         title: NAME.into(),
         subtitle: format!("v{version}"),
-        status: Some(health(Status::load(paths).as_ref())),
+        status: problem(Status::load(paths).as_ref()),
         buttons: vec![button("Relaunch Discord", Action::Relaunch { plain: false })],
+        search: None,
         filters: Vec::new(),
     };
 
     let mut general = Section::new("General");
+    general.switch(Action::StartOnLogin, "Start with Windows", "Opens Discord with Endcord when you sign in.", config.start_on_login);
+    general.switch(Action::StartMinimized, "Start minimized", "When it starts with Windows, keeps the window down in the taskbar.", config.start_minimized);
+    let locations = SettingsLocation::ALL
+        .iter()
+        .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
+        .collect();
+    general.choices("Endcord Settings position", "Where this group sits in the list on the left.", locations);
     general.button("Endcord folder", "Plugins, settings and logs.", button("Open", Action::Open(Place::Home)));
     general.button("Plugins folder", "Put a .js plugin here and it shows up in Plugins.", button("Open", Action::Open(Place::Plugins)));
-    general.button("Reload plugins", "Loads every plugin again without restarting Discord.", button("Reload", Action::Reload));
+
+    let mut developer = Section::new("Developer");
+    developer.switch(Action::DebugLog, "Debug logging", "Writes every event the plugins see to the log.", config.debug_log);
+    developer.switch(Action::CrashProbe, "Crash probe", "Logs where Discord crashed. Takes effect after a relaunch.", config.crash_probe);
+    developer.button("Log", "Endcord's log, with every plugin's messages.", button("Open", Action::Open(Place::Log)));
+    developer.button("Reload plugins", "Loads every plugin again from its file.", button("Reload", Action::Reload));
+    developer.button("Clear cache", "Endcord looks through Discord's code again on the next start.", button("Clear", Action::ClearCache));
 
     let mut trouble = Section::new("Troubleshooting");
     trouble.button("Safe mode", "Restarts Discord without Endcord.", button("Restart", Action::Relaunch { plain: true }));
-    trouble.button("Log", "", button("Open", Action::Open(Place::Log)));
 
     let mut about = Section::new("About");
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
 
-    Page { header, blocks: vec![Block::Section(general), Block::Section(trouble), Block::Section(about)] }
+    Page { header, blocks: vec![Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)] }
 }
 
-/// Every plugin as a card, two to a row, the filter picking which; one plugin's settings can be open over them
+/// The first letters of a name's words, lowercase: "Message Logger" is "ml"
+fn initials(name: &str) -> String {
+    name.split_whitespace().filter_map(|word| word.chars().next()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a plugin matches what the search box holds: its name, initials, id, description, tags, or (from three
+/// letters on) its settings' descriptions. Case doesn't matter; every word typed has to be found.
+fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let mut text = format!("{} {} {}", name.to_lowercase(), id, initials(name));
+    if let Some(meta) = meta {
+        text.push(' ');
+        text.push_str(&meta.description.to_lowercase());
+        for tag in &meta.tags {
+            text.push(' ');
+            text.push_str(&tag.to_lowercase());
+        }
+        if query.chars().count() >= 3 {
+            for setting in meta.settings.as_object().into_iter().flat_map(|settings| settings.values()) {
+                if let Some(description) = setting.get("description").and_then(Value::as_str) {
+                    text.push(' ');
+                    text.push_str(&description.to_lowercase());
+                }
+            }
+        }
+    }
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+/// Every plugin as a card, two to a row, the search box and the filter picking which; one plugin's settings can be
+/// open over them. The order doesn't change when a plugin is turned on or off: popular ones first, then by name.
 fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let rows = tab::plugin_rows(paths);
     let tagged = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t == tag));
@@ -618,6 +744,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         subtitle: String::new(),
         status: None,
         buttons: Vec::new(),
+        search: Some(Search { placeholder: "Search plugins".into(), query: view.query.clone(), active: view.searching, clear: !view.query.is_empty() }),
         filters: vec![
             filter(format!("All {total}"), Filter::All),
             filter(format!("Enabled {enabled}"), Filter::Enabled),
@@ -635,9 +762,9 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             Filter::Popular => tagged(&row.id, "popular"),
         })
         .map(|row| (tagged(&row.id, "popular"), name_of(row), row))
+        .filter(|(_, name, row)| matches(&view.query, &row.id, name, catalog.get(&row.id)))
         .collect();
-    // Plugins that are on first, then popular ones, then by name
-    listed.sort_by(|a, b| b.2.enabled.cmp(&a.2.enabled).then(b.0.cmp(&a.0)).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    listed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
 
     let mut popup = None;
     let mut cards = Vec::with_capacity(listed.len());
@@ -672,7 +799,8 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     }
     let block = if cards.is_empty() {
         let mut empty = Section::new("");
-        empty.note("Nothing here.");
+        let query = view.query.trim();
+        empty.note(if query.is_empty() { "Nothing here.".to_owned() } else { format!("No plugin matches \"{query}\".") });
         Block::Section(empty)
     } else {
         Block::Grid(Grid { title: String::new(), columns: 2, cards, popup })
@@ -698,6 +826,7 @@ fn updater(paths: &Paths, version: &str) -> Page {
             Button { label: "Check for Updates".into(), action: Action::CheckUpdates, primary: true },
             button("What's New", Action::Open(Place::Releases)),
         ],
+        search: None,
         filters: Vec::new(),
     };
 
@@ -723,22 +852,33 @@ pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: 
 }
 
 /// Carries out a switch (`on` is its new state) or a button (`on` is true). Returns what the loader still has to do:
-/// open something, relaunch Discord, reload the plugins or check for updates. A button that changes what the page shows
-/// changes `view`.
+/// open something, relaunch Discord, reload the plugins, check for updates, take keys for the search box, keep the Run
+/// entry, or move the sidebar group. A button that changes what the page shows changes `view`; any control but the
+/// search box itself stops typing going into the search box.
 pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
+    if *action != Action::Search {
+        view.searching = false;
+    }
+    let config_change = |change: &dyn Fn(&mut Config)| -> io::Result<()> {
+        let mut config = Config::load(paths);
+        change(&mut config);
+        config.save(paths)
+    };
     match action {
         Action::Plugin(id) => tab::set_plugin(paths, id, on).map(|()| None),
         Action::Flag { plugin, key } => set_setting(paths, plugin, key, Value::Bool(on)).map(|()| None),
         Action::Choice { plugin, key, value } if on => set_setting(paths, plugin, key, value.clone()).map(|()| None),
-        Action::AutoUpdate | Action::Prereleases => {
-            let mut config = Config::load(paths);
-            if *action == Action::AutoUpdate {
-                config.auto_update = on;
-            } else {
-                config.prerelease_updates = on;
-            }
-            config.save(paths).map(|()| None)
-        }
+        Action::AutoUpdate => config_change(&|config| config.auto_update = on).map(|()| None),
+        Action::Prereleases => config_change(&|config| config.prerelease_updates = on).map(|()| None),
+        Action::StartOnLogin => config_change(&|config| config.start_on_login = on).map(|()| Some(Effect::Login)),
+        Action::StartMinimized => config_change(&|config| config.start_minimized = on).map(|()| Some(Effect::Login)),
+        Action::DebugLog => config_change(&|config| config.debug_log = on).map(|()| None),
+        Action::CrashProbe => config_change(&|config| config.crash_probe = on).map(|()| None),
+        Action::Location(location) if on => config_change(&|config| config.settings_location = *location).map(|()| Some(Effect::Location(*location))),
+        Action::ClearCache if on => match fs::remove_dir_all(paths.cache()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(None),
+        },
         Action::Open(place) if on => place.target(paths).map(|target| Some(Effect::Open(target))),
         Action::Relaunch { plain } if on => Ok(Some(Effect::Relaunch { plain: *plain })),
         Action::Reload if on => Ok(Some(Effect::Reload)),
@@ -751,11 +891,59 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             view.settings = plugin.clone();
             Ok(None)
         }
-        // A picked choice stays picked, and a button only acts when pressed
-        Action::Choice { .. } | Action::Open(_) | Action::Relaunch { .. } | Action::Reload | Action::CheckUpdates | Action::Filter(_) | Action::Settings(_) => {
+        Action::Search if on => {
+            view.searching = true;
+            Ok(Some(Effect::Search))
+        }
+        Action::ClearSearch if on => {
+            view.query.clear();
             Ok(None)
         }
+        // A picked choice stays picked, and a button only acts when pressed
+        Action::Choice { .. }
+        | Action::Location(_)
+        | Action::ClearCache
+        | Action::Open(_)
+        | Action::Relaunch { .. }
+        | Action::Reload
+        | Action::CheckUpdates
+        | Action::Filter(_)
+        | Action::Settings(_)
+        | Action::Search
+        | Action::ClearSearch => Ok(None),
     }
+}
+
+/// What a key typed into the search box does to what it holds
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Backspace,
+    /// Ctrl+Backspace: the last word
+    DeleteWord,
+    /// Escape, Enter or Tab: typing stops going into the box
+    Done,
+}
+
+/// The longest query the search box holds
+pub const MAX_QUERY: usize = 64;
+
+/// Applies a key to the search box. Returns whether anything changed.
+pub fn type_key(view: &mut View, key: Key) -> bool {
+    match key {
+        Key::Char(c) if !c.is_control() && view.query.chars().count() < MAX_QUERY => view.query.push(c),
+        Key::Char(_) => return false,
+        Key::Backspace => return view.query.pop().is_some(),
+        Key::DeleteWord => {
+            let kept = view.query.trim_end().rfind(char::is_whitespace).map_or(0, |at| at + 1);
+            if kept == view.query.len() {
+                return false;
+            }
+            view.query.truncate(kept);
+        }
+        Key::Done => view.searching = false,
+    }
+    true
 }
 
 #[cfg(test)]
@@ -796,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plugins_page_is_a_grid_of_cards_on_first_then_popular() {
+    fn the_plugins_page_is_a_grid_of_cards_popular_first_and_stays_in_order() {
         let paths = scratch("plugins");
         let catalog = hide_typing();
         let mut view = View::default();
@@ -810,9 +998,19 @@ mod tests {
         assert_eq!(settings, &Some(Action::Settings(Some("hide-typing".into()))), "a plugin with settings has a gear");
         assert!(page.switches().iter().any(|(_, label, _, _)| *label == "Message Logger"), "unnamed plugins get a name from their id");
         assert_eq!(page.header.filters.iter().filter(|filter| filter.primary).count(), 1, "one filter is in use");
-        assert!(matches!(page.control(0), Some(Control::Button(Action::Filter(Filter::All)))), "the filters come first");
-        assert!(matches!(page.control(4), Some(Control::Button(Action::Settings(Some(_))))), "then a card's gear, left of its switch");
-        assert!(matches!(page.control(5), Some(Control::Switch(Action::Plugin(_)))));
+        assert!(matches!(page.control(0), Some(Control::Button(Action::Search))), "the search box comes first");
+        assert!(matches!(page.control(1), Some(Control::Button(Action::Filter(Filter::All)))), "then the filters");
+        assert!(matches!(page.control(5), Some(Control::Button(Action::Settings(Some(_))))), "then a card's gear, left of its switch");
+        assert!(matches!(page.control(6), Some(Control::Switch(Action::Plugin(_)))));
+        let order = |page: &Page| -> Vec<String> {
+            grid(page).cards.iter().filter_map(|card| if let Card::Plugin { name, .. } = card { Some(name.clone()) } else { None }).collect()
+        };
+        let before = order(&page);
+
+        let last = grid(&page).cards.iter().rev().find_map(|card| if let Card::Plugin { action, .. } = card { Some(action.clone()) } else { None }).unwrap();
+        act(&paths, &last, true, &mut view).unwrap();
+        assert_eq!(order(&build(&paths, "plugins", &catalog, "0.1.0", &view)), before, "turning a plugin on doesn't move it");
+        act(&paths, &last, false, &mut view).unwrap();
 
         act(&paths, action, true, &mut view).unwrap();
         act(&paths, &Action::Filter(Filter::Enabled), true, &mut view).unwrap();
@@ -839,25 +1037,27 @@ mod tests {
         assert_eq!(settings, &Some(Action::Settings(None)), "the open plugin's gear closes it again");
         let rows = grid.rows();
         assert!(rows[0].1.is_some() && rows[1..].iter().all(|(_, popup)| popup.is_none()), "drawn in its card's row");
-        assert!(matches!(page.control(6), Some(Control::Switch(Action::Plugin(_)))), "after the row's second card");
-        assert!(matches!(page.control(7), Some(Control::Button(Action::Settings(None)))), "comes the popup's close button");
+        assert!(matches!(page.control(7), Some(Control::Switch(Action::Plugin(_)))), "after the row's second card");
+        assert!(matches!(page.control(8), Some(Control::Button(Action::Settings(None)))), "comes the popup's close button");
 
         let switches = page.switches();
         let flag = switches.iter().find(|(action, ..)| matches!(action, Action::Flag { key, .. } if key == "self")).unwrap();
         assert_eq!((flag.1, flag.3), ("Hide your own too", false));
-        let picked: Vec<&str> =
-            switches.iter().filter(|(action, _, _, on)| matches!(action, Action::Choice { .. }) && *on).map(|(_, label, _, _)| *label).collect();
+        assert!(!switches.iter().any(|(action, ..)| matches!(action, Action::Choice { .. })), "a pick-one setting is a row of buttons");
+        let choices = page.choices();
+        let picked: Vec<&str> = choices.iter().filter(|(_, _, picked)| *picked).map(|(_, label, _)| *label).collect();
         assert_eq!(picked, vec!["Everywhere"], "the default is picked");
+        assert_eq!(choices.len(), 2);
         assert!(page.notes().any(|line| line.contains("Seconds to wait: 5") && line.contains(r"settings\hide-typing.json")));
         assert!(page.notes().any(|line| line.contains("A note: empty")));
 
         act(&paths, flag.0, true, &mut view).unwrap();
-        let dms = switches.iter().find(|(_, label, _, _)| *label == "Only in DMs").unwrap().0;
+        let dms = choices.iter().find(|(_, label, _)| *label == "Only in DMs").unwrap().0;
         act(&paths, dms, true, &mut view).unwrap();
         act(&paths, dms, false, &mut view).unwrap();
         let values = setting_values(&paths, "hide-typing", &catalog["hide-typing"].settings);
         assert_eq!(values["self"], json!(true));
-        assert_eq!(values["where"], json!("dms"), "switching a picked choice off leaves it picked");
+        assert_eq!(values["where"], json!("dms"), "a choice pressed with `on` false changes nothing");
         assert_eq!(values["delay"], json!(5));
 
         fs::write(paths.settings("hide-typing"), br#"{"delay":500,"where":"nowhere","self":true}"#).unwrap();
@@ -897,25 +1097,45 @@ mod tests {
         let paths = scratch("overview");
         let page = build(&paths, "overview", &hide_typing(), "0.1.0", &View::default());
         assert_eq!((page.header.title.as_str(), page.header.subtitle.as_str()), (NAME, "v0.1.0"));
-        assert_eq!(page.header.status.as_ref().unwrap().tone, Tone::Muted, "no report from the loader yet");
+        assert_eq!(page.header.status, None, "nothing to say while all is well");
         let titles: Vec<&str> =
             page.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section.title.as_str()) } else { None }).collect();
-        assert_eq!(titles, ["General", "Troubleshooting", "About"]);
+        assert_eq!(titles, ["General", "Developer", "Troubleshooting", "About"]);
         let actions: Vec<&Action> = page.buttons().into_iter().map(|button| &button.action).collect();
-        for wanted in [Action::Reload, Action::Relaunch { plain: false }, Action::Relaunch { plain: true }, Action::Open(Place::Log), Action::Open(Place::Home)]
-        {
+        for wanted in [
+            Action::Reload,
+            Action::Relaunch { plain: false },
+            Action::Relaunch { plain: true },
+            Action::Open(Place::Log),
+            Action::Open(Place::Home),
+            Action::ClearCache,
+            Action::Location(SettingsLocation::Top),
+        ] {
             assert!(actions.contains(&&wanted), "{wanted:?}");
         }
-        assert_eq!(page.controls().len(), page.buttons().len(), "only buttons on this page");
+        let picked: Vec<&str> = page.choices().into_iter().filter(|(_, _, picked)| *picked).map(|(_, label, _)| label).collect();
+        assert_eq!(picked, ["Above Billing"], "the group sits above Billing until moved");
 
-        let status = Status {
-            state: "running".into(),
-            hooks: vec![crate::HookStatus { name: "gateway.frame".into(), active: true, problem: None }],
-            ..Status::default()
-        };
+        let mut view = View::default();
+        assert_eq!(act(&paths, &Action::StartOnLogin, true, &mut view).unwrap(), Some(Effect::Login));
+        assert_eq!(act(&paths, &Action::Location(SettingsLocation::Top), true, &mut view).unwrap(), Some(Effect::Location(SettingsLocation::Top)));
+        act(&paths, &Action::DebugLog, true, &mut view).unwrap();
+        let config = Config::load(&paths);
+        assert!(config.start_on_login && config.debug_log && !config.start_minimized);
+        assert_eq!(config.settings_location, SettingsLocation::Top);
+        let page = build(&paths, "overview", &hide_typing(), "0.1.0", &view);
+        assert!(page.switches().iter().any(|(action, _, _, on)| **action == Action::StartOnLogin && *on));
+
+        fs::create_dir_all(paths.cache()).unwrap();
+        fs::write(paths.cache().join("x.json"), b"{}").unwrap();
+        act(&paths, &Action::ClearCache, true, &mut view).unwrap();
+        assert!(!paths.cache().exists());
+        act(&paths, &Action::ClearCache, true, &mut view).expect("clearing nothing is fine");
+
+        let status = Status { state: "refused".into(), problem: Some("unknown build".into()), ..Status::default() };
         status.save(&paths).unwrap();
         let page = build(&paths, "overview", &hide_typing(), "0.1.0", &View::default());
-        assert_eq!(page.header.status, Some(line("Running", Tone::Good)));
+        assert_eq!(page.header.status, Some(line("unknown build", Tone::Bad)));
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -941,12 +1161,50 @@ mod tests {
     fn controls_are_kept_up_to_a_limit() {
         let paths = scratch("truncate");
         let mut page = build(&paths, "plugins", &Catalog::new(), "0.1.0", &View::default());
-        page.truncate_controls(6);
-        assert_eq!(page.controls().len(), 6, "the four filters, then two cards");
+        page.truncate_controls(7);
+        assert_eq!(page.controls().len(), 7, "the search box, the four filters, then two cards");
         assert_eq!(page.blocks.len(), 1);
         page.truncate_controls(3);
         assert_eq!(page.controls().len(), 3);
+        assert!(page.header.search.is_some());
         assert!(page.blocks.is_empty(), "an emptied grid goes");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_search_box_narrows_the_plugins() {
+        let paths = scratch("search");
+        let catalog = hide_typing();
+        let mut view = View::default();
+        assert_eq!(act(&paths, &Action::Search, true, &mut view).unwrap(), Some(Effect::Search));
+        assert!(view.searching);
+        for c in "hT".chars() {
+            assert!(type_key(&mut view, Key::Char(c)));
+        }
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let search = page.header.search.as_ref().unwrap();
+        assert!(search.active && search.clear && search.query == "hT");
+        assert_eq!(grid(&page).cards.len(), 1, "\"ht\" is Hide Typing's initials");
+        assert!(matches!(page.control(1), Some(Control::Button(Action::ClearSearch))), "the cross follows the box");
+
+        type_key(&mut view, Key::DeleteWord);
+        for c in "own too".chars() {
+            type_key(&mut view, Key::Char(c));
+        }
+        assert_eq!(grid(&build(&paths, "plugins", &catalog, "0.1.0", &view)).cards.len(), 1, "a setting's description matches");
+        type_key(&mut view, Key::Char('\u{7}'));
+        assert_eq!(view.query, "own too", "control characters aren't typed");
+
+        view.query = "nothing like this".into();
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(page.notes().any(|note| note.contains("nothing like this")));
+
+        act(&paths, &Action::ClearSearch, true, &mut view).unwrap();
+        assert!(view.query.is_empty() && !view.searching, "the cross empties it, and typing stops");
+        act(&paths, &Action::Search, true, &mut view).unwrap();
+        act(&paths, &Action::Filter(Filter::All), true, &mut view).unwrap();
+        assert!(!view.searching, "any other control stops typing into the box");
+        assert!(type_key(&mut view, Key::Char('x')) && type_key(&mut view, Key::Backspace) && !type_key(&mut view, Key::Backspace));
         _ = fs::remove_dir_all(&paths.root);
     }
 
