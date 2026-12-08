@@ -183,12 +183,33 @@ pub enum Card {
     Stat { label: String, value: String, detail: Line },
 }
 
-/// A small title over cards side by side, `columns` to a row
+/// A small panel over a grid, next to the card it belongs to: a plugin's settings
+#[derive(Debug, Clone, PartialEq)]
+pub struct Popup {
+    /// The card it opens from (its index in the grid's cards); it is drawn in that card's row, above the rows
+    pub card: usize,
+    pub title: String,
+    pub description: String,
+    /// Its close button
+    pub close: Action,
+    pub items: Vec<Item>,
+}
+
+/// A small title over cards side by side, `columns` to a row, and maybe a popup over them
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grid {
     pub title: String,
     pub columns: usize,
     pub cards: Vec<Card>,
+    pub popup: Option<Popup>,
+}
+
+impl Grid {
+    /// The cards row by row, with the popup in the row it opens from
+    pub fn rows(&self) -> Vec<(&[Card], Option<&Popup>)> {
+        let columns = self.columns.max(1);
+        self.cards.chunks(columns).enumerate().map(|(row, cards)| (cards, self.popup.as_ref().filter(|popup| popup.card / columns == row))).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,29 +257,38 @@ impl Control<'_> {
     }
 }
 
+fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
+    for item in items {
+        match item {
+            Item::Switch { action, .. } => out.push(Control::Switch(action)),
+            Item::Button { button, .. } => out.push(Control::Button(&button.action)),
+            Item::Note(_) => {}
+        }
+    }
+}
+
 impl Page {
-    /// Every switch and button in drawing order: the header's buttons, its filters, then each block top to bottom
+    /// Every switch and button in drawing order: the header's buttons, its filters, then each block top to bottom. In
+    /// a grid, each row's cards (a card's gear, then its switch), then the popup of that row (its close button, then
+    /// its items).
     pub fn controls(&self) -> Vec<Control<'_>> {
         let mut out: Vec<Control<'_>> = self.header.buttons.iter().chain(&self.header.filters).map(|button| Control::Button(&button.action)).collect();
         for block in &self.blocks {
             match block {
-                Block::Section(section) => {
-                    for item in &section.items {
-                        match item {
-                            Item::Switch { action, .. } => out.push(Control::Switch(action)),
-                            Item::Button { button, .. } => out.push(Control::Button(&button.action)),
-                            Item::Note(_) => {}
-                        }
-                    }
-                }
+                Block::Section(section) => item_controls(&section.items, &mut out),
                 Block::Grid(grid) => {
-                    for card in &grid.cards {
-                        if let Card::Plugin { action, settings, .. } = card {
-                            // The gear is drawn left of the switch
-                            if let Some(settings) = settings {
-                                out.push(Control::Button(settings));
+                    for (cards, popup) in grid.rows() {
+                        for card in cards {
+                            if let Card::Plugin { action, settings, .. } = card {
+                                if let Some(settings) = settings {
+                                    out.push(Control::Button(settings));
+                                }
+                                out.push(Control::Switch(action));
                             }
-                            out.push(Control::Switch(action));
+                        }
+                        if let Some(popup) = popup {
+                            out.push(Control::Button(&popup.close));
+                            item_controls(&popup.items, &mut out);
                         }
                     }
                 }
@@ -272,30 +302,31 @@ impl Page {
         self.controls().get(index).copied()
     }
 
+    /// Every item of the sections and the popup
     fn items(&self) -> impl Iterator<Item = &Item> {
-        self.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section) } else { None }).flat_map(|section| &section.items)
+        self.blocks.iter().flat_map(|block| match block {
+            Block::Section(section) => section.items.iter(),
+            Block::Grid(Grid { popup: Some(popup), .. }) => popup.items.iter(),
+            _ => [].iter(),
+        })
     }
 
-    /// Every switch, in sections and on plugin cards, as (action, label, description, on)
+    /// Every switch, in sections, the popup and on plugin cards, as (action, label, description, on)
     pub fn switches(&self) -> Vec<(&Action, &str, &str, bool)> {
-        let mut out = Vec::new();
+        let mut out: Vec<(&Action, &str, &str, bool)> = self
+            .items()
+            .filter_map(|item| match item {
+                Item::Switch { action, label, description, on } => Some((action, label.as_str(), description.as_str(), *on)),
+                _ => None,
+            })
+            .collect();
         for block in &self.blocks {
-            match block {
-                Block::Section(section) => {
-                    for item in &section.items {
-                        if let Item::Switch { action, label, description, on } = item {
-                            out.push((action, label.as_str(), description.as_str(), *on));
-                        }
+            if let Block::Grid(grid) = block {
+                for card in &grid.cards {
+                    if let Card::Plugin { action, name, description, on, .. } = card {
+                        out.push((action, name.as_str(), description.as_str(), *on));
                     }
                 }
-                Block::Grid(grid) => {
-                    for card in &grid.cards {
-                        if let Card::Plugin { action, name, description, on, .. } = card {
-                            out.push((action, name.as_str(), description.as_str(), *on));
-                        }
-                    }
-                }
-                Block::Actions { .. } => {}
             }
         }
         out
@@ -316,7 +347,7 @@ impl Page {
         out
     }
 
-    /// Every line of text in the sections
+    /// Every line of text in the sections and the popup
     pub fn notes(&self) -> impl Iterator<Item = &str> {
         self.items().filter_map(|item| if let Item::Note(text) = item { Some(text.as_str()) } else { None })
     }
@@ -335,8 +366,16 @@ impl Page {
         })
     }
 
-    /// Keeps at most `limit` controls: what comes after the last one kept is dropped, and so are blocks left empty
+    /// Keeps at most `limit` controls. The popup goes first when there are too many; then what comes after the last
+    /// control kept is dropped, and so are blocks left empty.
     pub fn truncate_controls(&mut self, limit: usize) {
+        if self.controls().len() > limit {
+            for block in &mut self.blocks {
+                if let Block::Grid(grid) = block {
+                    grid.popup = None;
+                }
+            }
+        }
         let mut left = limit;
         let mut take = |count: usize| -> bool {
             if left >= count {
@@ -422,19 +461,6 @@ fn ago(millis: u64) -> String {
         60..=1439 => format!("{} h ago", minutes / 60),
         _ => format!("{} days ago", minutes / 1440),
     }
-}
-
-/// `12345` as `12,345`
-fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -551,102 +577,37 @@ fn health(status: Option<&Status>) -> Line {
     }
 }
 
-/// Endcord's own page: how it is doing, what to do with it, and what to do when something is off
-fn endcord(paths: &Paths, catalog: &Catalog, version: &str) -> Page {
-    let rows = tab::plugin_rows(paths);
-    let on: Vec<&tab::PluginRow> = rows.iter().filter(|row| row.enabled).collect();
-    let status = Status::load(paths);
+/// Endcord's own page: what it is, and what to do with it
+fn endcord(paths: &Paths, version: &str) -> Page {
     let header = Header {
-        title: "Endcord".into(),
-        subtitle: format!("{NAME} v{version}"),
-        status: Some(health(status.as_ref())),
-        buttons: vec![button("Reload Plugins", Action::Reload), button("Relaunch Discord", Action::Relaunch { plain: false })],
+        title: NAME.into(),
+        subtitle: format!("v{version}"),
+        status: Some(health(Status::load(paths).as_ref())),
+        buttons: vec![button("Relaunch Discord", Action::Relaunch { plain: false })],
         filters: Vec::new(),
     };
 
-    let name = |id: &str| catalog.get(id).map(|meta| meta.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| prettify(id));
-    let names: Vec<String> = on.iter().take(3).map(|row| name(&row.id)).collect();
-    let plugins_detail = match on.len() {
-        0 => line("None on", Tone::Muted),
-        n if n <= 3 => line(names.join(", "), Tone::Muted),
-        n => line(format!("{} +{}", names.join(", "), n - 3), Tone::Muted),
-    };
-    let counters = status.as_ref().map(|status| status.counters.clone()).unwrap_or_default();
-    let updates = match update::load_check(paths) {
-        Some(check) if check.available => {
-            Card::Stat { label: "Updates".into(), value: check.latest.unwrap_or_default(), detail: line("Ready to install", Tone::Brand) }
-        }
-        Some(check) if check.problem.is_some() => {
-            Card::Stat { label: "Updates".into(), value: "Unknown".into(), detail: line(format!("Check failed {}", ago(check.checked_at)), Tone::Muted) }
-        }
-        Some(check) => {
-            Card::Stat { label: "Updates".into(), value: "Up to date".into(), detail: line(format!("Checked {}", ago(check.checked_at)), Tone::Muted) }
-        }
-        None => Card::Stat { label: "Updates".into(), value: "Not checked".into(), detail: line("", Tone::Muted) },
-    };
-    let overview = Grid {
-        title: "Overview".into(),
-        columns: 3,
-        cards: vec![
-            Card::Stat { label: "Plugins".into(), value: format!("{} / {}", on.len(), rows.len()), detail: plugins_detail },
-            Card::Stat {
-                label: "Gateway events".into(),
-                value: grouped(counters.events),
-                detail: line(format!("{} changed · {} dropped", grouped(counters.replaced), grouped(counters.dropped)), Tone::Muted),
-            },
-            updates,
-        ],
-    };
-
-    let actions = Block::Actions {
-        title: "Quick Actions".into(),
-        buttons: vec![
-            button("Settings Folder", Action::Open(Place::Home)),
-            button("Plugins Folder", Action::Open(Place::Plugins)),
-            button("Log", Action::Open(Place::Log)),
-            button("Source Code", Action::Open(Place::Source)),
-        ],
-    };
+    let mut general = Section::new("General");
+    general.button("Endcord folder", "Plugins, settings and logs.", button("Open", Action::Open(Place::Home)));
+    general.button("Plugins folder", "Put a .js plugin here and it shows up in Plugins.", button("Open", Action::Open(Place::Plugins)));
+    general.button("Reload plugins", "Loads every plugin again without restarting Discord.", button("Reload", Action::Reload));
 
     let mut trouble = Section::new("Troubleshooting");
-    trouble.button("Safe Mode", "Restart Discord without Endcord.", button("Restart Without Endcord", Action::Relaunch { plain: true }));
+    trouble.button("Safe mode", "Restarts Discord without Endcord.", button("Restart", Action::Relaunch { plain: true }));
+    trouble.button("Log", "", button("Open", Action::Open(Place::Log)));
 
     let mut about = Section::new("About");
-    about.button(NAME, "Free and open source.", button("GitHub", Action::Open(Place::Source)));
+    about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
 
-    Page { header, blocks: vec![Block::Grid(overview), actions, Block::Section(trouble), Block::Section(about)] }
+    Page { header, blocks: vec![Block::Section(general), Block::Section(trouble), Block::Section(about)] }
 }
 
-/// One plugin's settings, on a screen of their own
-fn plugin_settings(paths: &Paths, catalog: &Catalog, row: &tab::PluginRow, name: String) -> Page {
-    let meta = catalog.get(&row.id);
-    let header = Header {
-        title: name,
-        subtitle: meta.map(|meta| meta.description.clone()).unwrap_or_default(),
-        status: None,
-        buttons: vec![button("Back", Action::Settings(None))],
-        filters: Vec::new(),
-    };
-    let mut section = Section::new("Settings");
-    section.switch(Action::Plugin(row.id.clone()), "Enabled", "", row.enabled);
-    match meta {
-        Some(meta) if has_options(Some(meta)) => plugin_options(&mut section, paths, &row.id, &meta.settings),
-        _ => section.note("No settings."),
-    }
-    Page { header, blocks: vec![Block::Section(section)] }
-}
-
-/// Every plugin as a card, two to a row, the filter picking which; or one plugin's settings
+/// Every plugin as a card, two to a row, the filter picking which; one plugin's settings can be open over them
 fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let rows = tab::plugin_rows(paths);
     let tagged = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t == tag));
     let name_of =
         |row: &tab::PluginRow| catalog.get(&row.id).map(|meta| meta.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| prettify(&row.id));
-    if let Some(id) = &view.settings
-        && let Some(row) = rows.iter().find(|row| &row.id == id)
-    {
-        return plugin_settings(paths, catalog, row, name_of(row));
-    }
 
     let total = rows.len();
     let enabled = rows.iter().filter(|row| row.enabled).count();
@@ -654,9 +615,9 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let filter = |label: String, which: Filter| Button { label, action: Action::Filter(which), primary: view.filter == which };
     let header = Header {
         title: "Plugins".into(),
-        subtitle: format!("{enabled} of {total} on"),
+        subtitle: String::new(),
         status: None,
-        buttons: vec![button("Open Folder", Action::Open(Place::Plugins))],
+        buttons: Vec::new(),
         filters: vec![
             filter(format!("All {total}"), Filter::All),
             filter(format!("Enabled {enabled}"), Filter::Enabled),
@@ -678,42 +639,43 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     // Plugins that are on first, then popular ones, then by name
     listed.sort_by(|a, b| b.2.enabled.cmp(&a.2.enabled).then(b.0.cmp(&a.0)).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
 
-    let cards: Vec<Card> = listed
-        .into_iter()
-        .map(|(popular, name, row)| {
-            let meta = catalog.get(&row.id);
-            let mut tags = Vec::new();
-            if popular {
-                tags.push(line("POPULAR", Tone::Warning));
-            }
-            if tagged(&row.id, "new") {
-                tags.push(line("NEW", Tone::Good));
-            }
-            if !row.builtin {
-                tags.push(line("YOURS", Tone::Brand));
-            }
-            Card::Plugin {
-                action: Action::Plugin(row.id.clone()),
-                name,
-                description: meta.map(|meta| meta.description.clone()).unwrap_or_default(),
-                on: row.enabled,
-                tags,
-                settings: has_options(meta).then(|| Action::Settings(Some(row.id.clone()))),
-            }
-        })
-        .collect();
-    let title = match view.filter {
-        Filter::All => "Plugins",
-        Filter::Enabled => "Enabled",
-        Filter::Disabled => "Disabled",
-        Filter::Popular => "Popular",
-    };
+    let mut popup = None;
+    let mut cards = Vec::with_capacity(listed.len());
+    for (index, (popular, name, row)) in listed.into_iter().enumerate() {
+        let meta = catalog.get(&row.id);
+        let mut tags = Vec::new();
+        if popular {
+            tags.push(line("POPULAR", Tone::Brand));
+        }
+        if tagged(&row.id, "new") {
+            tags.push(line("NEW", Tone::Good));
+        }
+        if !row.builtin {
+            tags.push(line("YOURS", Tone::Muted));
+        }
+        let open = view.settings.as_deref() == Some(row.id.as_str());
+        if open && let Some(meta) = meta {
+            let mut options = Section::new("");
+            plugin_options(&mut options, paths, &row.id, &meta.settings);
+            popup =
+                Some(Popup { card: index, title: name.clone(), description: meta.description.clone(), close: Action::Settings(None), items: options.items });
+        }
+        cards.push(Card::Plugin {
+            action: Action::Plugin(row.id.clone()),
+            name,
+            description: meta.map(|meta| meta.description.clone()).unwrap_or_default(),
+            on: row.enabled,
+            tags,
+            // The gear of the open plugin closes its settings again
+            settings: has_options(meta).then(|| Action::Settings((!open).then(|| row.id.clone()))),
+        });
+    }
     let block = if cards.is_empty() {
-        let mut empty = Section::new(title);
+        let mut empty = Section::new("");
         empty.note("Nothing here.");
         Block::Section(empty)
     } else {
-        Block::Grid(Grid { title: title.into(), columns: 2, cards })
+        Block::Grid(Grid { title: String::new(), columns: 2, cards, popup })
     };
     Page { header, blocks: vec![block] }
 }
@@ -739,8 +701,8 @@ fn updater(paths: &Paths, version: &str) -> Page {
         filters: Vec::new(),
     };
 
-    let mut updates = Section::new("Updates");
-    updates.switch(Action::AutoUpdate, "Automatically update", "", config.auto_update);
+    let mut updates = Section::new("Settings");
+    updates.switch(Action::AutoUpdate, "Update automatically", "", config.auto_update);
     updates.switch(Action::Prereleases, "Include pre-releases", "", config.prerelease_updates);
     if let Some(problem) = check.and_then(|check| check.problem) {
         updates.note(problem);
@@ -756,7 +718,7 @@ pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: 
     match page {
         "plugins" => plugins(paths, catalog, view),
         "updates" => updater(paths, version),
-        _ => endcord(paths, catalog, version),
+        _ => endcord(paths, version),
     }
 }
 
@@ -829,48 +791,56 @@ mod tests {
         catalog
     }
 
+    fn grid(page: &Page) -> &Grid {
+        page.blocks.iter().find_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None }).expect("a grid of plugins")
+    }
+
     #[test]
     fn the_plugins_page_is_a_grid_of_cards_on_first_then_popular() {
         let paths = scratch("plugins");
         let catalog = hide_typing();
         let mut view = View::default();
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
-        let grid = page.grid("Plugins").unwrap();
-        assert_eq!((grid.columns, grid.cards.len()), (2, BUILTIN.len()));
-        let Card::Plugin { action, name, on, tags, settings, .. } = &grid.cards[0] else { panic!() };
+        assert!(page.header.buttons.is_empty() && page.header.subtitle.is_empty(), "the filters say it all");
+        let cards = &grid(&page).cards;
+        assert_eq!((grid(&page).columns, cards.len()), (2, BUILTIN.len()));
+        let Card::Plugin { action, name, on, tags, settings, .. } = &cards[0] else { panic!() };
         assert_eq!((action, name.as_str(), *on), (&Action::Plugin("hide-typing".into()), "Hide Typing", false), "popular plugins come first");
-        assert_eq!(tags, &vec![line("POPULAR", Tone::Warning)]);
+        assert_eq!(tags, &vec![line("POPULAR", Tone::Brand)]);
         assert_eq!(settings, &Some(Action::Settings(Some("hide-typing".into()))), "a plugin with settings has a gear");
         assert!(page.switches().iter().any(|(_, label, _, _)| *label == "Message Logger"), "unnamed plugins get a name from their id");
         assert_eq!(page.header.filters.iter().filter(|filter| filter.primary).count(), 1, "one filter is in use");
-        assert!(matches!(page.control(0), Some(Control::Button(Action::Open(Place::Plugins)))), "the header's buttons come first");
-        assert!(matches!(page.control(1), Some(Control::Button(Action::Filter(Filter::All)))), "then its filters");
-        assert!(matches!(page.control(5), Some(Control::Button(Action::Settings(Some(_))))), "then a card's gear, left of its switch");
-        assert!(matches!(page.control(6), Some(Control::Switch(Action::Plugin(_)))));
+        assert!(matches!(page.control(0), Some(Control::Button(Action::Filter(Filter::All)))), "the filters come first");
+        assert!(matches!(page.control(4), Some(Control::Button(Action::Settings(Some(_))))), "then a card's gear, left of its switch");
+        assert!(matches!(page.control(5), Some(Control::Switch(Action::Plugin(_)))));
 
         act(&paths, action, true, &mut view).unwrap();
         act(&paths, &Action::Filter(Filter::Enabled), true, &mut view).unwrap();
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
-        let grid = page.grid("Enabled").unwrap();
-        assert_eq!(grid.cards.len(), 1);
-        assert!(matches!(&grid.cards[0], Card::Plugin { on: true, .. }));
-        assert_eq!(page.header.subtitle, format!("1 of {} on", BUILTIN.len()));
+        assert_eq!(grid(&page).cards.len(), 1);
+        assert!(matches!(&grid(&page).cards[0], Card::Plugin { on: true, .. }));
         assert!(page.header.filters[1].primary, "Enabled is the filter in use");
         _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]
-    fn a_plugins_settings_open_on_their_own_screen() {
+    fn a_plugins_settings_open_over_the_cards_in_its_row() {
         let paths = scratch("options");
         let catalog = hide_typing();
         let mut view = View::default();
         act(&paths, &Action::Settings(Some("hide-typing".into())), true, &mut view).unwrap();
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
-        assert_eq!((page.header.title.as_str(), page.header.subtitle.as_str()), ("Hide Typing", "Nobody shows as typing"));
-        assert_eq!(page.header.buttons[0].action, Action::Settings(None), "with a Back button");
-        assert!(page.grid("Plugins").is_none(), "the cards make room for the settings");
-        let section = page.section("Settings").unwrap();
-        assert!(matches!(&section.items[0], Item::Switch { action: Action::Plugin(_), on: false, .. }), "the plugin's own switch comes first");
+        let grid = grid(&page);
+        let popup = grid.popup.as_ref().expect("the settings are open");
+        assert_eq!((popup.card, popup.title.as_str(), popup.description.as_str()), (0, "Hide Typing", "Nobody shows as typing"));
+        assert_eq!(popup.close, Action::Settings(None));
+        assert_eq!(grid.cards.len(), BUILTIN.len(), "the cards stay behind it");
+        let Card::Plugin { settings, .. } = &grid.cards[0] else { panic!() };
+        assert_eq!(settings, &Some(Action::Settings(None)), "the open plugin's gear closes it again");
+        let rows = grid.rows();
+        assert!(rows[0].1.is_some() && rows[1..].iter().all(|(_, popup)| popup.is_none()), "drawn in its card's row");
+        assert!(matches!(page.control(6), Some(Control::Switch(Action::Plugin(_)))), "after the row's second card");
+        assert!(matches!(page.control(7), Some(Control::Button(Action::Settings(None)))), "comes the popup's close button");
 
         let switches = page.switches();
         let flag = switches.iter().find(|(action, ..)| matches!(action, Action::Flag { key, .. } if key == "self")).unwrap();
@@ -896,7 +866,7 @@ mod tests {
         assert!(set_setting(&paths, "../x", "a", json!(1)).is_err());
 
         act(&paths, &Action::Settings(None), true, &mut view).unwrap();
-        assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).grid("Plugins").is_some(), "Back goes back to the cards");
+        assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.iter().all(|block| !matches!(block, Block::Grid(Grid { popup: Some(_), .. }))));
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -923,13 +893,14 @@ mod tests {
     }
 
     #[test]
-    fn the_endcord_page_shows_how_endcord_is_doing() {
+    fn the_endcord_page_is_about_endcord() {
         let paths = scratch("overview");
         let page = build(&paths, "overview", &hide_typing(), "0.1.0", &View::default());
-        assert_eq!(page.header.subtitle, format!("{NAME} v0.1.0"));
+        assert_eq!((page.header.title.as_str(), page.header.subtitle.as_str()), (NAME, "v0.1.0"));
         assert_eq!(page.header.status.as_ref().unwrap().tone, Tone::Muted, "no report from the loader yet");
-        let overview = page.grid("Overview").unwrap();
-        assert_eq!((overview.columns, overview.cards.len()), (3, 3));
+        let titles: Vec<&str> =
+            page.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section.title.as_str()) } else { None }).collect();
+        assert_eq!(titles, ["General", "Troubleshooting", "About"]);
         let actions: Vec<&Action> = page.buttons().into_iter().map(|button| &button.action).collect();
         for wanted in [Action::Reload, Action::Relaunch { plain: false }, Action::Relaunch { plain: true }, Action::Open(Place::Log), Action::Open(Place::Home)]
         {
@@ -937,20 +908,14 @@ mod tests {
         }
         assert_eq!(page.controls().len(), page.buttons().len(), "only buttons on this page");
 
-        tab::set_plugin(&paths, "hide-typing", true).unwrap();
         let status = Status {
             state: "running".into(),
             hooks: vec![crate::HookStatus { name: "gateway.frame".into(), active: true, problem: None }],
-            counters: crate::Counters { frames: 100, events: 12345, replaced: 7, dropped: 1 },
             ..Status::default()
         };
         status.save(&paths).unwrap();
         let page = build(&paths, "overview", &hide_typing(), "0.1.0", &View::default());
         assert_eq!(page.header.status, Some(line("Running", Tone::Good)));
-        let Card::Stat { value, detail, .. } = &page.grid("Overview").unwrap().cards[0] else { panic!() };
-        assert_eq!((value.as_str(), detail.text.as_str()), (format!("1 / {}", BUILTIN.len()).as_str(), "Hide Typing"));
-        let Card::Stat { value, .. } = &page.grid("Overview").unwrap().cards[1] else { panic!() };
-        assert_eq!(value, "12,345");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -960,7 +925,7 @@ mod tests {
         let mut view = View::default();
         for name in ["overview", "plugins", "updates"] {
             let built = build(&paths, name, &Catalog::new(), "0.1.0", &view);
-            assert!(!built.header.title.is_empty() && !built.header.buttons.is_empty() && !built.blocks.is_empty(), "{name}");
+            assert!(!built.header.title.is_empty() && !built.blocks.is_empty(), "{name}");
         }
         let Some(Effect::Open(plugins)) = act(&paths, &Action::Open(Place::Plugins), true, &mut view).unwrap() else { panic!() };
         assert!(std::path::Path::new(&plugins).is_dir(), "the folder is made so there is something to open");
@@ -976,8 +941,8 @@ mod tests {
     fn controls_are_kept_up_to_a_limit() {
         let paths = scratch("truncate");
         let mut page = build(&paths, "plugins", &Catalog::new(), "0.1.0", &View::default());
-        page.truncate_controls(7);
-        assert_eq!(page.controls().len(), 7, "the header's five, then two cards");
+        page.truncate_controls(6);
+        assert_eq!(page.controls().len(), 6, "the four filters, then two cards");
         assert_eq!(page.blocks.len(), 1);
         page.truncate_controls(3);
         assert_eq!(page.controls().len(), 3);
@@ -986,12 +951,8 @@ mod tests {
     }
 
     #[test]
-    fn numbers_and_ids_read_well() {
+    fn ids_read_well() {
         assert_eq!(prettify("message-logger"), "Message Logger");
         assert_eq!(prettify("show_all"), "Show All");
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1000), "1,000");
-        assert_eq!(grouped(1234567), "1,234,567");
     }
 }

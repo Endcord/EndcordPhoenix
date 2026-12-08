@@ -180,8 +180,8 @@ fn every_builtin_loads_with_a_name_and_settings() {
 }
 
 #[test]
-fn the_catalog_has_fifty_plugins_and_fourteen_popular() {
-    assert_eq!(BUILTIN.len(), 50);
+fn the_catalog_has_six_plugins_and_four_popular() {
+    assert_eq!(BUILTIN.len(), 6);
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     let mut popular = 0;
     for builtin in BUILTIN {
@@ -189,7 +189,7 @@ fn the_catalog_has_fifty_plugins_and_fourteen_popular() {
         assert!(!info.category.is_empty(), "{} has a category", builtin.id);
         popular += usize::from(info.tags.iter().any(|tag| tag == "popular"));
     }
-    assert_eq!(popular, 14);
+    assert_eq!(popular, 4);
 }
 
 /// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, one switch
@@ -240,9 +240,12 @@ fn every_builtins_options_show_in_its_settings() {
         }
         actions.extend(switches.iter().map(|(action, ..)| (*action).clone()).filter(|action| matches!(action, Action::Flag { .. } | Action::Choice { .. })));
     }
-    assert_eq!(flags, 99, "every on/off option of the built-ins");
-    assert!(choices >= 18, "nine pick-one options with two choices or more: {choices}");
-    assert_eq!(files, 50, "43 number and 7 text options");
+    let kinds =
+        |kind: &str| catalog.values().flat_map(|meta| meta.settings.as_object().into_iter().flatten()).filter(|(_, setting)| setting["type"] == kind).count();
+    assert_eq!(flags, kinds("boolean"), "every on/off option of the built-ins");
+    assert!(choices >= 2 * kinds("select"), "pick-one options with two choices or more: {choices}");
+    assert_eq!(files, kinds("number") + kinds("string"), "every number and text option");
+    assert!(flags > 0 && files > 0);
 
     // Flip every switch the way Discord would, then hand the files to the engine as the loader does.
     let mut view = View::default();
@@ -330,37 +333,6 @@ fn hide_typing_hides_where_asked() {
 }
 
 #[test]
-fn keyword_filter_folds_or_removes_matches() {
-    let (mut engine, host) = engine_with("keyword-filter");
-    host.sign_in(r#"{"id":"1","username":"me"}"#);
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("1", "2", "spoiler ahead")), Outcome::Pass, "no words, no filter");
-    set(&mut engine, "keyword-filter", "words", json!("Spoiler, leak"));
-    let (_, folded) = json_of(gateway(&mut engine, "MESSAGE_CREATE", message("1", "2", "big SPOILER ahead")));
-    assert_eq!(folded["content"], "-# 🙈 hidden by Keyword Filter");
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "spoilers are words too")), Outcome::Pass, "whole words only");
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("3", "1", "my own spoiler")), Outcome::Pass, "your own messages stay");
-    set(&mut engine, "keyword-filter", "action", json!("remove"));
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("4", "2", "a leak!")), Outcome::Drop);
-    let (event, gone) = json_of(gateway(&mut engine, "MESSAGE_UPDATE", message("5", "2", "edited into a leak")));
-    assert_eq!(event, "MESSAGE_DELETE");
-    assert_eq!(gone, json!({ "id": "5", "channel_id": "100", "guild_id": "200" }));
-}
-
-#[test]
-fn keyword_filter_takes_patterns_and_survives_a_bad_one() {
-    let (mut engine, host) = engine_with("keyword-filter");
-    set(&mut engine, "keyword-filter", "match", json!("regex"));
-    set(&mut engine, "keyword-filter", "words", json!(r"discord\.gg/\w+"));
-    assert!(matches!(gateway(&mut engine, "MESSAGE_CREATE", message("1", "2", "join discord.gg/abc")), Outcome::Replace(_)));
-    set(&mut engine, "keyword-filter", "words", json!("(unclosed"));
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "(unclosed")), Outcome::Pass);
-    assert!(host.logs().iter().any(|line| line.message.contains("isn't a valid pattern")));
-    set(&mut engine, "keyword-filter", "match", json!("anywhere"));
-    set(&mut engine, "keyword-filter", "words", json!("oil"));
-    assert!(matches!(gateway(&mut engine, "MESSAGE_CREATE", message("3", "2", "spoiled")), Outcome::Replace(_)));
-}
-
-#[test]
 fn clear_urls_strips_tracking_params_in_messages_and_embeds() {
     let (mut engine, _host) = engine_with("clear-urls");
     let mut payload = message("1", "2", "see https://example.com/p?id=7&utm_source=x&fbclid=abc#frag and https://ok.test/a");
@@ -370,46 +342,4 @@ fn clear_urls_strips_tracking_params_in_messages_and_embeds() {
     assert_eq!(out["embeds"][0]["url"], "https://example.com/p?id=7", "link previews are cleaned too");
     // a link with nothing to strip passes through untouched
     assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "https://example.com/p?id=7")), Outcome::Pass);
-}
-
-#[test]
-fn zero_width_cleaner_removes_invisible_characters() {
-    let (mut engine, _host) = engine_with("zero-width-cleaner");
-    let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", message("1", "2", "he\u{200b}llo  wor\u{200b}ld")));
-    assert_eq!(out["content"], "hello world");
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "clean text")), Outcome::Pass);
-    set(&mut engine, "zero-width-cleaner", "collapse", json!(false));
-    let (_, spaced) = json_of(gateway(&mut engine, "MESSAGE_CREATE", message("3", "2", "a\u{200b}  b")));
-    assert_eq!(spaced["content"], "a  b", "without collapsing, only the invisible character goes");
-}
-
-#[test]
-fn attachment_hider_hides_the_kinds_you_pick() {
-    let (mut engine, _host) = engine_with("attachment-hider");
-    let mut payload = message("1", "2", "");
-    payload["attachments"] = json!([
-        { "id": "a", "filename": "cat.png", "content_type": "image/png" },
-        { "id": "b", "filename": "notes.pdf", "content_type": "application/pdf" }
-    ]);
-    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", payload.clone()), Outcome::Pass, "nothing is hidden by default");
-    set(&mut engine, "attachment-hider", "images", json!(true));
-    let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", payload));
-    assert_eq!(out["attachments"], json!([{ "id": "b", "filename": "notes.pdf", "content_type": "application/pdf" }]));
-    assert_eq!(out["content"], "-# 📎 attachment hidden");
-}
-
-#[test]
-fn ghost_ping_reports_a_mention_that_disappears() {
-    let (mut engine, host) = engine_with("ghost-ping");
-    host.sign_in(r#"{"id":"1","username":"me"}"#);
-    let mut ping = message("50", "2", "hey <@1>");
-    ping["mentions"] = json!([{ "id": "1", "username": "me" }]);
-    gateway(&mut engine, "MESSAGE_CREATE", ping);
-    assert!(host.toasts().is_empty(), "a mention that stays put is not a ghost ping");
-    gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "50", "channel_id": "100" }));
-    let toasts = host.toasts();
-    assert_eq!(toasts.len(), 1);
-    assert!(toasts[0].1.contains("Ghost ping deleted"), "{}", toasts[0].1);
-    let stored: Value = serde_json::from_str(&host.stored("ghost-ping", Area::Data).unwrap()).unwrap();
-    assert_eq!(stored["ghosts"][0]["content"], "hey <@1>");
 }

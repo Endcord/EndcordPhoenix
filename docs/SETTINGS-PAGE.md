@@ -39,7 +39,7 @@ The walk loops while its byte offset is below `groups × 0x40` and loads the tab
    - the label lookup, which answers our ids with our labels;
    - the section view;
    - the load path.
-4. Gives each row an icon through a relocated copy of the icon-flag table. A flag is an icon's number in Discord's icon set, which is the icon names in alphabetical order (a table of name pointers next to the names: AngleBrackets is 7, Link 0x177, Keyboard 0x170, as the measured flags of Developer, Connected Apps and System say). When those three flags still read so, the rows get AngleBrackets (Endcord), PuzzlePiece 0x1fb (Plugins) and Download 0xa7 (Updater); otherwise they borrow Developer's, Connected Apps' and Registered Games' icons.
+4. Gives each row an icon through a relocated copy of the icon-flag table. A flag is an icon's number in Discord's icon set, which is the icon names in alphabetical order (a table of name pointers next to the names: AngleBrackets is 7, Link 0x177, Keyboard 0x170, as the measured flags of Developer, Connected Apps and System say). When those three flags still read so, the rows get AngleBrackets (Endcord), PuzzlePiece 0x1fa (Plugins) and Download 0xa6 (Updater) (every section's flag names its own icon this way: Account → User, Billing → CreditCard, Registered Games → GameController); otherwise they borrow Developer's, Connected Apps' and Registered Games' icons.
 
 ### Mapped by shape, not by address
 
@@ -128,6 +128,8 @@ All measured on this build (`native_map.rs`); each is checked against the except
 | Button into element | `0x4fbe9e0(out, &Button)` |
 | Clickable | `0x7e6e9b5(out[0x290], id ptr, id len, &SharedString)`; children go in its Div at `+0x188`, its click callback is at `+0x220` |
 | Clickable into element | `0x7941e50(out, &Clickable)` |
+| Deferred into element | `0x51ca910(out, &Deferred)`; a Deferred is `{child: AnyElement, priority: u64}` and is drawn after everything else |
+| a Div's interactivity | `0x78cf370(&Div)`; `+0x4df` is the hitbox behaviour, 1 BlockMouse (Discord's floating layers set it) |
 | Icon into element | `0x73c8980(out, &Icon)`; an Icon is 0x40 bytes: `[0] = 2`, `+0x20` size 3, `+0x28` a theme colour word, `+0x38` the icon's number, `+0x3b = 1` |
 | theme | `0x790c520(&App)`; its colours at `+0x18` (`+0x40` or `+0x10` by the tag at `+0x10`); icons use the word at `+0x6a4` |
 | redraw | `App::notify` `0x798a040(&mut App, entity index, version)` |
@@ -157,8 +159,8 @@ A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`, a Button's c
 
 | Page | Header | Blocks |
 |---|---|---|
-| **Endcord** | version; status from `status.json` (green when every hook is on, red with what is off); **Reload Plugins**, **Relaunch Discord** | **Overview**: plugins on, gateway events, updates. **Quick Actions**: the settings folder, the plugins folder, the log, the source. **Troubleshooting**: Safe Mode. **About** |
-| **Plugins** | plugins on; **Open Folder**; filters All / Enabled / Disabled / Popular | a card per plugin the filter lists, two to a row: on first, then popular, then by name. A card's gear opens the plugin's settings on their own screen: its name and description, **Back**, its switch, a switch per on/off setting, a switch per choice, and a note naming `settings\<id>.json` for a number or text setting |
+| **Endcord** | version; status from `status.json`; **Relaunch Discord** | **General**: Endcord folder, Plugins folder, Reload plugins. **Troubleshooting**: Safe mode, Log. **About**: Source code |
+| **Plugins** | filters All / Enabled / Disabled / Popular | a card per plugin the filter lists, two to a row, on first, then popular, then by name: its name and tags (blue POPULAR, green NEW), a settings gear and its switch, its description. The gear opens a small panel over the cards, in the card's row and just under its title line, with the plugin's name, a close cross, and a switch per on/off setting, a switch per choice, a note naming `settings\<id>.json` for a number or text setting; the cards behind it are dimmed |
 | **Updater** | version; the last check, coloured; **Check for Updates** (runs `endcord-launch --check-update`, which asks GitHub and downloads a newer release for the next start), **What's New** | **Updates**: Automatically update, Include pre-releases, a problem or a staged update |
 
 The filter and the open settings are kept in the loader while Discord runs (`page::View`). **Reload Plugins** sets a flag the watch thread reads on its next tick: it forgets every plugin, so the next sync loads each one again from its file and starts the ones that are on.
@@ -210,4 +212,5 @@ Run these in this order. Use `ENDCORD_CRASH_PROBE=1` for any step that could cra
 
 ## Not done yet
 
-- **Search box and a pop-up settings window.** Discord's text field (`hosted::EditableText`, `SearchBar`, `TextInput`) is bound to a model entity its caller owns (an `Entity<…>` the field reads its text from), and a modal is a view pushed onto Discord's modal stack. Both need Endcord to create entities inside Discord, through `App::new`'s per-type instantiations (`0x7d2e4a0` makes an `EditableTextState` from a boxed builder; keyed state lives in `0xa1bb110`). Until that is measured, plugin settings open on a screen of their own.
+- **Search box.** Discord's text field (`hosted::EditableText`, `SearchBar`, `TextInput`) is bound to a model entity its caller owns (EditableText reads an `Entity<…>` at `+0x228` and checks its TypeId against the constant at `0x130200b0`, used in 398 places), so a search box needs Endcord to create that entity inside Discord through the model's own `App::new` instantiation. `0x7d2e4a0` makes an `EditableTextState` from a boxed builder, and keyed state lives in `0xa1bb110`; the model type itself is still to be named.
+- **A real modal.** Discord's modals are views pushed onto its modal stack, which needs the same entity creation. Plugin settings use the Deferred panel above until then.

@@ -92,7 +92,7 @@ behaviour plugins written and tested against `StandIn`. What is left is the **li
 builder (candidates noted in `docs/HOOKING-NOTES.md`), confirming its calling convention with a first-call argument
 dump, then the loader's detour and `PhoenixHost::api`, so the host can sign a call as the user without the token ever
 reaching JavaScript. That path belongs in `crates/http`, shared with mobile and far from the UI, so it is among the least
-likely to move. Until then the 50 built-ins only use gateway events and local storage; the outgoing plugins (Silent
+likely to move. Until then the built-ins only use gateway events and local storage; the outgoing plugins (Silent
 Typing, No Track, No Reply Mention) are not shipped rather than shipped broken.
 
 ## Phase 4: settings in our own window — retired
@@ -101,7 +101,7 @@ A separate control-panel window (WebView2, tray icon, `Ctrl+Shift+E`) carried En
 drawn inside Discord yet. Once phase 5 put the settings in Discord's own User Settings, the window had no job left and
 was removed (2026-12-05): one place for settings, no second program running, no WebView2 dependency.
 
-The 50 built-ins are in [PLUGINS.md](PLUGINS.md). They were chosen from the plugins Endcord users actually turn on (the
+The built-ins are in [PLUGINS.md](PLUGINS.md); on 2026-12-08 the 50 were cut to the 6 the user keeps, before new ones are added. They were chosen from the plugins Endcord users actually turn on (the
 "popular" 14) plus the common loggers, filters, privacy and data plugins that can be built honestly on the gateway and
 local storage today.
 

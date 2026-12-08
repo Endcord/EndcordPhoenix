@@ -102,7 +102,7 @@ Endcord were not there. A build we do not recognise gets a plain Discord, never 
 
 1. **Done:** runtime, API, sigscan with call-shape locators, the stand-in host, and tests. No client needed.
 2. **Done:** `hook`, `loader`, `launcher`, the gate, the file contract, and the gateway hook.
-   Dropping, replacing and retyping events; 50 built-in plugins. Verified against the real Phoenix build.
+   Dropping, replacing and retyping events; 6 built-in plugins (50 until 2026-12-08). Verified against the real Phoenix build.
 3. **Done, then retired:** a separate control-panel window (WebView2). Its job moved into Discord's own settings
    (phase 5), and the window was removed.
 4. **Next:** the HTTP hook (`ctx.discord.request` and request/response rewriting), which brings back the outgoing half

@@ -72,9 +72,9 @@ pub const ENTRIES: [Entry; 3] = [
     // Developer `</>`
     Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, icon: 0x0007, page: "overview" },
     // Connected Apps; PuzzlePiece
-    Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, icon: 0x01fb, page: "plugins" },
+    Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, icon: 0x01fa, page: "plugins" },
     // Registered Games; Download
-    Entry { label: "Updater", title: "Updater", icon_from: 0x13, icon: 0x00a7, page: "updates" },
+    Entry { label: "Updater", title: "Updater", icon_from: 0x13, icon: 0x00a6, page: "updates" },
 ];
 
 /// Sections whose icons were measured with their numbers in Discord's icon set (the set is the icon names in
@@ -780,7 +780,7 @@ mod tests {
                 "0",
                 &Default::default(),
             );
-            assert_eq!(page.header.title, entry.title, "{} shows its own page", entry.label);
+            assert!(page.header.title.starts_with(entry.title), "{} shows its own page", entry.label);
             assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }
     }

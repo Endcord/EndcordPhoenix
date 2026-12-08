@@ -22,15 +22,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
-use endcord_common::page::{self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Effect, Grid, Header, Item, Page, Section, Tone, View};
+use endcord_common::page::{
+    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Effect, Grid, Header, Item, Page, Popup, Section, Tone, View,
+};
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
 
 use crate::log::Log;
 use crate::native_map::{
-    self, ANY_SIZE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV, CLICKABLE_SIZE,
-    DIV_SIZE, DIVIDER_SIZE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME,
-    TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
+    self, ANY_SIZE, BLOCK_MOUSE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV,
+    CLICKABLE_SIZE, DEFERRED_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SETTINGS, ICON_SIZE,
+    SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG,
+    TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
 };
 use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_target, patch_code, relaunch};
 use crate::settings_map::SettingsMap;
@@ -67,6 +70,26 @@ const ITEM_GAP: f32 = 12.0;
 const CARD_PADDING: f32 = 16.0;
 /// Space between the cards of a grid
 const GRID_GAP: f32 = 12.0;
+/// How strongly the cards behind an open popup show
+const DIMMED: f32 = 0.35;
+/// The popup's width, and how far under the top of its card's row it starts (under the cards' title line)
+const POPUP_WIDTH: f32 = 440.0;
+const POPUP_TOP: f32 = 48.0;
+
+/// How a card is drawn
+#[derive(Default)]
+struct Look {
+    /// Discord's divider between each two items
+    dividers: bool,
+    /// Between the items; 12 px when None
+    gap: Option<f32>,
+    /// An equal share of its row (a grid cell); otherwise it stretches across its column
+    shared: bool,
+    /// Shown faintly, behind a popup
+    dim: bool,
+    /// A fixed width
+    width: Option<f32>,
+}
 /// How strongly secondary text (descriptions, notes) shows
 const MUTED: f32 = 0.7;
 
@@ -150,6 +173,8 @@ struct Builders {
     clickable_into_any: IntoAny,
     icon_into_any: IntoAny,
     theme_of: ThemeOf,
+    interactivity_of: StyleOf,
+    deferred_into_any: IntoAny,
 }
 
 #[repr(C, align(16))]
@@ -211,6 +236,8 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
             clickable_into_any: std::mem::transmute::<usize, IntoAny>(at(24)),
             icon_into_any: std::mem::transmute::<usize, IntoAny>(at(25)),
             theme_of: std::mem::transmute::<usize, ThemeOf>(at(26)),
+            interactivity_of: std::mem::transmute::<usize, StyleOf>(at(27)),
+            deferred_into_any: std::mem::transmute::<usize, IntoAny>(at(28)),
         }
     };
 
@@ -452,7 +479,7 @@ impl Ui<'_> {
             if !header.filters.is_empty() {
                 children.push(self.buttons(&header.filters, true));
             }
-            self.card(children, CARD_PADDING, false, None, false)
+            self.card(children, Look::default())
         }
     }
 
@@ -494,27 +521,33 @@ impl Ui<'_> {
             for item in &section.items {
                 items.extend(self.item(item));
             }
-            let card = self.card(items, CARD_PADDING, true, None, false);
+            let card = self.card(items, Look { dividers: true, ..Look::default() });
             self.titled(&section.title, card)
         }
     }
 
-    /// Cards side by side, `columns` to a row, each the same width; a short last row is filled with empty space
+    /// Cards side by side, `columns` to a row, each the same width; a short last row is filled with empty space. An open
+    /// popup is drawn in the row of the card it belongs to, over the rows, and the cards behind it are dimmed.
     unsafe fn grid(&mut self, grid: &Grid) -> Element {
         unsafe {
             let columns = grid.columns.max(1);
+            let dim = grid.popup.is_some();
             let mut rows = self.column(GRID_GAP);
-            for chunk in grid.cards.chunks(columns) {
+            for (cards, popup) in grid.rows() {
                 let mut row = self.row(GRID_GAP, false);
-                for card in chunk {
-                    let element = self.grid_card(card);
+                for card in cards {
+                    let element = self.grid_card(card, dim);
                     self.push(&mut row, element);
                 }
-                for _ in chunk.len()..columns {
+                for _ in cards.len()..columns {
                     let mut spacer = self.div();
                     share(self.style(&mut spacer));
                     let spacer = self.finish(&mut spacer);
                     self.push(&mut row, spacer);
+                }
+                if let Some(popup) = popup {
+                    let element = self.popup(popup);
+                    self.push(&mut row, element);
                 }
                 let row = self.finish(&mut row);
                 self.push(&mut rows, row);
@@ -524,15 +557,60 @@ impl Ui<'_> {
         }
     }
 
-    /// One card of a grid, taking its share of the row
-    unsafe fn grid_card(&mut self, card: &PageCard) -> Element {
+    /// A plugin's settings as a small panel over the cards: drawn after everything else (Deferred), placed out of the
+    /// row's flow just under the cards' title line, centred, and blocking the mouse for what is under it
+    unsafe fn popup(&mut self, popup: &Popup) -> Element {
+        unsafe {
+            let mut head = self.row(12.0, true);
+            let mut titles = self.column(2.0);
+            share(self.style(&mut titles));
+            self.push(&mut titles, self.text(TEXT_NAME, &popup.title, Tone::Plain));
+            if !popup.description.is_empty() {
+                self.push(&mut titles, self.text(TEXT_SMALL, &popup.description, Tone::Muted));
+            }
+            let titles = self.finish(&mut titles);
+            self.push(&mut head, titles);
+            if let Some(close) = self.icon_button(ICON_CLOSE, "Close") {
+                self.push(&mut head, close);
+            }
+            let mut children = vec![self.finish(&mut head)];
+            for item in &popup.items {
+                children.extend(self.item(item));
+            }
+            let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), ..Look::default() });
+
+            let mut layer = self.row(0.0, false);
+            let style = self.style(&mut layer);
+            set(style, style::POSITION, 1u8);
+            set(style, style::INSET, pixels(POPUP_TOP));
+            set(style, style::INSET + 8, pixels(0.0));
+            set(style, style::INSET + 24, pixels(0.0));
+            set(style, style::JUSTIFY, style::CENTER);
+            *(self.b.interactivity_of)(layer.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE;
+            self.push(&mut layer, card);
+            let mut layer = self.finish(&mut layer);
+
+            let mut deferred = Buf::<DEFERRED_SIZE>::new();
+            std::ptr::copy_nonoverlapping(layer.ptr(), deferred.ptr(), ANY_SIZE);
+            set(deferred.ptr(), ANY_SIZE, 1u64);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.deferred_into_any)(element.ptr(), deferred.ptr(), &LOCATION);
+            element
+        }
+    }
+
+    /// One card of a grid, taking its share of the row; `dim` while a popup is open over the grid
+    unsafe fn grid_card(&mut self, card: &PageCard, dim: bool) -> Element {
         unsafe {
             match card {
                 PageCard::Plugin { name, description, on, tags, settings, .. } => {
-                    // The name and its tags, then the gear and the switch at the end; the description under them
+                    // The name and its tags (wrapping under the name when they don't fit), then the gear and the switch
+                    // at the end; the description under them
                     let mut top = self.row(8.0, true);
-                    let mut title = self.row(8.0, true);
-                    share(self.style(&mut title));
+                    let mut title = self.row(6.0, true);
+                    let style = self.style(&mut title);
+                    share(style);
+                    set(style, style::WRAP, 1u8);
                     self.push(&mut title, self.text(TEXT_NAME, name, Tone::Plain));
                     for tag in tags {
                         let pill = self.pill(&tag.text, tag.tone);
@@ -541,7 +619,7 @@ impl Ui<'_> {
                     let title = self.finish(&mut title);
                     self.push(&mut top, title);
                     if settings.is_some()
-                        && let Some(gear) = self.gear()
+                        && let Some(gear) = self.icon_button(ICON_SETTINGS, "Settings")
                     {
                         self.push(&mut top, gear);
                     }
@@ -556,7 +634,7 @@ impl Ui<'_> {
                     if !description.is_empty() {
                         children.push(self.text(TEXT_SMALL, description, Tone::Muted));
                     }
-                    self.card(children, CARD_PADDING, false, Some(8.0), true)
+                    self.card(children, Look { gap: Some(8.0), shared: true, dim, ..Look::default() })
                 }
                 PageCard::Stat { label, value, detail } => {
                     let children = vec![
@@ -564,7 +642,7 @@ impl Ui<'_> {
                         self.text(TEXT_VALUE, value, Tone::Plain),
                         self.text(TEXT_SMALL, &detail.text, detail.tone),
                     ];
-                    self.card(children, CARD_PADDING, false, Some(4.0), true)
+                    self.card(children, Look { gap: Some(4.0), shared: true, dim, ..Look::default() })
                 }
             }
         }
@@ -574,7 +652,7 @@ impl Ui<'_> {
     unsafe fn actions(&mut self, title: &str, buttons: &[PageButton]) -> Element {
         unsafe {
             let row = self.buttons(buttons, true);
-            let card = self.card(vec![row], CARD_PADDING, false, None, false);
+            let card = self.card(vec![row], Look::default());
             self.titled(title, card)
         }
     }
@@ -653,10 +731,8 @@ impl Ui<'_> {
         element
     }
 
-    /// A themed card holding `items` in a column, `padding` inside, `gap` between them (12 px when None); with
-    /// `dividers`, Discord's divider sits between each two. With `shared`, the card takes an equal share of its row
-    /// (a grid cell); otherwise it stretches across its column.
-    unsafe fn card(&self, items: Vec<Element>, padding: f32, dividers: bool, gap: Option<f32>, shared: bool) -> Element {
+    /// A themed card holding `items` in a column, as `look` says
+    unsafe fn card(&self, items: Vec<Element>, look: Look) -> Element {
         unsafe {
             let mut card = Buf::<CARD_SIZE>::new();
             (self.b.card_new)(card.ptr());
@@ -664,15 +740,22 @@ impl Ui<'_> {
             *base.add(CARD_PADDED) = 1;
             set(base, style::DISPLAY, 1u8);
             set(base, style::DIRECTION, 1u8);
-            let gap = gap.unwrap_or(ITEM_GAP);
+            let gap = look.gap.unwrap_or(ITEM_GAP);
             set(base, style::GAP, pixels(gap));
             set(base, style::GAP + 8, pixels(gap));
-            pad(base, padding);
-            if shared {
+            pad(base, CARD_PADDING);
+            if look.shared {
                 share(base);
             }
+            if look.dim {
+                set(base, style::OPACITY, some(DIMMED));
+            }
+            if let Some(width) = look.width {
+                set(base, style::SIZE, pixels(width));
+                set(base, style::FLEX_SHRINK, some(0.0));
+            }
             for (index, mut item) in items.into_iter().enumerate() {
-                if dividers && index > 0 {
+                if look.dividers && index > 0 {
                     let mut divider = Buf::<DIVIDER_SIZE>::new();
                     (self.b.divider_new)(divider.ptr());
                     let mut element = Buf::<ANY_SIZE>::new();
@@ -768,8 +851,8 @@ impl Ui<'_> {
         }
     }
 
-    /// A gear that opens a plugin's settings: Discord's Settings icon in a Clickable
-    unsafe fn gear(&mut self) -> Option<Element> {
+    /// One of Discord's icons in a Clickable, a button with no text (a plugin's settings gear, a close cross)
+    unsafe fn icon_button(&mut self, icon_id: u16, label: &str) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         // The control is taken first, whatever happens next, so the numbering stays the page's
         let (id, callback_box) = self.control()?;
@@ -781,12 +864,12 @@ impl Ui<'_> {
             set(base, 0, 2u64);
             set(base, ICON_SCALE, 3u32);
             set(base, ICON_COLOR, color);
-            set(base, ICON_ID, ICON_SETTINGS);
+            set(base, ICON_ID, icon_id);
             *base.add(0x3b) = 1;
             let mut icon_element = Buf::<ANY_SIZE>::new();
             (self.b.icon_into_any)(icon_element.ptr(), icon.ptr(), &LOCATION);
 
-            let mut label = self.shared_string("Settings");
+            let mut label = self.shared_string(label);
             let mut clickable = Buf::<CLICKABLE_SIZE>::new();
             (self.b.clickable_new)(clickable.ptr(), id.as_ptr(), id.len(), label.ptr());
             let div = clickable.ptr().add(CLICKABLE_DIV);

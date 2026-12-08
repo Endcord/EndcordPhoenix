@@ -66,6 +66,11 @@ pub const FUNCTIONS: &[(&str, u32, Check)] = &[
     ("icon_into_any", 0x073c_8980, Check::Starts),
     // The theme in use `(&App) -> &ThemeRef` (mana_gpui/src/theme.rs), as Card's render and Party Mode read it
     ("theme_of", 0x0790_c520, Check::Starts),
+    // A Div's Interactivity `(&Div) -> *mut Interactivity`, the arena access next to `style_of`
+    ("interactivity_of", 0x078c_f370, Check::Starts),
+    // gpui::elements::Deferred (`{child: AnyElement, priority}`, drawn after everything else) into AnyElement
+    // `(out, &Deferred)`, as the workspace's drag-and-drop help bar makes one
+    ("deferred_into_any", 0x051c_a910, Check::Starts),
 ];
 
 /// Text variants of mana's Text component: indexes into its typography table (`heading-xs/medium`,
@@ -114,8 +119,15 @@ pub const ICON_SIZE: usize = 0x40;
 pub const ICON_SCALE: usize = 0x20;
 pub const ICON_COLOR: usize = 0x28;
 pub const ICON_ID: usize = 0x38;
-/// Settings (a gear): its number in the icon set, the icon names in alphabetical order
-pub const ICON_SETTINGS: u16 = 0x0224;
+/// Icons by their number in Discord's icon set, the icon names in alphabetical order: Settings (a gear) and XSmall
+pub const ICON_SETTINGS: u16 = 0x0223;
+pub const ICON_CLOSE: u16 = 0x02bb;
+
+/// The Interactivity's hitbox behaviour: 1 is BlockMouse (Discord's floating layers set it), so what is under it gets no
+/// clicks
+pub const HITBOX_BEHAVIOR: usize = 0x4df;
+pub const BLOCK_MOUSE: u8 = 1;
+pub const DEFERRED_SIZE: usize = 0x28;
 /// The theme colour word Party Mode and the quick switcher give their icons
 pub const THEME_ICON_COLOR: usize = 0x6a4;
 
@@ -150,6 +162,14 @@ pub mod style {
     pub const CORNER_RADII: usize = 0x130;
     /// `Option<Fill>`: `0u64` is a solid colour, its `Hsla` at +8, then 0x30 bytes of gradient left zero
     pub const BACKGROUND: usize = 0x150;
+    /// `Option<Position>`: 1 is Absolute
+    pub const POSITION: usize = 0x275;
+    /// `Edges<Option<Length>>` inset: top, right, bottom, left, each `{tag u32 (0 = pixels), f32}`
+    pub const INSET: usize = 0x1c8;
+    /// `Size<Option<Length>>`: width, height
+    pub const SIZE: usize = 0x1e8;
+    /// `Option<JustifyContent>`: 4 is Center
+    pub const JUSTIFY: usize = 0x27c;
 }
 
 /// Every entry's RVA, in `FUNCTIONS` order, once each checks out on `image`
