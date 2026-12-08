@@ -52,6 +52,12 @@ pub fn typed_in(channel: u64) {
     LAST_CHANNEL.store(channel, Ordering::Relaxed);
 }
 
+/// The channel you last typed in, once you have
+pub fn last_channel() -> Option<u64> {
+    let channel = LAST_CHANNEL.load(Ordering::Relaxed);
+    (channel != 0).then_some(channel)
+}
+
 /// What was found: the function, and the offset its hook needs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {

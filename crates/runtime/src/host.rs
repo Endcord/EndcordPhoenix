@@ -80,6 +80,14 @@ pub trait Host: Send + Sync + 'static {
     /// Starts `net.fetch` number `request` (`{ url, method, headers, body }`); the answer goes to `Engine::fetched`.
     /// A host that fetches nothing never answers.
     fn fetch(&self, _plugin: &str, _request: u32, _json: &str) {}
+    /// Plays the sound at an https address, `volume` 0 to 100 (`ui.playSound`); false when it can't
+    fn play_sound(&self, _plugin: &str, _url: &str, _volume: f64) -> bool {
+        false
+    }
+    /// The channel the user last typed in, Endcord's best idea of the one they are looking at
+    fn current_channel(&self) -> Option<String> {
+        None
+    }
     /// Opens an http(s) address in the browser (`ui.open`)
     fn open(&self, _plugin: &str, _url: &str) {}
     /// Sets the client window's title; empty gives it back (`ui.setTitle`)

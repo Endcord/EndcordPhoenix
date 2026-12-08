@@ -32,6 +32,8 @@ struct State {
     held: Vec<String>,
     /// net.fetch calls: (plugin, request number, request JSON)
     fetches: Vec<(String, u32, String)>,
+    sounds: Vec<String>,
+    current_channel: Option<String>,
 }
 
 #[derive(Default)]
@@ -68,6 +70,16 @@ impl StandIn {
 
     pub fn api_calls(&self) -> Vec<(String, ApiRequest)> {
         self.state().api_calls.clone()
+    }
+
+    /// Sounds `ui.playSound` played
+    pub fn sounds(&self) -> Vec<String> {
+        self.state().sounds.clone()
+    }
+
+    /// What `discord.currentChannel()` answers
+    pub fn set_current_channel(&self, channel: &str) {
+        self.state().current_channel = Some(channel.into());
     }
 
     /// Links `ui.open` opened
@@ -169,6 +181,15 @@ impl Host for StandIn {
 
     fn open(&self, _plugin: &str, url: &str) {
         self.state().opened.push(url.into());
+    }
+
+    fn play_sound(&self, _plugin: &str, url: &str, _volume: f64) -> bool {
+        self.state().sounds.push(url.into());
+        true
+    }
+
+    fn current_channel(&self) -> Option<String> {
+        self.state().current_channel.clone()
     }
 
     fn title(&self, _plugin: &str, title: &str) {

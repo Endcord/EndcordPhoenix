@@ -633,6 +633,12 @@ impl Engine {
         native.set("open", Function::new(ctx.clone(), move |url: String| host.open(&plugin, &url))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("sound", Function::new(ctx.clone(), move |url: String, volume: f64| host.play_sound(&plugin, &url, volume))?)?;
+
+        let host = self.host.clone();
+        native.set("currentChannel", Function::new(ctx.clone(), move || host.current_channel())?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("fetch", Function::new(ctx.clone(), move |request: u32, json: String| host.fetch(&plugin, request, &json))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());

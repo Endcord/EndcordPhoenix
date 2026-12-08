@@ -190,6 +190,8 @@
                     const json = native.me();
                     return json ? JSON.parse(json) : null;
                 },
+                // The channel you last typed in: Endcord's best idea of the one you're looking at
+                currentChannel: () => native.currentChannel() ?? null,
                 request: request => new Promise((resolve, reject) => {
                     try {
                         resolve(JSON.parse(native.api(JSON.stringify(request))));
@@ -214,6 +216,7 @@
             ui: Object.freeze({
                 toast: message => native.toast(String(message)),
                 open: url => native.open(String(url)),
+                playSound: (url, volume = 100) => native.sound(String(url), Number(volume) || 0),
                 setTitle: title => {
                     running("ui.setTitle");
                     titled = title !== null && title !== undefined && String(title) !== "";

@@ -151,7 +151,14 @@ pub fn open_link(url: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) || url.len() > 2000 || url.chars().any(char::is_control) {
+    let scheme = lower.split(':').next().unwrap_or_default();
+    // An app's own link (HopOn opens a game launcher's); never a file, a script or a shell location
+    let app_link = lower.contains(':')
+        && scheme.len() > 1
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        && !scheme.starts_with("ms-")
+        && !["file", "javascript", "vbscript", "data", "shell", "search-ms", "search", "res", "about", "mk", "its", "mhtml", "hcp", "help", "jar"].contains(&scheme);
+    if !app_link || url.len() > 2000 || url.chars().any(char::is_control) {
         return false;
     }
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();

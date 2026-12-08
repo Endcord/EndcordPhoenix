@@ -111,6 +111,23 @@ impl Host for PhoenixHost {
         let _ = (plugin, request, json);
     }
 
+    fn play_sound(&self, _plugin: &str, url: &str, volume: f64) -> bool {
+        #[cfg(windows)]
+        return crate::sound::play(url, volume);
+        #[cfg(not(windows))]
+        {
+            let _ = (url, volume);
+            false
+        }
+    }
+
+    fn current_channel(&self) -> Option<String> {
+        #[cfg(windows)]
+        return crate::serde_hooks::last_channel().map(|channel| channel.to_string());
+        #[cfg(not(windows))]
+        None
+    }
+
     fn open(&self, plugin: &str, url: &str) {
         #[cfg(windows)]
         if !crate::window::open_link(url) {

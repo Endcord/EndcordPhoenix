@@ -345,6 +345,7 @@ fn init() -> Result<(), ()> {
     // SAFETY: as above.
     unsafe { crate::serde_hooks::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     pets::set_cache(paths.cache());
+    crate::sound::set_cache(paths.cache());
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };
     if hooks.is_empty() {

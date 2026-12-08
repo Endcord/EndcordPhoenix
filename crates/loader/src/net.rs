@@ -79,6 +79,21 @@ impl Drop for Handle {
 }
 
 fn run(request: &Request) -> Answer {
+    match run_bytes(request) {
+        Ok((status, bytes)) => Answer::Done { status, body: String::from_utf8_lossy(&bytes).into_owned() },
+        Err(error) => Answer::Failed(error),
+    }
+}
+
+/// A GET of `url` on this thread, as bytes (sounds); only https
+pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
+    if !url.to_ascii_lowercase().starts_with("https://") {
+        return Err("only https:// addresses are fetched".into());
+    }
+    run_bytes(&Request { url: url.to_owned(), method: "GET".into(), headers: Vec::new(), body: None })
+}
+
+fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
     let url = wide(&request.url);
     let mut host = vec![0u16; 256];
     let mut path = vec![0u16; 4096];
@@ -92,7 +107,7 @@ fn run(request: &Request) -> Answer {
     parts.lpszExtraInfo = extra.as_mut_ptr();
     parts.dwExtraInfoLength = extra.len() as u32;
     if unsafe { WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts) } == 0 {
-        return Answer::Failed("not an address".into());
+        return Err("not an address".into());
     }
     host.truncate(parts.dwHostNameLength as usize);
     host.push(0);
@@ -103,20 +118,20 @@ fn run(request: &Request) -> Answer {
     let agent = wide("EndcordPhoenix");
     let session = Handle(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0) });
     if session.0.is_null() {
-        return Answer::Failed("WinHTTP didn't open".into());
+        return Err("WinHTTP didn't open".into());
     }
     let timeout = Duration::from_secs(15).as_millis() as i32;
     unsafe { WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout) };
     let connection = Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0) });
     if connection.0.is_null() {
-        return Answer::Failed("couldn't connect".into());
+        return Err("couldn't connect".into());
     }
     let method = wide(&request.method.to_ascii_uppercase());
     let handle = Handle(unsafe {
         WinHttpOpenRequest(connection.0, method.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE)
     });
     if handle.0.is_null() {
-        return Answer::Failed("couldn't open the request".into());
+        return Err("couldn't open the request".into());
     }
     let mut headers = String::new();
     for (name, value) in &request.headers {
@@ -141,7 +156,7 @@ fn run(request: &Request) -> Answer {
         )
     };
     if sent == 0 || unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
-        return Answer::Failed("no answer".into());
+        return Err("no answer".into());
     }
     let mut status: u32 = 0;
     let mut size = std::mem::size_of::<u32>() as u32;
@@ -160,17 +175,17 @@ fn run(request: &Request) -> Answer {
     loop {
         let mut read: u32 = 0;
         if unsafe { WinHttpReadData(handle.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read) } == 0 {
-            return Answer::Failed("the answer broke off".into());
+            return Err("the answer broke off".into());
         }
         if read == 0 {
             break;
         }
         bytes.extend_from_slice(&chunk[..read as usize]);
         if bytes.len() > MOST {
-            return Answer::Failed("the answer is too big".into());
+            return Err("the answer is too big".into());
         }
     }
-    Answer::Done { status: status as u16, body: String::from_utf8_lossy(&bytes).into_owned() }
+    Ok((status as u16, bytes))
 }
 
 #[cfg(test)]

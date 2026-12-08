@@ -35,6 +35,8 @@ pub mod serde_hooks;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
+mod sound;
+#[cfg(windows)]
 pub mod typing;
 #[cfg(windows)]
 mod window;
