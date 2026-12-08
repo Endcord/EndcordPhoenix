@@ -137,14 +137,17 @@ fn the_serde_sites_are_found_by_their_shapes() {
     let sites = endcord::serde_hooks::derive(&index);
     println!("{sites:#x?}");
     let (message, voice, profile) = (sites.message.expect("message"), sites.voice.expect("voice"), sites.profile.expect("profile"));
+    let attachment = sites.attachment.expect("attachment");
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
         // Measured by hand on this build: the body's `content` String, `VoiceStateUpdate.self_mute`, and the profile
         // parser `(out, bytes, len)`
         assert_eq!((message.begin, message.offset), (0x648b3e0, 0xe0));
         assert_eq!((voice.begin, voice.offset), (0xdb530f0, 0x58));
         assert_eq!(profile.begin, 0xf396dbc);
+        // An attachment's `filename` String, with `uploaded_filename` right after it
+        assert_eq!((attachment.begin, attachment.offset), (0x648b1c0, 0x28));
     }
-    for site in [message, voice, profile] {
+    for site in [message, voice, profile, attachment] {
         assert!(endcord_hook::plan(image.read(site.begin, (site.end - site.begin) as usize).unwrap(), 0x1000).is_ok(), "{:#x} can be hooked", site.begin);
     }
 }

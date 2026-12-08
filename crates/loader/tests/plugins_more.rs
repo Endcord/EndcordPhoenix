@@ -1,0 +1,270 @@
+//! More built-ins against the stand-in client: files, keys, the title, profiles, and messages both ways.
+
+use std::sync::Arc;
+
+use endcord_common::BUILTIN;
+use endcord_runtime::{Engine, Level, Options, Outcome, StandIn};
+use serde_json::{Value, json};
+
+fn with(ids: &[&str]) -> (Engine, Arc<StandIn>) {
+    let host = StandIn::new();
+    host.sign_in(r#"{"id":"1","username":"me","global_name":"Me"}"#);
+    let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+    for id in ids {
+        let source = BUILTIN.iter().find(|builtin| builtin.id == *id).unwrap_or_else(|| panic!("{id} is built in")).source;
+        engine.load(id, source).unwrap_or_else(|error| panic!("{id}: {error}"));
+        engine.start(id).unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
+    (engine, host)
+}
+
+fn set(engine: &mut Engine, id: &str, key: &str, value: Value) {
+    engine.set_setting(id, key, &value.to_string()).unwrap();
+}
+
+fn changed(outcome: Outcome) -> Value {
+    match outcome {
+        Outcome::Replace(json) => serde_json::from_str(&json).unwrap(),
+        other => panic!("expected a change, got {other:?}"),
+    }
+}
+
+fn event(engine: &mut Engine, name: &str, payload: Value) -> Outcome {
+    engine.gateway(name, &payload.to_string())
+}
+
+/// What a message is sent as, if a plugin changed it
+fn send(engine: &mut Engine, content: &str) -> Option<String> {
+    let request = json!({ "method": "POST", "path": "/channels/5/messages", "query": {}, "body": { "content": content } });
+    match engine.request(&request.to_string()) {
+        Outcome::Replace(json) => serde_json::from_str::<Value>(&json).unwrap()["body"]["content"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn received(engine: &mut Engine, content: &str) -> Option<String> {
+    let message = json!({
+        "id": "900", "channel_id": "100", "guild_id": "200", "content": content, "type": 0,
+        "author": { "id": "2", "username": "friend", "global_name": "Friend" }, "mentions": [], "attachments": [], "embeds": []
+    });
+    match event(engine, "MESSAGE_CREATE", message) {
+        Outcome::Replace(json) => serde_json::from_str::<Value>(&json).unwrap()["content"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn profile(engine: &mut Engine, user: &str, user_profile: Value) -> Outcome {
+    let response = json!({
+        "status": 200,
+        "body": { "user": { "id": user, "username": "someone" }, "user_profile": user_profile, "badges": [] },
+        "request": { "method": "GET", "path": format!("/users/{user}/profile") }
+    });
+    engine.response(&response.to_string())
+}
+
+fn no_errors(host: &StandIn) {
+    let errors: Vec<_> = host.logs().into_iter().filter(|line| line.level == Level::Error).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn files_go_out_under_another_name() {
+    let (mut engine, host) = with(&["anonymise-file-names"]);
+    let rename = |engine: &mut Engine, name: &str| match event(engine, "@send:ATTACHMENT", json!({ "filename": name, "uploaded_filename": "abc/x" })) {
+        Outcome::Replace(json) => Some(serde_json::from_str::<Value>(&json).unwrap()["filename"].as_str().unwrap().to_owned()),
+        _ => None,
+    };
+    let random = rename(&mut engine, "holiday photo.png").unwrap();
+    assert!(random.len() == 11 && random.ends_with(".png") && random[..7].chars().all(|c| "0123456789bdfhjkmnpqrstvwxz".contains(c)), "{random}");
+    assert!(rename(&mut engine, "backup.tar.gz").unwrap().ends_with(".tar.gz"), "a .tar.* extension stays whole");
+    assert_eq!(rename(&mut engine, "README").unwrap().len(), 7, "no extension");
+    set(&mut engine, "anonymise-file-names", "method", json!(1));
+    assert_eq!(rename(&mut engine, "me.jpeg").as_deref(), Some("image.jpeg"));
+    set(&mut engine, "anonymise-file-names", "method", json!(2));
+    let stamped = rename(&mut engine, "me.jpeg").unwrap();
+    assert!(stamped.ends_with(".jpeg") && stamped.trim_end_matches(".jpeg").parse::<u64>().unwrap() > 1_700_000_000_000);
+    set(&mut engine, "anonymise-file-names", "anonymiseByDefault", json!(false));
+    assert_eq!(rename(&mut engine, "me.jpeg"), None);
+    no_errors(&host);
+}
+
+#[test]
+fn f1_is_held_back_while_no_f1_runs() {
+    let (mut engine, host) = with(&["no-f1"]);
+    assert_eq!(host.held(), ["F1"]);
+    engine.stop("no-f1").unwrap();
+    assert!(host.held().is_empty(), "given back when it stops");
+}
+
+#[test]
+fn the_window_title_is_yours() {
+    let (mut engine, host) = with(&["title"]);
+    assert_eq!(host.title(), "Endcord");
+    set(&mut engine, "title", "title", json!("My Discord"));
+    assert_eq!(host.title(), "My Discord");
+    engine.stop("title").unwrap();
+    assert_eq!(host.title(), "", "Discord's own title back");
+}
+
+#[test]
+fn files_in_age_restricted_channels_arrive_as_spoilers() {
+    let (mut engine, host) = with(&["blur-nsfw"]);
+    event(&mut engine, "GUILD_CREATE", json!({ "id": "200", "channels": [{ "id": "100", "name": "nsfw", "nsfw": true }, { "id": "101", "name": "general" }] }));
+    let post = |channel: &str| {
+        json!({ "id": "9", "channel_id": channel, "guild_id": "200", "content": "", "author": { "id": "2" },
+                "attachments": [{ "id": "7", "filename": "cat.png", "url": "https://cdn.example/cat.png" }, { "id": "8", "filename": "SPOILER_dog.png", "flags": 4 }] })
+    };
+    let out = changed(event(&mut engine, "MESSAGE_CREATE", post("100")));
+    assert_eq!(out["attachments"][0]["filename"], "SPOILER_cat.png");
+    assert_eq!(out["attachments"][0]["flags"], 8);
+    assert_eq!((out["attachments"][1]["filename"].clone(), out["attachments"][1]["flags"].clone()), (json!("SPOILER_dog.png"), json!(12)));
+    assert_eq!(event(&mut engine, "MESSAGE_CREATE", post("101")), Outcome::Pass);
+    event(&mut engine, "THREAD_CREATE", json!({ "id": "102", "parent_id": "100", "guild_id": "200" }));
+    assert!(matches!(event(&mut engine, "MESSAGE_CREATE", post("102")), Outcome::Replace(_)), "a thread in it too");
+    event(&mut engine, "CHANNEL_UPDATE", json!({ "id": "100", "name": "nsfw", "nsfw": false }));
+    assert_eq!(event(&mut engine, "MESSAGE_CREATE", post("100")), Outcome::Pass, "not age-restricted any more");
+    no_errors(&host);
+}
+
+#[test]
+fn other_peoples_profile_themes_go_away() {
+    let (mut engine, host) = with(&["no-profile-themes"]);
+    let out = changed(profile(&mut engine, "2", json!({ "bio": "hi", "theme_colors": [1, 2] })));
+    assert_eq!(out["body"]["user_profile"]["theme_colors"], Value::Null);
+    assert_eq!(out["body"]["user_profile"]["bio"], "hi");
+    assert_eq!(profile(&mut engine, "1", json!({ "theme_colors": [1, 2] })), Outcome::Pass, "yours stays");
+    assert_eq!(profile(&mut engine, "2", json!({ "bio": "plain" })), Outcome::Pass);
+    no_errors(&host);
+}
+
+#[test]
+fn colours_hidden_in_a_bio_become_its_theme() {
+    let (mut engine, host) = with(&["fake-profile-themes"]);
+    set(&mut engine, "fake-profile-themes", "primary", json!("red"));
+    engine.action("fake-profile-themes", "copy");
+    assert!(host.copied().is_empty(), "not a colour");
+    set(&mut engine, "fake-profile-themes", "primary", json!("#ff0000"));
+    set(&mut engine, "fake-profile-themes", "accent", json!("00ff00"));
+    engine.action("fake-profile-themes", "copy");
+    let hidden = host.copied()[0].clone();
+    let expected: String = std::iter::once(' ').chain("[#ff0000,#00ff00]".chars().map(|c| char::from_u32(c as u32 + 0xe0000).unwrap())).collect();
+    assert_eq!(hidden, expected, "Endcord's 3y3 text");
+    let out = changed(profile(&mut engine, "2", json!({ "bio": format!("about me{hidden}") })));
+    assert_eq!(out["body"]["user_profile"]["theme_colors"], json!([0xff0000, 0x00ff00]));
+    assert_eq!(out["body"]["premium_type"], 2);
+    assert_eq!(profile(&mut engine, "2", json!({ "bio": format!("x{hidden}"), "theme_colors": [5, 6] })), Outcome::Pass, "Nitro colours first");
+    set(&mut engine, "fake-profile-themes", "nitroFirst", json!(false));
+    assert_eq!(changed(profile(&mut engine, "2", json!({ "bio": format!("x{hidden}"), "theme_colors": [5, 6] })))["body"]["user_profile"]["theme_colors"], json!([0xff0000, 0x00ff00]));
+    no_errors(&host);
+}
+
+#[test]
+fn tone_indicators_are_spelled_out() {
+    let (mut engine, host) = with(&["tone-indicators"]);
+    assert_eq!(received(&mut engine, "that was a joke /j").as_deref(), Some("that was a joke /j (Joking)"));
+    assert_eq!(received(&mut engine, "/SRS question, /gq!").as_deref(), Some("/SRS (Serious) question, /gq (Genuine Question)!"));
+    assert_eq!(received(&mut engine, "s/find/replace"), None, "not sed");
+    assert_eq!(received(&mut engine, "`/j` in code"), None);
+    assert_eq!(received(&mut engine, "/jk"), None);
+    set(&mut engine, "tone-indicators", "customIndicators", json!("jk=Just Kidding; srs=Super Serious"));
+    assert_eq!(received(&mut engine, "/jk /srs").as_deref(), Some("/jk (Just Kidding) /srs (Super Serious)"));
+    set(&mut engine, "tone-indicators", "prefix", json!("*"));
+    assert_eq!(received(&mut engine, "ok *j").as_deref(), Some("ok *j (Joking)"));
+    no_errors(&host);
+}
+
+#[test]
+fn usernames_show_next_to_nicknames() {
+    let (mut engine, host) = with(&["show-me-your-name"]);
+    event(&mut engine, "READY", json!({ "relationships": [{ "id": "3", "type": 1, "nickname": "Buddy" }] }));
+    let post = |author: Value, nick: Option<&str>| {
+        json!({ "id": "9", "channel_id": "100", "guild_id": "200", "content": "hi", "author": author, "member": { "nick": nick, "roles": [] } })
+    };
+    let friend = json!({ "id": "2", "username": "friend", "global_name": "Friend" });
+    let nick = |outcome: Outcome| changed(outcome)["member"]["nick"].as_str().unwrap().to_owned();
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(friend.clone(), Some("Nicky")))), "friend Nicky");
+    assert_eq!(event(&mut engine, "MESSAGE_CREATE", post(friend.clone(), None)), Outcome::Pass, "Friend is friend");
+    set(&mut engine, "show-me-your-name", "mode", json!("nick-user"));
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(friend.clone(), Some("Nicky")))), "Nicky friend");
+    set(&mut engine, "show-me-your-name", "mode", json!("user"));
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(friend.clone(), Some("Nicky")))), "friend");
+    set(&mut engine, "show-me-your-name", "mode", json!("user-nick"));
+    set(&mut engine, "show-me-your-name", "displayNames", json!(true));
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(friend.clone(), Some("Nicky")))), "Friend Nicky");
+    set(&mut engine, "show-me-your-name", "displayNames", json!(false));
+    let pal = json!({ "id": "3", "username": "pal" });
+    assert_eq!(event(&mut engine, "MESSAGE_CREATE", post(pal.clone(), None)), Outcome::Pass, "friend nicknames are for DMs by default");
+    set(&mut engine, "show-me-your-name", "friendNicknames", json!("always"));
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(pal.clone(), Some("Server")))), "pal Buddy");
+    set(&mut engine, "show-me-your-name", "friendNicknames", json!("fallback"));
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(pal.clone(), Some("Server")))), "pal Server");
+    assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(pal, None))), "pal Buddy");
+    let dm = json!({ "id": "9", "channel_id": "400", "content": "hi", "author": friend });
+    assert_eq!(event(&mut engine, "MESSAGE_CREATE", dm), Outcome::Pass, "DMs keep Phoenix's names");
+    no_errors(&host);
+}
+
+#[test]
+fn text_replace_rules_change_what_you_send() {
+    let (mut engine, host) = with(&["text-replace"]);
+    assert_eq!(send(&mut engine, "brb"), None, "no rules yet");
+    set(&mut engine, "text-replace", "stringRules", json!("brb => be right back ;; idk => I don't know => ?"));
+    assert_eq!(send(&mut engine, "brb, idk").as_deref(), Some("be right back, idk"), "idk only with a question mark");
+    assert_eq!(send(&mut engine, "idk?").as_deref(), Some("I don't know?"));
+    set(&mut engine, "text-replace", "regexRules", json!("/(\\d+)c\\b/g => $1°C"));
+    assert_eq!(send(&mut engine, "it is 20c, then 25c").as_deref(), Some("it is 20°C, then 25°C"));
+    set(&mut engine, "text-replace", "stringRules", json!(r#"[{"find":"hi","replace":"hello\\nthere","onlyIfIncludes":""}]"#));
+    assert_eq!(send(&mut engine, "hi").as_deref(), Some("hello\nthere"), "Endcord's rules as JSON, \\n as a new line");
+    set(&mut engine, "text-replace", "regexRules", json!("/(unclosed/ => x"));
+    send(&mut engine, "anything");
+    assert!(host.logs().iter().any(|line| line.message.contains("Invalid regex")));
+}
+
+#[test]
+fn times_in_backticks_become_timestamps() {
+    let (mut engine, host) = with(&["send-timestamps"]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let sent = send(&mut engine, "meet at `18:30` or `6:30 PM`").unwrap();
+    let stamps: Vec<i64> = sent.split("<t:").skip(1).map(|part| part.split(':').next().unwrap().parse().unwrap()).collect();
+    assert_eq!(stamps.len(), 2, "{sent}");
+    assert_eq!(stamps[0], stamps[1], "18:30 is 6:30 PM");
+    assert!(stamps[0] > now && stamps[0] <= now + 86400 && stamps[0] % 60 == 0, "the next 18:30");
+    assert!(sent.starts_with("meet at <t:") && sent.ends_with(":t>"));
+    assert_eq!(send(&mut engine, "`25:00` and 18:30"), None, "not a time, or not in backticks");
+    let made = engine.command_text("/timestamp 2026-12-24 18:00 R", r#"{"channelId":"5"}"#).unwrap();
+    let at: i64 = made.trim_start_matches("<t:").trim_end_matches(":R>").parse().unwrap();
+    assert!((at - 1798135200).abs() <= 14 * 3600, "18:00 on the 24th in your own time zone: {made}");
+    assert!(engine.command_text("/timestamp 2026-12-24", r#"{"channelId":"5"}"#).unwrap().ends_with('>'));
+    assert_eq!(engine.command_text("/timestamp next week", r#"{"channelId":"5"}"#), None);
+    set(&mut engine, "send-timestamps", "replaceMessageContents", json!(false));
+    assert_eq!(send(&mut engine, "`18:30`"), None);
+    no_errors(&host);
+}
+
+#[test]
+fn encrypted_messages_match_endcords_and_read_back() {
+    // Made by Endcord's own EncryptedMessage (technique 5, then 399)
+    let endcord = "\u{200b}\u{200c}\u{200d}bc7f78a4\u{2465}5543\u{2469}91b9cbc23261a66d\u{2463}b854\u{2467}9f3c0a\u{2467}3f\u{246a}f6a708\u{2461}0b5c09\u{2465}053da8\u{2461}";
+    let (mut engine, host) = with(&["encrypted-message"]);
+    assert_eq!(send(&mut engine, "hello there, çağrı 🔐"), None, "off by default");
+    set(&mut engine, "encrypted-message", "encrypt", json!(true));
+    set(&mut engine, "encrypted-message", "technique", json!(5));
+    assert_eq!(send(&mut engine, "hello there, çağrı 🔐").as_deref(), Some(endcord));
+    set(&mut engine, "encrypted-message", "technique", json!(399));
+    assert_eq!(send(&mut engine, "x").as_deref(), Some("\u{200b}\u{200c}\u{200d}59a4a8cc"));
+    assert_eq!(received(&mut engine, endcord).as_deref(), Some(format!("{endcord}\nhello there, çağrı 🔐\n-# (decrypted, technique 5)").as_str()));
+    assert_eq!(received(&mut engine, "\u{200b}\u{200c}\u{200d}zz"), None, "not one of ours");
+    let long = "a".repeat(1500);
+    assert_eq!(send(&mut engine, &long).as_deref(), Some(""), "too long: held back");
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("too long to encrypt")));
+    set(&mut engine, "encrypted-message", "decryptIncoming", json!(false));
+    assert_eq!(received(&mut engine, endcord), None);
+    no_errors(&host);
+
+    let (mut engine, _) = with(&["encrypted-message", "zero-width-sanitizer"]);
+    set(&mut engine, "encrypted-message", "encrypt", json!(true));
+    set(&mut engine, "encrypted-message", "technique", json!(5));
+    assert_eq!(send(&mut engine, "hello there, çağrı 🔐").as_deref(), Some(endcord), "ZeroWidthSanitizer leaves the mark");
+    set(&mut engine, "encrypted-message", "encrypt", json!(false));
+    assert_eq!(send(&mut engine, "\u{200b}\u{200c}\u{200d}hi").as_deref(), Some("hi"), "but not a mark with nothing encrypted after it");
+}

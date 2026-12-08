@@ -1,4 +1,4 @@
-//! Three places where Phoenix turns data into JSON or JSON into data, hooked so plugins can change what goes out and
+//! Four places where Phoenix turns data into JSON or JSON into data, hooked so plugins can change what goes out and
 //! what comes in, the way Endcord's plugins change Discord's requests and answers:
 //!
 //! - **A message you send.** The `Serialize` impl of the create-message body (the one function that writes
@@ -9,6 +9,9 @@
 //! - **Your voice state.** The `Serialize` impl of the gateway's `VoiceStateUpdate` (op 4). Its `self_mute` is a byte
 //!   at an offset read the same way; plugins see `@send:VOICE_STATE_UPDATE` (`ctx.gateway.onSend`) with
 //!   `{ self_mute, self_deaf, self_video }`, and a changed `self_mute` goes out for that one call.
+//! - **A file you send.** The `Serialize` impl of a message's attachment (`filename`, `uploaded_filename`, `is_spoiler`,
+//!   …). Its `filename` is a `String` at an offset read the same way; plugins see `@send:ATTACHMENT` with
+//!   `{ filename, uploaded_filename }`, and a changed `filename` is the name the file is posted under, lent for the call.
 //! - **A profile you open.** The function that parses `GET /users/{id}/profile`'s body (`(out, bytes, len)`, found as
 //!   the caller of the caller of `deserialize_struct("UserProfile", …)`). Plugins see it through `http.onResponse`, and
 //!   a changed body is what Discord parses.
@@ -44,6 +47,8 @@ static CONTENT_OFFSET: AtomicU32 = AtomicU32::new(0);
 static VOICE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SELF_MUTE_OFFSET: AtomicU32 = AtomicU32::new(0);
 static PROFILE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static ATTACHMENT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static FILENAME_OFFSET: AtomicU32 = AtomicU32::new(0);
 
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
@@ -71,6 +76,7 @@ pub struct Sites {
     pub message: Option<Site>,
     pub voice: Option<Site>,
     pub profile: Option<Site>,
+    pub attachment: Option<Site>,
 }
 
 fn instructions(image: &Image<'_>, function: &Function) -> Vec<Instruction> {
@@ -181,9 +187,30 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
     Some(Site { begin: entry.begin, end: entry.end, offset: 0 })
 }
 
+/// A message attachment's serializer, and where its `filename` is: the one function that writes `filename`,
+/// `uploaded_filename` (the String right after it) and `is_spoiler`
+fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
+    let image = index.image();
+    let (xrefs, _) = index.get();
+    let found: Vec<(Function, u32)> = xrefs
+        .functions_using_str(image, "uploaded_filename")
+        .into_iter()
+        .filter(|function| !function.guessed)
+        .filter_map(|function| {
+            let code = instructions(image, &function);
+            let filename = field_offset(image, &code, "filename")?;
+            let uploaded = field_offset(image, &code, "uploaded_filename")?;
+            field_offset(image, &code, "is_spoiler")?;
+            (uploaded == filename + 24).then_some((function, filename))
+        })
+        .collect();
+    let [(function, offset)] = found[..] else { return None };
+    Some(Site { begin: function.begin, end: function.end, offset })
+}
+
 /// Every site this build has
 pub fn derive(index: &LazyIndex<'_, '_>) -> Sites {
-    Sites { message: derive_message(index), voice: derive_voice(index), profile: derive_profile(index) }
+    Sites { message: derive_message(index), voice: derive_voice(index), profile: derive_profile(index), attachment: derive_attachment(index) }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,7 +224,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn heads(image: &Image<'_>, sites: &Sites) -> Vec<String> {
-    [sites.message, sites.voice, sites.profile].iter().map(|site| site.and_then(|site| image.read(site.begin, HEAD)).map(hex).unwrap_or_default()).collect()
+    [sites.message, sites.voice, sites.profile, sites.attachment].iter().map(|site| site.and_then(|site| image.read(site.begin, HEAD)).map(hex).unwrap_or_default()).collect()
 }
 
 fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites {
@@ -225,10 +252,11 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let sites = locate(index, fingerprint, paths);
     // (status name, site, detour, where the trampoline goes, where the offset goes)
     type Plan<'a> = (&'a str, Option<Site>, usize, &'a AtomicUsize, Option<&'a AtomicU32>);
-    let plan: [Plan<'_>; 3] = [
+    let plan: [Plan<'_>; 4] = [
         ("client.send_message", sites.message, message_detour as *const () as usize, &MESSAGE_ORIGINAL, Some(&CONTENT_OFFSET)),
         ("gateway.voice_state", sites.voice, voice_detour as *const () as usize, &VOICE_ORIGINAL, Some(&SELF_MUTE_OFFSET)),
         ("http.user_profile", sites.profile, profile_detour as *const () as usize, &PROFILE_ORIGINAL, None),
+        ("client.send_attachment", sites.attachment, attachment_detour as *const () as usize, &ATTACHMENT_ORIGINAL, Some(&FILENAME_OFFSET)),
     ];
     for (name, site, detour, original, offset) in plan {
         let Some(site) = site else {
@@ -392,4 +420,46 @@ unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usi
         }
         None => unsafe { original(out, bytes, length, a, b, c) },
     }
+}
+
+/// The name the plugins want a file posted under, if any
+fn rename_attachment(filename: &str, uploaded: Option<&str>) -> Option<String> {
+    let payload = serde_json::json!({ "filename": filename, "uploaded_filename": uploaded });
+    match crate::windows::ask_event("@send:ATTACHMENT", payload.to_string(), WAIT)? {
+        Outcome::Replace(json) => {
+            let changed: serde_json::Value = serde_json::from_str(&json).ok()?;
+            let name = changed["filename"].as_str()?;
+            // A name Discord can post: not empty, no path, no control characters, not absurdly long
+            let fine = !name.is_empty() && name.len() <= 1024 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control);
+            (fine && name != filename).then(|| name.to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// Stands in for an attachment's serializer `(attachment, serializer)`: lends it the name the plugins chose, for the call
+unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    let original: Call = unsafe { std::mem::transmute(ATTACHMENT_ORIGINAL.load(Ordering::Relaxed)) };
+    let field = attachment + FILENAME_OFFSET.load(Ordering::Relaxed) as usize;
+    let replacement = std::panic::catch_unwind(|| {
+        let filename = unsafe { read_string(field) }?;
+        rename_attachment(filename, unsafe { read_string(field + 24) })
+    })
+    .ok()
+    .flatten();
+    let Some(name) = replacement else {
+        return unsafe { original(attachment, serializer, a, b, c, d) };
+    };
+    let saved = unsafe { [std::ptr::read_unaligned((field + 8) as *const usize), std::ptr::read_unaligned((field + 16) as *const usize)] };
+    unsafe {
+        std::ptr::write_unaligned((field + 8) as *mut usize, name.as_ptr() as usize);
+        std::ptr::write_unaligned((field + 16) as *mut usize, name.len());
+    }
+    let result = unsafe { original(attachment, serializer, a, b, c, d) };
+    unsafe {
+        std::ptr::write_unaligned((field + 8) as *mut usize, saved[0]);
+        std::ptr::write_unaligned((field + 16) as *mut usize, saved[1]);
+    }
+    drop(name);
+    result
 }
