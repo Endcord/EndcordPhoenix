@@ -285,7 +285,8 @@ fn rewrite_content(original: &str) -> Option<String> {
     {
         content = text;
     }
-    (content != original && !content.is_empty()).then_some(content)
+    // Empty is a choice too: SecretGuard holds a message back that way, and Discord refuses an empty one
+    (content != original).then_some(content)
 }
 
 /// Stands in for the create-message body's serializer `(body, serializer)`: lends the body the plugins' content for

@@ -354,17 +354,37 @@ macro_rules! builtin {
 /// The plugins every install has. A user plugin with the same id replaces one.
 #[rustfmt::skip]
 pub const BUILTIN: &[Builtin] = builtin![
+    "at-someone",
+    "auto-vaporwave",
+    "bold-text",
+    "calculator",
+    "clap-text",
     "clear-urls",
+    "color-text",
     "custom-profile",
+    "embedded-urls",
     "fake-mute",
     "fake-nitro",
+    "google-that",
     "hide-endcord",
+    "leet-text",
     "message-logger",
+    "normalize-message-links",
     "oneko",
     "relationship-notifier",
+    "reverse-text",
+    "secret-guard",
+    "ship-calc",
+    "signature",
     "silent-typing",
+    "space-out",
+    "starify",
     "streamer-shield",
     "suspicious-links",
+    "unindent",
+    "vibe-check",
+    "write-upper-case",
+    "zero-width-sanitizer",
 ];
 
 /// Built-ins that went by another id in an earlier release: (old, new)

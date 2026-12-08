@@ -181,7 +181,8 @@ fn every_builtin_loads_with_a_name_and_settings() {
 
 #[test]
 fn the_catalog_has_its_plugins_and_endcords_popular_ones() {
-    assert_eq!(BUILTIN.len(), 11);
+    let shipped = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "js")).count();
+    assert_eq!(BUILTIN.len(), shipped, "every plugin file is built in");
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     let mut popular = 0;
     for builtin in BUILTIN {

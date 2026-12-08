@@ -1,0 +1,118 @@
+//! The built-ins that change what you send, and the text commands, run in the engine against the stand-in client.
+
+use std::sync::Arc;
+
+use endcord_common::BUILTIN;
+use endcord_runtime::{Engine, Level, Options, Outcome, StandIn};
+use serde_json::{Value, json};
+
+fn with(ids: &[&str]) -> (Engine, Arc<StandIn>) {
+    let host = StandIn::new();
+    host.sign_in(r#"{"id":"1","username":"me"}"#);
+    let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+    for id in ids {
+        let source = BUILTIN.iter().find(|builtin| builtin.id == *id).unwrap_or_else(|| panic!("{id} is built in")).source;
+        engine.load(id, source).unwrap_or_else(|error| panic!("{id}: {error}"));
+        engine.start(id).unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
+    (engine, host)
+}
+
+/// What a message is sent as, if a plugin changed it
+fn send(engine: &mut Engine, channel: &str, content: &str) -> Option<String> {
+    let request = json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
+    match engine.request(&request.to_string()) {
+        Outcome::Replace(json) => serde_json::from_str::<Value>(&json).unwrap()["body"]["content"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn command(engine: &mut Engine, text: &str) -> Option<String> {
+    engine.command_text(text, r#"{"channelId":"5"}"#)
+}
+
+fn no_errors(host: &StandIn) {
+    let errors: Vec<_> = host.logs().into_iter().filter(|line| line.level == Level::Error).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn text_commands_make_their_messages() {
+    let ids = ["bold-text", "clap-text", "leet-text", "reverse-text", "space-out", "starify", "vibe-check", "color-text", "calculator", "ship-calc", "google-that"];
+    let (mut engine, host) = with(&ids);
+    assert_eq!(command(&mut engine, "/bold Hi 2").as_deref(), Some("𝐇𝐢 𝟐"));
+    assert_eq!(command(&mut engine, "/clap put claps here").as_deref(), Some("put 👏 claps 👏 here"));
+    assert_eq!(command(&mut engine, "/leet leet speak").as_deref(), Some("1337 5p34k"));
+    assert_eq!(command(&mut engine, "/reverse abc").as_deref(), Some("cba"));
+    assert_eq!(command(&mut engine, "/spaceout ab c").as_deref(), Some("a b   c"));
+    assert_eq!(command(&mut engine, "/starify hi").as_deref(), Some("✦ﾟ｡⋆ hi ⋆｡ﾟ✦"));
+    assert!(command(&mut engine, "/vibe").is_some_and(|vibe| vibe.chars().count() > 10));
+    let colored = command(&mut engine, "/color red navy bold hello\nthere").unwrap();
+    assert_eq!(colored, "```ansi\n\u{1b}[1;31;40mhello\u{1b}[0m\n\u{1b}[1;31;40mthere\u{1b}[0m\n```");
+    assert_eq!(command(&mut engine, "/color purple hi"), None, "an unknown colour sends the text as typed");
+    assert_eq!(command(&mut engine, "/calc (2 + 3) * 4").as_deref(), Some("`(2 + 3) * 4` = **20**"));
+    assert_eq!(command(&mut engine, "/calc alert(1)"), None);
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("Only numbers")));
+    let ship = command(&mut engine, "/ship Alice Bob").unwrap();
+    assert_eq!(ship, command(&mut engine, "/ship bob alice").unwrap().replace("**bob**", "**Alice**").replace("**alice**", "**Bob**"), "the same pair, the same score");
+    assert_eq!(command(&mut engine, "/googlethat rust lang").as_deref(), Some("https://www.google.com/search?q=rust%20lang"));
+    no_errors(&host);
+}
+
+#[test]
+fn outgoing_text_plugins_change_what_is_sent() {
+    let (mut engine, host) = with(&["auto-vaporwave"]);
+    assert_eq!(send(&mut engine, "5", "hi you").as_deref(), Some("ｈｉ\u{3000}ｙｏｕ"));
+    no_errors(&host);
+
+    let (mut engine, _) = with(&["write-upper-case"]);
+    assert_eq!(send(&mut engine, "5", "hello. world? ok then! https x").as_deref(), Some("Hello. World? ok then! https x"));
+
+    let (mut engine, _) = with(&["unindent"]);
+    assert_eq!(send(&mut engine, "5", "```js\n    a\n      b\n```").as_deref(), Some("```js\na\n  b\n```"));
+    assert_eq!(send(&mut engine, "5", "`  inline`"), None);
+
+    let (mut engine, host) = with(&["zero-width-sanitizer"]);
+    assert_eq!(send(&mut engine, "5", "hi\u{200b}there\u{feff}").as_deref(), Some("hithere"));
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("tracking characters removed")));
+
+    let (mut engine, _) = with(&["signature"]);
+    assert_eq!(send(&mut engine, "5", "yo").as_deref(), Some("yo\n> a chronic discord user"));
+
+    let (mut engine, _) = with(&["embedded-urls"]);
+    assert_eq!(send(&mut engine, "5", "look https://x.com/a/status/1?s=2 and https://ok.test/").as_deref(), Some("look https://www.fxtwitter.com/a/status/1?s=2 and https://ok.test/"));
+
+    let (mut engine, _) = with(&["normalize-message-links"]);
+    assert_eq!(send(&mut engine, "5", "https://canary.discord.com/channels/1/2/3").as_deref(), Some("https://discord.com/channels/1/2/3"));
+
+    let (mut engine, _) = with(&["at-someone"]);
+    engine.gateway("GUILD_CREATE", &json!({ "id": "9", "channels": [{ "id": "5" }], "members": [{ "user": { "id": "77" } }] }).to_string());
+    assert_eq!(send(&mut engine, "5", "hey @someone").as_deref(), Some("hey <@77>"));
+}
+
+#[test]
+fn secret_guard_holds_a_secret_back_once() {
+    let (mut engine, host) = with(&["secret-guard"]);
+    let token = "here fake-token-removed-from-history";
+    assert_eq!(send(&mut engine, "5", token).as_deref(), Some(""), "nothing goes out");
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("a Discord token")));
+    assert_eq!(send(&mut engine, "5", token), None, "sent again, it goes");
+    assert_eq!(send(&mut engine, "5", "my password: hunter22").as_deref(), Some(""));
+    assert_eq!(send(&mut engine, "5", "card 4242 4242 4242 4242").as_deref(), Some(""));
+    assert_eq!(send(&mut engine, "5", "an id 123456789012345678 and 2026"), None);
+    no_errors(&host);
+}
+
+#[test]
+fn clear_urls_cleans_links_you_send_by_the_clearurls_rules() {
+    let (mut engine, host) = with(&["clear-urls"]);
+    let fetches = host.fetches();
+    assert!(fetches[0].2.contains("ClearURLs/Rules"), "the rules are fetched");
+    let rules = json!({ "providers": { "globalRules": { "urlPattern": ".*", "rules": ["utm_[a-z]+", "fbclid"] } } });
+    engine.fetched("clear-urls", fetches[0].1, 200, &rules.to_string(), "");
+    assert_eq!(send(&mut engine, "5", "see https://ex.test/p?id=1&utm_source=a&fbclid=x.").as_deref(), Some("see https://ex.test/p?id=1."));
+    let message = json!({ "id": "1", "channel_id": "5", "content": "https://ex.test/?gclid=3&k=v", "author": { "id": "2" }, "embeds": [] });
+    let Outcome::Replace(json) = engine.gateway("MESSAGE_CREATE", &message.to_string()) else { panic!("received links are cleaned too") };
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["content"], "https://ex.test/?k=v");
+    no_errors(&host);
+}

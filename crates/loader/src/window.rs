@@ -99,7 +99,7 @@ pub fn key_held_back(message: &windows_sys::Win32::UI::WindowsAndMessaging::MSG)
         return false;
     }
     let key = message.wParam as u16;
-    key >= VK_F1 && key < VK_F1 + 12 && HELD_KEYS[(key - VK_F1) as usize].load(Ordering::Relaxed) > 0
+    (VK_F1..VK_F1 + 12).contains(&key) && HELD_KEYS[(key - VK_F1) as usize].load(Ordering::Relaxed) > 0
 }
 
 /// The title Discord gave its window, kept while a plugin's title is up
