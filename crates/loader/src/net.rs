@@ -68,6 +68,14 @@ pub fn fetch(request: Request, done: impl FnOnce(Answer) + Send + 'static) {
     }
 }
 
+/// A request whose answer the calling thread waits for, at most `timeout` (`ctx.net.fetchSync`); the request goes on in
+/// the background after a timeout, its answer dropped
+pub fn fetch_now(request: Request, timeout: Duration) -> Answer {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    fetch(request, move |answer| _ = sender.send(answer));
+    receiver.recv_timeout(timeout).unwrap_or_else(|_| Answer::Failed("timed out".into()))
+}
+
 struct Handle(*mut core::ffi::c_void);
 
 impl Drop for Handle {

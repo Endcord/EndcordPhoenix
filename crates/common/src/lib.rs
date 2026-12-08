@@ -407,6 +407,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "text-replace",
     "title",
     "tone-indicators",
+    "translate",
     "unindent",
     "vibe-check",
     "webcam-start-notifier",

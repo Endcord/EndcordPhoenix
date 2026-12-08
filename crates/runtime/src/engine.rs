@@ -134,6 +134,8 @@ pub struct Wants {
     events: RwLock<HashSet<String>>,
     requests: AtomicBool,
     responses: AtomicBool,
+    /// A request handler may take a moment (it fetches something first): the client waits longer for requests
+    slow: AtomicBool,
 }
 
 impl Wants {
@@ -149,11 +151,16 @@ impl Wants {
         self.responses.load(Ordering::Relaxed)
     }
 
+    pub fn slow_requests(&self) -> bool {
+        self.slow.load(Ordering::Relaxed)
+    }
+
     fn add(&self, kind: &str, name: &str) {
         match kind {
             "intercept" | "on" => _ = self.events.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.to_owned()),
             "request" => self.requests.store(true, Ordering::Relaxed),
             "response" => self.responses.store(true, Ordering::Relaxed),
+            "slow" => self.slow.store(true, Ordering::Relaxed),
             _ => {}
         }
     }
@@ -640,6 +647,9 @@ impl Engine {
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("fetch", Function::new(ctx.clone(), move |request: u32, json: String| host.fetch(&plugin, request, &json))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("fetchNow", Function::new(ctx.clone(), move |json: String| host.fetch_now(&plugin, &json))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("title", Function::new(ctx.clone(), move |title: String| host.title(&plugin, &title))?)?;

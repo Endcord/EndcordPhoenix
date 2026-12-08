@@ -41,6 +41,8 @@ use crate::scan::LazyIndex;
 const HEAD: usize = 24;
 /// How long Discord's thread waits for the plugins
 const WAIT: Duration = Duration::from_millis(250);
+/// How long it waits for a message when a plugin's request handler fetches something first (Translate)
+const SLOW_WAIT: Duration = Duration::from_millis(3000);
 /// The longest text handed to the plugins; longer goes as it is
 const MOST: usize = 4 << 20;
 
@@ -381,7 +383,8 @@ fn rewrite_content(original: &str) -> Option<String> {
         content = made;
     }
     let request = serde_json::json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
-    if let Some(Outcome::Replace(json)) = crate::windows::ask_request(request.to_string(), WAIT)
+    let wait = if crate::windows::slow_requests() { SLOW_WAIT } else { WAIT };
+    if let Some(Outcome::Replace(json)) = crate::windows::ask_request(request.to_string(), wait)
         && let Some(text) = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|changed| changed["body"]["content"].as_str().map(str::to_owned))
     {
         content = text;

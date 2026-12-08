@@ -162,6 +162,8 @@
                 onRequest: (route, handler) => {
                     const dispose = add(running("http.onRequest").request, { match: matcher(route), handler });
                     native.subscribe("request", "");
+                    // { slow: true }: the handler fetches something first, so the client waits a little longer
+                    if (route && route.slow === true) native.subscribe("slow", "");
                     return dispose;
                 },
                 onResponse: (route, handler) => {
@@ -201,6 +203,19 @@
                 })
             }),
             net: Object.freeze({
+                // The answer right away, within a couple of seconds; for a request handler that can't wait for a promise
+                fetchSync: (url, init = {}) => {
+                    running("net.fetchSync");
+                    const answer = JSON.parse(native.fetchNow(JSON.stringify({
+                        url: String(url),
+                        method: String(init.method ?? "GET"),
+                        headers: Object.entries(init.headers ?? {}).map(([name, value]) => [String(name), String(value)]),
+                        body: init.body === undefined || init.body === null ? null : String(init.body)
+                    })));
+                    if (answer.error) throw new Error(answer.error);
+                    const { status, body } = answer;
+                    return Object.freeze({ status, ok: status >= 200 && status < 300, text: () => body, json: () => JSON.parse(body) });
+                },
                 fetch: (url, init = {}) => new Promise((resolve, reject) => {
                     running("net.fetch");
                     const id = ++nextFetch;

@@ -128,6 +128,11 @@ pub(crate) fn ask_event(event: &'static str, payload: String, wait: Duration) ->
     loader.engine.call(wait, move |engine| engine.gateway(event, &payload))
 }
 
+/// Whether a running plugin's request handler fetches something first, so a request is worth waiting longer for
+pub(crate) fn slow_requests() -> bool {
+    LOADER.get().is_some_and(|loader| loader.engine.wants().slow_requests())
+}
+
 /// Hands a press of one of a plugin's own buttons to the plugin, without waiting for it
 pub(crate) fn plugin_action(plugin: String, key: String) {
     let Some(loader) = LOADER.get() else { return };

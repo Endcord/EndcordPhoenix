@@ -36,6 +36,8 @@ struct State {
     current_channel: Option<String>,
     /// Pictures registered: (plugin, url, stand-in)
     images: Vec<(String, String, String)>,
+    /// What `net.fetchSync` answers, by address prefix: (prefix, status, body)
+    fetch_answers: Vec<(String, u16, String)>,
 }
 
 #[derive(Default)]
@@ -107,6 +109,11 @@ impl StandIn {
     /// The user overrides in place, as (user, fields JSON)
     pub fn overrides(&self) -> Vec<(String, String)> {
         self.state().overrides.iter().map(|(_, _, user, fields)| (user.clone(), fields.clone())).collect()
+    }
+
+    /// What `net.fetchSync` answers for addresses starting with `prefix` (it is recorded in `fetches` with number 0)
+    pub fn answer_fetch(&self, prefix: &str, status: u16, body: &str) {
+        self.state().fetch_answers.push((prefix.into(), status, body.into()));
     }
 
     /// The pictures registered with `ui.image`, as (url, stand-in hash)
@@ -184,6 +191,16 @@ impl Host for StandIn {
 
     fn fetch(&self, plugin: &str, request: u32, json: &str) {
         self.state().fetches.push((plugin.into(), request, json.into()));
+    }
+
+    fn fetch_now(&self, plugin: &str, json: &str) -> String {
+        let mut state = self.state();
+        state.fetches.push((plugin.into(), 0, json.into()));
+        let url = serde_json::from_str::<serde_json::Value>(json).ok().and_then(|request| request["url"].as_str().map(str::to_owned)).unwrap_or_default();
+        match state.fetch_answers.iter().find(|(prefix, ..)| url.starts_with(prefix.as_str())) {
+            Some((_, status, body)) => serde_json::json!({ "status": status, "body": body }).to_string(),
+            None => r#"{"error":"no answer"}"#.into(),
+        }
     }
 
     fn open(&self, _plugin: &str, url: &str) {

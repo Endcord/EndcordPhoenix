@@ -80,6 +80,11 @@ pub trait Host: Send + Sync + 'static {
     /// Starts `net.fetch` number `request` (`{ url, method, headers, body }`); the answer goes to `Engine::fetched`.
     /// A host that fetches nothing never answers.
     fn fetch(&self, _plugin: &str, _request: u32, _json: &str) {}
+    /// The same request, answered before this returns (`net.fetchSync`), within a couple of seconds: the answer as JSON,
+    /// `{ status, body }` or `{ error }`
+    fn fetch_now(&self, _plugin: &str, _json: &str) -> String {
+        r#"{"error":"fetchSync isn't available here"}"#.into()
+    }
     /// Plays the sound at an https address, `volume` 0 to 100 (`ui.playSound`); false when it can't
     fn play_sound(&self, _plugin: &str, _url: &str, _volume: f64) -> bool {
         false
