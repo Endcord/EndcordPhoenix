@@ -62,14 +62,14 @@ the update check once, and `--dry-run` checks a build in a Discord that never ru
 ## Settings, inside Discord
 
 There is no separate Endcord window. Discord's own **User Settings** sidebar gets an **Endcord Settings** section with
-three tabs, wearing icons from Discord's own set. Each opens its page right there, laid out like Discord's own settings
+three tabs, just above Billing and wearing icons from Discord's own set. Each opens its page right there, laid out like Discord's own settings
 with its own cards, switches and buttons: a header card with the page's buttons, then sections of cards.
 
 | Page | What it has |
 |---|---|
-| **Endcord** | The version and how many plugins are on, **Relaunch Discord** and **Open Folder**. **Troubleshooting**: Safe Mode (**Restart Without Endcord**) and the **Log**. **About**: **GitHub** |
-| **Plugins** | **Enabled**: each plugin that is on, with its settings under it (on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in). **Available**: the rest, popular ones first. **Open Plugins Folder** to add your own |
-| **Updater** | **Automatically update** and **Include pre-releases**, the last check, and **What's New** |
+| **Endcord** | The version, how Endcord is doing, **Reload Plugins** and **Relaunch Discord**. **Overview** cards (plugins on, gateway events, updates), **Quick Actions**, **Troubleshooting** (Safe Mode, Reload Plugins, Log) and **About** |
+| **Plugins** | Filters (All, Enabled, Disabled, Popular), then a card per plugin, two to a row, with its switch, tags and a **Settings** button. Settings open above the cards: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Plugins Folder** to add your own |
+| **Updater** | **Automatically update** and **Include pre-releases**, the last check, where releases come from, and **What's New** |
 
 Every switch writes a file under `%APPDATA%\EndcordNative`, and the loader applies it within a second, so editing those
 files by hand works the same.

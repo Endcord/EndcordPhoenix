@@ -9,8 +9,9 @@
 //!
 //! How it works:
 //! - **The rows.** The sidebar reads its sections from a table of groups, each 0x40 bytes with a heading and a run of
-//!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids) is placed near the
-//!   image; the walk's loop bound is raised by one group and its table loads are repointed at the copy. The per-id
+//!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids, just above the
+//!   billing group) is placed near the image; the walk's loop bound is raised by one group and its table loads are
+//!   repointed at the copy. The per-id
 //!   filter is hooked to list our ids, and the label lookup answers them with our labels. Each row's icon is copied from
 //!   a real section's (Developer, Connected Apps, Registered Games) through a relocated icon-flag table.
 //! - **The click.** A click stores the row's id as the selected section and calls the load path. The load path is
@@ -51,6 +52,8 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
 /// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
+/// Nitro and Billing: our group goes just above the group that lists them
+const BILLING_IDS: [u8; 2] = [0x19, 0x1d];
 
 /// One sidebar row: its label, the title in the page's header bar, the real section whose icon it borrows, and the page
 /// it shows (`common::page::build`).
@@ -574,14 +577,27 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, log: &Log) -> bool
     let first = FIRST_ID.load(Ordering::Relaxed);
     let run: &'static [u8] = Box::leak((0..ENTRIES.len() as u8).map(|index| first + index).collect::<Vec<u8>>().into_boxed_slice());
 
+    // Ours goes just above the billing group (the one listing Nitro or Billing), or last when there is none.
+    let place = (0..groups)
+        .find(|&group| {
+            let entry = table + group * stride;
+            let run = unsafe { std::ptr::read_unaligned((entry + 0x30) as *const usize) };
+            let len = unsafe { std::ptr::read_unaligned((entry + 0x38) as *const usize) };
+            (1..=0x40).contains(&len)
+                && unsafe { readable(run, len) }
+                && unsafe { std::slice::from_raw_parts(run as *const u8, len) }.iter().any(|id| BILLING_IDS.contains(id))
+        })
+        .unwrap_or(groups);
+
     // A table of one more group, near the image so the rip-relative loads can still reach it.
     let Some(new_table) = (unsafe { alloc_near(base, (groups + 1) * stride) }) else {
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
     unsafe {
-        std::ptr::copy_nonoverlapping(table as *const u8, new_table as *mut u8, groups * stride);
-        let ours = new_table + groups * stride;
+        std::ptr::copy_nonoverlapping(table as *const u8, new_table as *mut u8, place * stride);
+        std::ptr::copy_nonoverlapping((table + place * stride) as *const u8, (new_table + (place + 1) * stride) as *mut u8, (groups - place) * stride);
+        let ours = new_table + place * stride;
         std::ptr::copy_nonoverlapping((table + template * stride) as *const u8, ours as *mut u8, stride);
         // A heading carries both the i18n key (+0x08) and the resolved display text (+0x18). Our key won't translate,
         // so the display text is what shows; both are set to our heading.
@@ -610,7 +626,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, log: &Log) -> bool
             return false;
         }
     }
-    log.info(&format!("settings: Endcord Settings group added at {new_table:#x} (ids {first:#x}..), template group {template}"));
+    log.info(&format!("settings: Endcord Settings group added at {new_table:#x} as group {place} (ids {first:#x}..), template group {template}"));
     true
 }
 
@@ -722,7 +738,13 @@ mod tests {
     fn entries_have_distinct_labels_pages_and_icons_from_real_sections() {
         for (index, entry) in ENTRIES.iter().enumerate() {
             assert!(ENTRIES[index + 1..].iter().all(|other| other.label != entry.label));
-            let page = endcord_common::page::build(&Paths::at(std::env::temp_dir().join("endcord-entries-none")), entry.page, &Default::default(), "0");
+            let page = endcord_common::page::build(
+                &Paths::at(std::env::temp_dir().join("endcord-entries-none")),
+                entry.page,
+                &Default::default(),
+                "0",
+                &Default::default(),
+            );
             assert_eq!(page.header.title, entry.title, "{} shows its own page", entry.label);
             assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }

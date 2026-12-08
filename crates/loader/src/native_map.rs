@@ -62,10 +62,13 @@ pub const FUNCTIONS: &[(&str, u32, Check)] = &[
 
 /// Text variants of mana's Text component: indexes into its typography table (`heading-xs/medium`,
 /// `heading-xs/semibold`, … `body-md/normal`, …), read from the names stored with it
-pub const TEXT_SECTION: u16 = 1; // heading-xs/semibold
-pub const TEXT_HEADING: u16 = 7; // heading-lg/semibold
-pub const TEXT_SMALL: u16 = 15; // body-sm/normal
-pub const TEXT_LABEL: u16 = 19; // body-md/medium
+pub const TEXT_SECTION: u16 = 1; // heading-xs/semibold, 14 px
+pub const TEXT_VALUE: u16 = 7; // heading-lg/semibold, 20 px
+pub const TEXT_TITLE: u16 = 9; // heading-xl/semibold, 24 px
+pub const TEXT_TAG: u16 = 14; // body-xs/semibold, 12 px
+pub const TEXT_SMALL: u16 = 15; // body-sm/normal, 14 px
+pub const TEXT_SMALL_STRONG: u16 = 16; // body-sm/medium, 14 px
+pub const TEXT_LABEL: u16 = 19; // body-md/medium, 16 px
 
 /// Sizes of the values the builders write
 pub const DIV_SIZE: usize = 0x88;
@@ -105,6 +108,18 @@ pub mod style {
     pub const FLEX_SHRINK: usize = 0xf8;
     pub const OPACITY: usize = 0x100;
     pub const CENTER: u8 = 4;
+    /// `Option<FlexWrap>`: 1 is Wrap
+    pub const WRAP: usize = 0x276;
+    /// `Edges<Option<DefiniteLength>>`: top, right, bottom, left, each `{tag u32 (0 = pixels), f32}`
+    pub const PADDING: usize = 0x198;
+    /// `Option<Length>` as `{tag u32, f32}`: 2 is a fraction, so `2` alone is `relative(0.)`, `flex_1`'s basis
+    pub const FLEX_BASIS: usize = 0x238;
+    pub const RELATIVE_ZERO: u64 = 2;
+    /// `min_size.width`, `Option<Length>`: `0` alone is zero pixels, `min_w_0`
+    pub const MIN_WIDTH: usize = 0x1f8;
+    /// The text refinement's `color`: `Option<Hsla>` as `{tag u32 (1 = some), h, s, l, a}` (the text refinement is
+    /// the style's first field)
+    pub const TEXT_COLOR: usize = 0x88;
 }
 
 /// Every entry's RVA, in `FUNCTIONS` order, once each checks out on `image`

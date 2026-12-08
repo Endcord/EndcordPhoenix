@@ -53,6 +53,15 @@ pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
     Some(folder.catalog())
 }
 
+/// Set by the settings page; the watch thread loads every plugin again on its next tick
+static RELOAD: AtomicBool = AtomicBool::new(false);
+
+/// Asks for every plugin to be loaded again from its file, without waiting on the folder lock (this runs on Discord's
+/// UI thread)
+pub(crate) fn reload_plugins() {
+    RELOAD.store(true, Ordering::Relaxed);
+}
+
 /// The memory region at `address`, for the log: where it starts, its size, state, protection and type
 fn describe_region(address: usize) -> String {
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
@@ -233,6 +242,10 @@ fn watch() {
         ticks += 1;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let mut folder = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if RELOAD.swap(false, Ordering::Relaxed) {
+                folder.forget();
+                loader.log.info("reloading every plugin, as the settings page asked");
+            }
             let changed = folder.sync(&loader.engine, &loader.log);
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let counters = loader.stats.snapshot();

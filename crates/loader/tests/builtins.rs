@@ -192,12 +192,12 @@ fn the_catalog_has_fifty_plugins_and_fourteen_popular() {
     assert_eq!(popular, 14);
 }
 
-/// Every built-in, turned on, shows each of its options on Discord's Plugins page: a switch for an on/off option, one
-/// switch per choice (exactly one on) for a pick-one option, and a line naming its file for a number or text option.
-/// A switch flipped there writes a value the engine accepts.
+/// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, one switch
+/// per choice (exactly one on) for a pick-one option, and a line naming its file for a number or text option. A switch
+/// flipped there writes a value the engine accepts.
 #[test]
-fn every_builtins_options_show_on_the_plugins_page() {
-    use endcord_common::page::{self, Action, Catalog, PluginMeta};
+fn every_builtins_options_show_in_its_settings() {
+    use endcord_common::page::{self, Action, Catalog, PluginMeta, View};
     use endcord_common::{Paths, tab};
 
     let root = std::env::temp_dir().join(format!("endcord-builtin-page-{}", std::process::id()));
@@ -210,37 +210,44 @@ fn every_builtins_options_show_on_the_plugins_page() {
         catalog.insert(builtin.id.into(), PluginMeta { name: info.name, description: info.description, tags: info.tags, settings: info.settings });
         tab::set_plugin(&paths, builtin.id, true).unwrap();
     }
-    let built = page::build(&paths, "plugins", &catalog, "0.0.0");
-    let lines: Vec<&str> = built.notes().collect();
-    let flags = built.switches().filter(|(action, ..)| matches!(action, Action::Flag { .. })).count();
-    let choices = built.switches().filter(|(action, ..)| matches!(action, Action::Choice { .. })).count();
-    assert_eq!(flags, 99, "every on/off option of the built-ins");
-    assert!(choices >= 18, "nine pick-one options with two choices or more: {choices}");
-    assert_eq!(lines.iter().filter(|line| line.contains(r"settings\")).count(), 50, "43 number and 7 text options");
+    let (mut flags, mut choices, mut files) = (0, 0, 0);
+    let mut actions = Vec::new();
     for (id, meta) in &catalog {
+        let view = View { settings: Some(id.clone()), ..View::default() };
+        let built = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
+        let switches = built.switches();
+        let lines: Vec<&str> = built.notes().collect();
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
             let mine = |action: &Action| matches!(action, Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key);
-            let rows: Vec<_> = built.switches().filter(|(action, ..)| mine(action)).collect();
+            let rows: Vec<_> = switches.iter().filter(|(action, ..)| mine(action)).collect();
             match setting["type"].as_str() {
-                Some("boolean") => assert_eq!(rows.len(), 1, "{id}.{key} has one switch"),
+                Some("boolean") => {
+                    assert_eq!(rows.len(), 1, "{id}.{key} has one switch");
+                    flags += 1;
+                }
                 Some("select") => {
                     assert!(rows.len() >= 2, "{id}.{key} has a switch per choice");
                     assert_eq!(rows.iter().filter(|(.., on)| *on).count(), 1, "{id}.{key} has one choice picked");
+                    choices += rows.len();
                 }
                 _ => {
                     assert!(rows.is_empty(), "{id}.{key} is not a switch");
                     let file = format!(r"settings\{id}.json");
-                    assert!(lines.iter().any(|line| line.contains(&file) && line.starts_with(&meta.name)), "{id}.{key} names its file");
+                    assert!(lines.iter().any(|line| line.contains(&file)), "{id}.{key} names its file");
+                    files += 1;
                 }
             }
         }
+        actions.extend(switches.iter().map(|(action, ..)| (*action).clone()).filter(|action| matches!(action, Action::Flag { .. } | Action::Choice { .. })));
     }
+    assert_eq!(flags, 99, "every on/off option of the built-ins");
+    assert!(choices >= 18, "nine pick-one options with two choices or more: {choices}");
+    assert_eq!(files, 50, "43 number and 7 text options");
 
-    // Flip every switch on the page the way Discord would, then hand the files to the engine as the loader does.
-    let actions: Vec<Action> =
-        built.switches().map(|(action, ..)| action.clone()).filter(|action| matches!(action, Action::Flag { .. } | Action::Choice { .. })).collect();
+    // Flip every switch the way Discord would, then hand the files to the engine as the loader does.
+    let mut view = View::default();
     for action in &actions {
-        page::act(&paths, action, true).unwrap();
+        page::act(&paths, action, true, &mut view).unwrap();
     }
     for id in catalog.keys() {
         let Ok(text) = std::fs::read_to_string(paths.settings(id)) else { continue };

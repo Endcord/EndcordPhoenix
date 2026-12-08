@@ -151,6 +151,13 @@ impl Plugins {
         changed
     }
 
+    /// Makes the next [`Plugins::sync`] load every plugin again from its file, and start again the ones that are on
+    pub fn forget(&mut self) {
+        for known in self.known.values_mut() {
+            known.hash = 0;
+        }
+    }
+
     /// Each plugin's display name, description and settings schema, as the engine read them
     pub fn catalog(&self) -> endcord_common::page::Catalog {
         self.known

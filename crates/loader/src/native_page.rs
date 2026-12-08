@@ -22,14 +22,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
-use endcord_common::page::{self, Action, Catalog, Effect, Header, Item, Page, Section};
+use endcord_common::page::{self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Effect, Grid, Header, Item, Page, Section, Tone, View};
 use endcord_sigscan::Image;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
 
 use crate::log::Log;
 use crate::native_map::{
     self, ANY_SIZE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, DIV_SIZE, DIVIDER_SIZE, SHARED_STRING_SIZE,
-    SWITCH_CALLBACK, SWITCH_SIZE, TEXT_HEADING, TEXT_LABEL, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_STYLE, style,
+    SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, style,
 };
 use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_target, patch_code, relaunch};
 use crate::settings_map::SettingsMap;
@@ -50,6 +50,8 @@ static SELECTED_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static BUILDERS: OnceLock<Builders> = OnceLock::new();
 static PATHS: OnceLock<Paths> = OnceLock::new();
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+/// What the pages show beyond the files (the plugin filter, the plugin whose settings are open)
+static VIEW: Mutex<View> = Mutex::new(View { filter: page::Filter::All, settings: None });
 /// The most switches and buttons a page holds; each has its own callback box and element id
 const MAX_CONTROLS: usize = 256;
 /// How long a built page is reused before the files are read again
@@ -60,6 +62,10 @@ const PAGE_GAP: f32 = 24.0;
 const SECTION_GAP: f32 = 8.0;
 /// Space between the items in a card, either side of a divider
 const ITEM_GAP: f32 = 12.0;
+/// Space inside a card, on every side
+const CARD_PADDING: f32 = 16.0;
+/// Space between the cards of a grid
+const GRID_GAP: f32 = 12.0;
 /// How strongly secondary text (descriptions, notes) shows
 const MUTED: f32 = 0.7;
 
@@ -303,7 +309,8 @@ fn current_page(index: usize) -> Option<Page> {
     if !fresh {
         let paths = PATHS.get()?;
         let catalog = crate::windows::plugin_catalog().or_else(|| cache.as_ref().map(|cached| cached.catalog.clone())).unwrap_or_default();
-        let mut page = page::build(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"));
+        let view = VIEW.try_lock().map(|view| view.clone()).unwrap_or_default();
+        let mut page = page::build(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"), &view);
         page.truncate_controls(MAX_CONTROLS);
         *cache = Some(Cached { entry: index, built: Instant::now(), page, catalog });
     }
@@ -328,6 +335,45 @@ fn pixels(value: f32) -> u64 {
     u64::from(value.to_bits()) << 32
 }
 
+/// Gives a style padding on every side
+///
+/// # Safety
+/// As [`set`].
+unsafe fn pad(style: *mut u8, value: f32) {
+    for side in 0..4 {
+        unsafe { set(style, style::PADDING + side * 8, pixels(value)) };
+    }
+}
+
+/// `flex_1().min_w_0()`: takes an equal share of its row's room, can shrink below its content, and wraps its text
+///
+/// # Safety
+/// As [`set`].
+unsafe fn share(style: *mut u8) {
+    unsafe {
+        set(style, style::FLEX_GROW, some(1.0));
+        set(style, style::FLEX_SHRINK, some(1.0));
+        set(style, style::FLEX_BASIS, style::RELATIVE_ZERO);
+        set(style, style::MIN_WIDTH, 0u64);
+    }
+}
+
+/// Sets a text refinement's colour, `h s l` in 0..1
+///
+/// # Safety
+/// As [`set`].
+unsafe fn color(style: *mut u8, [h, s, l]: [f32; 3]) {
+    unsafe {
+        set(style, style::TEXT_COLOR, 1u32);
+        set(style, style::TEXT_COLOR + 4, [h, s, l, 1.0f32]);
+    }
+}
+
+/// Discord's green, red and light brand colour (`#23a55a`, `#f23f43`, `#949cf7`)
+const GOOD: [f32; 3] = [0.4038, 0.65, 0.3922];
+const BAD: [f32; 3] = [0.9963, 0.8732, 0.598];
+const BRAND: [f32; 3] = [0.6532, 0.8609, 0.7745];
+
 /// Builds one page. Controls (switches and buttons) are numbered in the order they are drawn, which is the order
 /// [`Page::controls`] lists them, so a callback finds its action by that number.
 struct Ui<'b> {
@@ -345,59 +391,155 @@ impl Ui<'_> {
             let mut root = self.column(PAGE_GAP);
             let mut header = self.header(&page.header);
             (self.b.push_child)(root.ptr(), header.ptr());
-            for section in &page.sections {
-                let mut element = self.section(section);
+            for block in &page.blocks {
+                let mut element = match block {
+                    Block::Section(section) => self.section(section),
+                    Block::Grid(grid) => self.grid(grid),
+                    Block::Actions { title, buttons } => self.actions(title, buttons),
+                };
                 (self.b.push_child)(root.ptr(), element.ptr());
             }
             (self.b.div_into_any)(out, root.ptr(), &LOCATION);
         }
     }
 
-    /// The card at the top: title and the line under it on the left, the buttons on the right
+    /// The card at the top: title, the lines under it and the buttons on the right, then the filters
     unsafe fn header(&mut self, header: &Header) -> Element {
         unsafe {
-            let mut row = self.row(16.0);
+            let mut top = self.row(16.0, true);
             let mut left = self.column(4.0);
-            self.grow(&mut left);
-            let mut title = self.text(TEXT_HEADING, &header.title, false);
-            (self.b.push_child)(left.ptr(), title.ptr());
+            share(self.style(&mut left));
+            self.push(&mut left, self.text(TEXT_TITLE, &header.title, Tone::Plain));
             if !header.subtitle.is_empty() {
-                let mut subtitle = self.text(TEXT_SMALL, &header.subtitle, true);
-                (self.b.push_child)(left.ptr(), subtitle.ptr());
+                self.push(&mut left, self.text(TEXT_SMALL, &header.subtitle, Tone::Muted));
             }
-            let mut left = self.finish(&mut left);
-            (self.b.push_child)(row.ptr(), left.ptr());
+            if let Some(status) = &header.status {
+                self.push(&mut left, self.text(TEXT_SMALL_STRONG, &status.text, status.tone));
+            }
+            let left = self.finish(&mut left);
+            self.push(&mut top, left);
             if !header.buttons.is_empty() {
-                let mut buttons = self.row(8.0);
-                self.keep_width(&mut buttons);
-                for button in &header.buttons {
-                    if let Some(mut element) = self.button(&button.label, button.primary) {
-                        (self.b.push_child)(buttons.ptr(), element.ptr());
-                    }
-                }
-                let mut buttons = self.finish(&mut buttons);
-                (self.b.push_child)(row.ptr(), buttons.ptr());
+                let buttons = self.buttons(&header.buttons, false);
+                self.push(&mut top, buttons);
             }
-            let row = self.finish(&mut row);
-            self.card(vec![row])
+            let mut children = vec![self.finish(&mut top)];
+            if !header.filters.is_empty() {
+                children.push(self.buttons(&header.filters, true));
+            }
+            self.card(children, CARD_PADDING, false, None, false)
+        }
+    }
+
+    /// A row of buttons that keeps its width; `wrap` lets them flow onto more lines instead
+    unsafe fn buttons(&mut self, buttons: &[PageButton], wrap: bool) -> Element {
+        unsafe {
+            let mut row = self.row(8.0, true);
+            let style = self.style(&mut row);
+            if wrap {
+                set(style, style::WRAP, 1u8);
+            } else {
+                set(style, style::FLEX_SHRINK, some(0.0));
+            }
+            for button in buttons {
+                if let Some(element) = self.button(&button.label, button.primary) {
+                    self.push(&mut row, element);
+                }
+            }
+            self.finish(&mut row)
+        }
+    }
+
+    /// A small title over something, 8 px apart
+    unsafe fn titled(&mut self, title: &str, body: Element) -> Element {
+        unsafe {
+            let mut column = self.column(SECTION_GAP);
+            if !title.is_empty() {
+                self.push(&mut column, self.text(TEXT_SECTION, title, Tone::Plain));
+            }
+            self.push(&mut column, body);
+            self.finish(&mut column)
         }
     }
 
     /// A section's small title over a card of its items, dividers between them
     unsafe fn section(&mut self, section: &Section) -> Element {
         unsafe {
-            let mut column = self.column(SECTION_GAP);
-            if !section.title.is_empty() {
-                let mut title = self.text(TEXT_SECTION, &section.title, false);
-                (self.b.push_child)(column.ptr(), title.ptr());
-            }
             let mut items = Vec::with_capacity(section.items.len());
             for item in &section.items {
                 items.extend(self.item(item));
             }
-            let mut card = self.card(items);
-            (self.b.push_child)(column.ptr(), card.ptr());
-            self.finish(&mut column)
+            let card = self.card(items, CARD_PADDING, true, None, false);
+            self.titled(&section.title, card)
+        }
+    }
+
+    /// Cards side by side, `columns` to a row, each the same width; a short last row is filled with empty space
+    unsafe fn grid(&mut self, grid: &Grid) -> Element {
+        unsafe {
+            let columns = grid.columns.max(1);
+            let mut rows = self.column(GRID_GAP);
+            for chunk in grid.cards.chunks(columns) {
+                let mut row = self.row(GRID_GAP, false);
+                for card in chunk {
+                    let element = self.grid_card(card);
+                    self.push(&mut row, element);
+                }
+                for _ in chunk.len()..columns {
+                    let mut spacer = self.div();
+                    share(self.style(&mut spacer));
+                    let spacer = self.finish(&mut spacer);
+                    self.push(&mut row, spacer);
+                }
+                let row = self.finish(&mut row);
+                self.push(&mut rows, row);
+            }
+            let rows = self.finish(&mut rows);
+            self.titled(&grid.title, rows)
+        }
+    }
+
+    /// One card of a grid, taking its share of the row
+    unsafe fn grid_card(&mut self, card: &PageCard) -> Element {
+        unsafe {
+            match card {
+                PageCard::Plugin { name, description, on, tags, button, .. } => {
+                    let mut children = Vec::new();
+                    children.extend(self.switch(name, description, *on));
+                    if !tags.is_empty() || button.is_some() {
+                        let mut footer = self.row(8.0, true);
+                        for tag in tags {
+                            self.push(&mut footer, self.text(TEXT_TAG, &tag.text, tag.tone));
+                        }
+                        let mut gap = self.div();
+                        share(self.style(&mut gap));
+                        let gap = self.finish(&mut gap);
+                        self.push(&mut footer, gap);
+                        if let Some(button) = button {
+                            let end = self.buttons(std::slice::from_ref(button), false);
+                            self.push(&mut footer, end);
+                        }
+                        children.push(self.finish(&mut footer));
+                    }
+                    self.card(children, CARD_PADDING, false, Some(8.0), true)
+                }
+                PageCard::Stat { label, value, detail } => {
+                    let children = vec![
+                        self.text(TEXT_SMALL_STRONG, label, Tone::Muted),
+                        self.text(TEXT_VALUE, value, Tone::Plain),
+                        self.text(TEXT_SMALL, &detail.text, detail.tone),
+                    ];
+                    self.card(children, CARD_PADDING, false, Some(4.0), true)
+                }
+            }
+        }
+    }
+
+    /// A small title over a card of buttons that wrap onto more lines
+    unsafe fn actions(&mut self, title: &str, buttons: &[PageButton]) -> Element {
+        unsafe {
+            let row = self.buttons(buttons, true);
+            let card = self.card(vec![row], CARD_PADDING, false, None, false);
+            self.titled(title, card)
         }
     }
 
@@ -406,39 +548,37 @@ impl Ui<'_> {
             match item {
                 Item::Switch { label, description, on, .. } => self.switch(label, description, *on),
                 Item::Button { label, description, button } => {
-                    let mut row = self.row(16.0);
+                    let mut row = self.row(16.0, true);
                     let mut left = self.column(2.0);
-                    self.grow(&mut left);
-                    let mut text = self.text(TEXT_LABEL, label, false);
-                    (self.b.push_child)(left.ptr(), text.ptr());
+                    share(self.style(&mut left));
+                    self.push(&mut left, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
-                        let mut text = self.text(TEXT_SMALL, description, true);
-                        (self.b.push_child)(left.ptr(), text.ptr());
+                        self.push(&mut left, self.text(TEXT_SMALL, description, Tone::Muted));
                     }
-                    let mut left = self.finish(&mut left);
-                    (self.b.push_child)(row.ptr(), left.ptr());
-                    let mut end = self.row(0.0);
-                    self.keep_width(&mut end);
-                    if let Some(mut element) = self.button(&button.label, button.primary) {
-                        (self.b.push_child)(end.ptr(), element.ptr());
-                    }
-                    let mut end = self.finish(&mut end);
-                    (self.b.push_child)(row.ptr(), end.ptr());
+                    let left = self.finish(&mut left);
+                    self.push(&mut row, left);
+                    let end = self.buttons(std::slice::from_ref(button), false);
+                    self.push(&mut row, end);
                     Some(self.finish(&mut row))
                 }
-                Item::Note(text) => Some(self.text(TEXT_SMALL, text, true)),
+                Item::Note(text) => Some(self.text(TEXT_SMALL, text, Tone::Muted)),
             }
         }
+    }
+
+    unsafe fn div(&self) -> Box<Buf<DIV_SIZE>> {
+        let mut div = Buf::<DIV_SIZE>::new();
+        unsafe { (self.b.div)(div.ptr(), &LOCATION) };
+        div
     }
 
     /// `div().flex().flex_col().gap(gap)`
     unsafe fn column(&self, gap: f32) -> Box<Buf<DIV_SIZE>> {
         unsafe {
-            let mut a = Buf::<DIV_SIZE>::new();
+            let mut a = self.div();
             let mut b = Buf::<DIV_SIZE>::new();
             let mut c = Buf::<DIV_SIZE>::new();
             let mut d = Buf::<DIV_SIZE>::new();
-            (self.b.div)(a.ptr(), &LOCATION);
             (self.b.flex)(b.ptr(), a.ptr());
             (self.b.flex_col)(c.ptr(), b.ptr());
             (self.b.gap)(d.ptr(), c.ptr(), gap);
@@ -446,36 +586,29 @@ impl Ui<'_> {
         }
     }
 
-    /// `div().flex().items_center().gap(gap)`
-    unsafe fn row(&self, gap: f32) -> Box<Buf<DIV_SIZE>> {
+    /// `div().flex().gap(gap)`, its children centred across the row when `center`, else as tall as the row
+    unsafe fn row(&self, gap: f32, center: bool) -> Box<Buf<DIV_SIZE>> {
         unsafe {
-            let mut a = Buf::<DIV_SIZE>::new();
+            let mut a = self.div();
             let mut b = Buf::<DIV_SIZE>::new();
             let mut c = Buf::<DIV_SIZE>::new();
-            (self.b.div)(a.ptr(), &LOCATION);
             (self.b.flex)(b.ptr(), a.ptr());
             (self.b.gap)(c.ptr(), b.ptr(), gap);
-            set(self.style(&mut c), style::ALIGN_ITEMS, style::CENTER);
+            if center {
+                set(self.style(&mut c), style::ALIGN_ITEMS, style::CENTER);
+            }
             c
         }
     }
 
-    /// Takes the room left in its row, and gives it up first
-    unsafe fn grow(&self, div: &mut Buf<DIV_SIZE>) {
-        unsafe {
-            let style = self.style(div);
-            set(style, style::FLEX_GROW, some(1.0));
-            set(style, style::FLEX_SHRINK, some(1.0));
-        }
-    }
-
-    /// Never shrinks below what it holds
-    unsafe fn keep_width(&self, div: &mut Buf<DIV_SIZE>) {
-        unsafe { set(self.style(div), style::FLEX_SHRINK, some(0.0)) };
-    }
-
     unsafe fn style(&self, div: &mut Buf<DIV_SIZE>) -> *mut u8 {
         unsafe { (self.b.style_of)(div.ptr()) }
+    }
+
+    /// Moves `element` into `div`; its box is freed afterwards, the element itself now belongs to the div
+    #[allow(clippy::boxed_local, reason = "elements are always built in a box, and this one is spent here")]
+    unsafe fn push(&self, div: &mut Buf<DIV_SIZE>, mut element: Element) {
+        unsafe { (self.b.push_child)(div.ptr(), element.ptr()) };
     }
 
     unsafe fn finish(&self, div: &mut Buf<DIV_SIZE>) -> Element {
@@ -484,8 +617,10 @@ impl Ui<'_> {
         element
     }
 
-    /// A themed card with its padding, holding `items` in a column with a divider between each two
-    unsafe fn card(&self, items: Vec<Element>) -> Element {
+    /// A themed card holding `items` in a column, `padding` inside, `gap` between them (12 px when None); with
+    /// `dividers`, Discord's divider sits between each two. With `shared`, the card takes an equal share of its row
+    /// (a grid cell); otherwise it stretches across its column.
+    unsafe fn card(&self, items: Vec<Element>, padding: f32, dividers: bool, gap: Option<f32>, shared: bool) -> Element {
         unsafe {
             let mut card = Buf::<CARD_SIZE>::new();
             (self.b.card_new)(card.ptr());
@@ -493,10 +628,15 @@ impl Ui<'_> {
             *base.add(CARD_PADDED) = 1;
             set(base, style::DISPLAY, 1u8);
             set(base, style::DIRECTION, 1u8);
-            set(base, style::GAP, pixels(ITEM_GAP));
-            set(base, style::GAP + 8, pixels(ITEM_GAP));
+            let gap = gap.unwrap_or(ITEM_GAP);
+            set(base, style::GAP, pixels(gap));
+            set(base, style::GAP + 8, pixels(gap));
+            pad(base, padding);
+            if shared {
+                share(base);
+            }
             for (index, mut item) in items.into_iter().enumerate() {
-                if index > 0 {
+                if dividers && index > 0 {
                     let mut divider = Buf::<DIVIDER_SIZE>::new();
                     (self.b.divider_new)(divider.ptr());
                     let mut element = Buf::<ANY_SIZE>::new();
@@ -518,15 +658,20 @@ impl Ui<'_> {
         string
     }
 
-    /// A mana Text of `variant`; `muted` text shows less strongly, for descriptions
-    unsafe fn text(&self, variant: u16, text: &str, muted: bool) -> Element {
+    /// A mana Text of `variant` in `tone`
+    unsafe fn text(&self, variant: u16, text: &str, tone: Tone) -> Element {
         unsafe {
             let mut string = self.shared_string(text);
             let mut value = Buf::<TEXT_SIZE>::new();
             let mut element = Buf::<ANY_SIZE>::new();
             (self.b.text_new)(value.ptr(), variant, string.ptr(), &LOCATION);
-            if muted {
-                set(value.ptr().add(TEXT_STYLE), style::OPACITY, some(MUTED));
+            let style = value.ptr().add(TEXT_STYLE);
+            match tone {
+                Tone::Plain => {}
+                Tone::Muted => set(style, style::OPACITY, some(MUTED)),
+                Tone::Good => color(style, GOOD),
+                Tone::Bad => color(style, BAD),
+                Tone::Brand => color(style, BRAND),
             }
             (self.b.text_into_any)(element.ptr(), value.ptr(), &LOCATION);
             element
@@ -606,11 +751,16 @@ fn run(control: usize, on: bool, app: usize) {
     let result = std::panic::catch_unwind(|| {
         let paths = PATHS.get()?;
         let action = control_action(control)?;
-        Some((action.clone(), page::act(paths, &action, on)))
+        let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some((action.clone(), page::act(paths, &action, on, &mut view)))
     });
     match result {
         Ok(Some((_, Ok(Some(Effect::Open(target)))))) => open_target(target),
         Ok(Some((_, Ok(Some(Effect::Relaunch { plain }))))) => relaunch(plain),
+        Ok(Some((_, Ok(Some(Effect::Reload))))) => {
+            crate::windows::reload_plugins();
+            log_info("settings page: reloading every plugin");
+        }
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}
