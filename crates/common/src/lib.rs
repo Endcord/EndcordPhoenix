@@ -352,8 +352,20 @@ macro_rules! builtin {
 }
 
 /// The plugins every install has. A user plugin with the same id replaces one.
-pub const BUILTIN: &[Builtin] =
-    builtin!["clear-urls", "hide-endcord", "message-logger", "oneko", "relationship-notifier", "silent-typing", "streamer-shield", "suspicious-links",];
+#[rustfmt::skip]
+pub const BUILTIN: &[Builtin] = builtin![
+    "clear-urls",
+    "custom-profile",
+    "fake-mute",
+    "fake-nitro",
+    "hide-endcord",
+    "message-logger",
+    "oneko",
+    "relationship-notifier",
+    "silent-typing",
+    "streamer-shield",
+    "suspicious-links",
+];
 
 /// Built-ins that went by another id in an earlier release: (old, new)
 pub const RENAMED: &[(&str, &str)] = &[("hide-typing", "silent-typing")];

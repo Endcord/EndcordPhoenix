@@ -75,4 +75,13 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Takes away the pet `pet` made
     fn unpet(&self, _plugin: &str, _pet: u32) {}
+    /// Puts text on the clipboard (`ui.copy`)
+    fn copy(&self, _plugin: &str, _text: &str) {}
+    /// Lays `fields` (JSON) over every user object with id `user` (or `@me`) the client receives (`ui.overrideUser`).
+    /// Returns a handle, 0 when the host can't.
+    fn override_user(&self, _plugin: &str, _user: &str, _fields: &str) -> u32 {
+        0
+    }
+    /// Takes an override away again
+    fn unoverride(&self, _plugin: &str, _handle: u32) {}
 }

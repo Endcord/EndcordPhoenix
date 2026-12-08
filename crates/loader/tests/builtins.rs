@@ -180,8 +180,8 @@ fn every_builtin_loads_with_a_name_and_settings() {
 }
 
 #[test]
-fn the_catalog_has_eight_plugins_and_five_popular() {
-    assert_eq!(BUILTIN.len(), 8);
+fn the_catalog_has_its_plugins_and_endcords_popular_ones() {
+    assert_eq!(BUILTIN.len(), 11);
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     let mut popular = 0;
     for builtin in BUILTIN {
@@ -189,7 +189,7 @@ fn the_catalog_has_eight_plugins_and_five_popular() {
         assert!(!info.category.is_empty(), "{} has a category", builtin.id);
         popular += usize::from(info.tags.iter().any(|tag| tag == "popular"));
     }
-    assert_eq!(popular, 5, "Endcord's popular ones that Phoenix can run");
+    assert_eq!(popular, 8, "Endcord's popular ones that Phoenix can run");
 }
 
 /// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, a button
@@ -207,7 +207,10 @@ fn every_builtins_options_show_in_its_settings() {
     let mut catalog = Catalog::new();
     for builtin in BUILTIN {
         let info = engine.load(builtin.id, builtin.source).unwrap();
-        catalog.insert(builtin.id.into(), PluginMeta { name: info.name, description: info.description, tags: info.tags, settings: info.settings });
+        catalog.insert(
+            builtin.id.into(),
+            PluginMeta { name: info.name, description: info.description, tags: info.tags, settings: info.settings, actions: info.actions },
+        );
         tab::set_plugin(&paths, builtin.id, true).unwrap();
     }
     let (mut flags, mut choices, mut files) = (0, 0, 0);
@@ -217,7 +220,7 @@ fn every_builtins_options_show_in_its_settings() {
         let built = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
         let switches = built.switches();
         let picks = built.choices();
-        let lines: Vec<&str> = built.notes().collect();
+        let fields: Vec<Action> = built.controls().iter().map(|control| control.action()).filter(|action| matches!(action, Action::Edit { .. })).collect();
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
             let mine = |action: &Action| matches!(action, Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key);
             let rows: Vec<_> = switches.iter().filter(|(action, ..)| mine(action)).collect();
@@ -234,8 +237,10 @@ fn every_builtins_options_show_in_its_settings() {
                 }
                 _ => {
                     assert!(rows.is_empty() && buttons.is_empty(), "{id}.{key} is not a switch");
-                    let file = format!(r"settings\{id}.json");
-                    assert!(lines.iter().any(|line| line.contains(&file)), "{id}.{key} names its file");
+                    assert!(
+                        fields.iter().any(|action| matches!(action, Action::Edit { plugin, key: k, .. } if plugin == id && k == key)),
+                        "{id}.{key} is a text field"
+                    );
                     files += 1;
                 }
             }
@@ -247,7 +252,7 @@ fn every_builtins_options_show_in_its_settings() {
         |kind: &str| catalog.values().flat_map(|meta| meta.settings.as_object().into_iter().flatten()).filter(|(_, setting)| setting["type"] == kind).count();
     assert_eq!(flags, kinds("boolean"), "every on/off option of the built-ins");
     assert!(choices >= 2 * kinds("select"), "pick-one options with two choices or more: {choices}");
-    assert_eq!(files, kinds("number") + kinds("string"), "every number and text option");
+    assert_eq!(files, kinds("number") + kinds("string"), "every number and text option is a field");
     assert!(flags > 0 && choices > 0);
 
     // Flip every switch the way Discord would, then hand the files to the engine as the loader does.
@@ -488,4 +493,119 @@ fn clear_urls_strips_tracking_params_in_messages_and_embeds() {
     assert_eq!(out["embeds"][0]["url"], "https://example.com/p?id=7", "link previews are cleaned too");
     // a link with nothing to strip passes through untouched
     assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "https://example.com/p?id=7")), Outcome::Pass);
+}
+
+fn signed_in(id: &str) -> (Engine, Arc<StandIn>) {
+    let host = StandIn::new();
+    host.sign_in(&format!(r#"{{"id":"{id}","username":"me","premium_type":0}}"#));
+    (Engine::new(host.clone(), Options::default()).unwrap(), host)
+}
+
+fn start(engine: &mut Engine, id: &str) {
+    let source = BUILTIN.iter().find(|builtin| builtin.id == id).unwrap().source;
+    engine.load(id, source).unwrap();
+    engine.start(id).unwrap();
+}
+
+fn send(engine: &mut Engine, channel: &str, content: &str) -> Option<String> {
+    let request = json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
+    match engine.request(&request.to_string()) {
+        Outcome::Replace(json) => serde_json::from_str::<Value>(&json).unwrap()["body"]["content"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+#[test]
+fn fake_nitro_claims_nitro_and_sends_emojis_you_cant_use_as_links() {
+    let (mut engine, host) = signed_in("1");
+    start(&mut engine, "fake-nitro");
+    assert_eq!(host.overrides(), vec![("@me".to_owned(), r#"{"premium_type":2}"#.to_owned())], "Discord is told you have Nitro");
+    let guild = json!({ "id": "10", "channels": [{ "id": "100" }], "emojis": [{ "id": "500", "name": "here", "animated": false }, { "id": "501", "name": "moving", "animated": true }] });
+    gateway(&mut engine, "GUILD_CREATE", guild);
+    assert_eq!(send(&mut engine, "100", "hi <:here:500>"), None, "a still emoji of this server is yours to use");
+    assert_eq!(
+        send(&mut engine, "100", "hi <a:moving:501> there"),
+        Some("hi [moving](https://cdn.discordapp.com/emojis/501.gif?size=48&name=moving&lossless=true) there".to_owned()),
+        "an animated one becomes a link"
+    );
+    assert_eq!(
+        send(&mut engine, "999", "<:far:777>"),
+        Some("[far](https://cdn.discordapp.com/emojis/777.webp?size=48&name=far&lossless=true)".to_owned()),
+        "an emoji from elsewhere too"
+    );
+    assert_eq!(send(&mut engine, "100", r"\<:far:777>"), None, "an escaped one stays text");
+    set(&mut engine, "fake-nitro", "useHyperLinks", json!(false));
+    assert_eq!(send(&mut engine, "999", "<:far:777>"), Some("https://cdn.discordapp.com/emojis/777.webp?size=48&name=far&lossless=true".to_owned()));
+
+    // Received: the link becomes the emoji again, and its preview goes
+    let mut fake = message("1", "2", "[far](https://cdn.discordapp.com/emojis/777.webp?size=48&name=far&lossless=true)");
+    fake["embeds"] = json!([{ "type": "image", "url": "https://cdn.discordapp.com/emojis/777.webp?size=48&name=far&lossless=true" }]);
+    let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", fake));
+    assert_eq!((out["content"].as_str(), out["embeds"].as_array().unwrap().len()), (Some("<:far:777>"), 0));
+    assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "look https://cdn.discordapp.com/emojis/7.png")), Outcome::Pass, "not in a sentence");
+    set(&mut engine, "fake-nitro", "enableEmojiBypass", json!(false));
+    set(&mut engine, "fake-nitro", "enableStreamQualityBypass", json!(false));
+    assert!(host.overrides().is_empty(), "with both bypasses off, Discord sees your real Nitro");
+}
+
+#[test]
+fn fake_mute_says_muted_only_while_on_and_keeps_discord_unmuted() {
+    let (mut engine, host) = signed_in("1");
+    start(&mut engine, "fake-mute");
+    let state = json!({ "self_mute": false, "self_deaf": false, "self_video": false }).to_string();
+    assert_eq!(engine.gateway("@send:VOICE_STATE_UPDATE", &state), Outcome::Pass, "off: as it is");
+    set(&mut engine, "fake-mute", "active", json!(true));
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("Fake Mute is on")));
+    let (_, sent) = json_of(engine.gateway("@send:VOICE_STATE_UPDATE", &state));
+    assert_eq!(sent, json!({ "self_mute": true, "self_deaf": false, "self_video": false }));
+    let (_, back) = json_of(gateway(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "1", "self_mute": true, "self_deaf": false })));
+    assert_eq!(back["self_mute"], false, "Discord keeps its microphone on");
+    assert_eq!(gateway(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "self_mute": true })), Outcome::Pass, "others are as they are");
+}
+
+#[test]
+fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
+    let (mut engine, host) = signed_in("1");
+    start(&mut engine, "custom-profile");
+    assert!(host.overrides().is_empty(), "nothing set, nothing laid over");
+    set(&mut engine, "custom-profile", "globalName", json!("Panda"));
+    set(&mut engine, "custom-profile", "accentColor", json!("#9ccbff"));
+    set(&mut engine, "custom-profile", "staff", json!(true));
+    set(&mut engine, "custom-profile", "nitroLevel", json!(3));
+    set(&mut engine, "custom-profile", "bio", json!("hello"));
+    let overrides = host.overrides();
+    let (_, mine) = overrides.iter().find(|(user, _)| user == "@me").unwrap();
+    let mine: Value = serde_json::from_str(mine).unwrap();
+    assert_eq!((mine["global_name"].clone(), mine["accent_color"].clone(), mine["public_flags"].clone()), (json!("Panda"), json!(0x9ccbff), json!(1)));
+
+    let response = json!({ "status": 200, "body": { "user": { "id": "1", "username": "me" }, "user_profile": { "bio": "real" }, "badges": [] }, "request": { "method": "GET", "path": "/users/1/profile" } });
+    let Outcome::Replace(json) = engine.response(&response.to_string()) else { panic!("the profile changes") };
+    let profile: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(profile["body"]["user_profile"]["bio"], "hello");
+    let ids: Vec<&str> = profile["body"]["badges"].as_array().unwrap().iter().map(|badge| badge["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["staff", "premium"], "in Discord's order");
+    assert_eq!(profile["body"]["badges"][1]["icon"], "2895086c18d5531d499862e41d1155a6", "Gold");
+
+    // Shared on Endcord's server, in Endcord's format
+    engine.action("custom-profile", "share");
+    let copied = host.copied();
+    assert!(copied[0].starts_with("**Panda** · Nitro · 1 badge · Bio\n-# ||ecp2 {"), "{copied:?}");
+    let content = format!("**Other**\n-# ||ecp2 {}||", r#"{"globalName":"Other","bio":"hi","badgeFlags":64,"avatar":"https://evil.example/x.png"}"#);
+    let mut post = message("50", "7", &content);
+    post["channel_id"] = json!("1575191153672986694");
+    gateway(&mut engine, "MESSAGE_CREATE", post);
+    let overrides = host.overrides();
+    let (_, other) = overrides.iter().find(|(user, _)| user == "7").expect("the author's profile is laid over them");
+    assert_eq!(serde_json::from_str::<Value>(other).unwrap()["global_name"], "Other");
+    let response = json!({ "status": 200, "body": { "user": { "id": "7", "username": "o" } }, "request": { "method": "GET", "path": "/users/7/profile" } });
+    let Outcome::Replace(json) = engine.response(&response.to_string()) else { panic!() };
+    let profile: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!((profile["body"]["user_profile"]["bio"].as_str(), profile["body"]["badges"][0]["id"].as_str()), (Some("hi"), Some("hypesquad_house_1")));
+    assert!(host.stored("custom-profile", Area::Data).unwrap().contains("Other"), "kept for the next start");
+    assert!(!host.stored("custom-profile", Area::Data).unwrap().contains("evil"), "pictures from elsewhere are dropped");
+    gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "50", "channel_id": "1575191153672986694" }));
+    assert!(host.overrides().iter().all(|(user, _)| user != "7"), "a profile taken down goes");
+    set(&mut engine, "custom-profile", "isEnabled", json!(false));
+    assert!(host.overrides().is_empty());
+    assert!(host.logs().iter().all(|line| line.level != Level::Error), "{:?}", host.logs());
 }

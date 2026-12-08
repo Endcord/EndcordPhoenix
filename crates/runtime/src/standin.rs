@@ -24,6 +24,9 @@ struct State {
     /// Pets showing: (number, plugin, spec)
     pets: Vec<(u32, String, String)>,
     next_pet: u32,
+    copied: Vec<String>,
+    /// Overrides in place: (handle, plugin, user, fields)
+    overrides: Vec<(u32, String, String, String)>,
 }
 
 #[derive(Default)]
@@ -60,6 +63,16 @@ impl StandIn {
 
     pub fn api_calls(&self) -> Vec<(String, ApiRequest)> {
         self.state().api_calls.clone()
+    }
+
+    /// The user overrides in place, as (user, fields JSON)
+    pub fn overrides(&self) -> Vec<(String, String)> {
+        self.state().overrides.iter().map(|(_, _, user, fields)| (user.clone(), fields.clone())).collect()
+    }
+
+    /// What `ui.copy` put on the clipboard, oldest first
+    pub fn copied(&self) -> Vec<String> {
+        self.state().copied.clone()
     }
 
     /// The pets showing, as (plugin, spec JSON)
@@ -119,5 +132,21 @@ impl Host for StandIn {
 
     fn unpet(&self, plugin: &str, pet: u32) {
         self.state().pets.retain(|(number, owner, _)| *number != pet || owner != plugin);
+    }
+
+    fn copy(&self, _plugin: &str, text: &str) {
+        self.state().copied.push(text.into());
+    }
+
+    fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {
+        let mut state = self.state();
+        state.next_pet += 1;
+        let handle = state.next_pet;
+        state.overrides.push((handle, plugin.into(), user.into(), fields.into()));
+        handle
+    }
+
+    fn unoverride(&self, plugin: &str, handle: u32) {
+        self.state().overrides.retain(|(number, owner, ..)| *number != handle || owner != plugin);
     }
 }

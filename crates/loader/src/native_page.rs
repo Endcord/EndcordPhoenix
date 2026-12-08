@@ -57,8 +57,16 @@ static BUILDERS: OnceLock<Builders> = OnceLock::new();
 static PATHS: OnceLock<Paths> = OnceLock::new();
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 /// What the pages show beyond the files (the plugin filter, the plugin whose settings are open, the search box)
-static VIEW: Mutex<View> =
-    Mutex::new(View { filter: page::Filter::All, settings: None, query: String::new(), searching: false, dropdown: None, tags: Vec::new() });
+static VIEW: Mutex<View> = Mutex::new(View {
+    filter: page::Filter::All,
+    settings: None,
+    query: String::new(),
+    searching: false,
+    dropdown: None,
+    tags: Vec::new(),
+    editing: None,
+    draft: String::new(),
+});
 /// `VIEW.searching`, readable without the lock: whether keys go into the search box
 static SEARCHING: AtomicBool = AtomicBool::new(false);
 /// The message hook that takes keys for the search box, once it is in (an HHOOK)
@@ -321,11 +329,15 @@ pub fn close() {
     }
 }
 
-/// Keys stop going into the search box; `clear` empties it too
+/// Keys stop going into the search box and the setting being typed into (which keeps what was typed); `clear`
+/// empties the search box too
 fn stop_search(clear: bool) {
     SEARCHING.store(false, Ordering::Relaxed);
     if let Ok(mut view) = VIEW.try_lock() {
         view.searching = false;
+        if let Some(paths) = PATHS.get() {
+            _ = page::save_draft(paths, &mut view);
+        }
         if clear {
             view.query.clear();
         }
@@ -772,6 +784,33 @@ impl Ui<'_> {
                     self.push(&mut under, menu);
                     let under = self.finish(&mut under);
                     self.push(&mut column, under);
+                    Some(self.finish(&mut column))
+                }
+                Item::Text { label, description, text, placeholder, active, .. } => {
+                    // Label (and description) over the field: what it holds, or a faint placeholder; a caret while typing
+                    let mut column = self.column(6.0);
+                    self.push(&mut column, self.text(TEXT_LABEL, label, Tone::Plain));
+                    if !description.is_empty() {
+                        self.push(&mut column, self.text(TEXT_SMALL, description, Tone::Muted));
+                    }
+                    let mut inside = Vec::new();
+                    if !text.is_empty() {
+                        let mut words = self.column(0.0);
+                        let style = self.style(&mut words);
+                        set(style, style::FLEX_SHRINK, some(1.0));
+                        set(style, style::MIN_WIDTH, 0u64);
+                        self.push(&mut words, self.text(TEXT_SMALL_STRONG, text, if *placeholder { Tone::Muted } else { Tone::Plain }));
+                        let words = self.finish(&mut words);
+                        inside.push(words);
+                    }
+                    if *active {
+                        inside.push(self.caret());
+                    }
+                    let field = match self.field_clickable(label, inside, *active) {
+                        Some(field) => field,
+                        None => self.empty(),
+                    };
+                    self.push(&mut column, field);
                     Some(self.finish(&mut column))
                 }
                 Item::Note(text) => Some(self.text(TEXT_SMALL, text, Tone::Muted)),
@@ -1310,7 +1349,7 @@ fn run(control: usize, on: bool, app: usize) {
         let action = control_action(control)?;
         let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let outcome = page::act(paths, &action, on, &mut view);
-        SEARCHING.store(view.searching, Ordering::Relaxed);
+        SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         Some((action.clone(), outcome))
     });
     match result {
@@ -1324,6 +1363,7 @@ fn run(control: usize, on: bool, app: usize) {
         Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook_on(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }),
         Ok(Some((_, Ok(Some(Effect::Login))))) => crate::settings::apply_login(),
         Ok(Some((_, Ok(Some(Effect::Location(location)))))) => crate::settings::move_group(location),
+        Ok(Some((_, Ok(Some(Effect::PluginAction { plugin, key }))))) => crate::windows::plugin_action(plugin, key),
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}
@@ -1348,6 +1388,7 @@ fn estimated_height(popup: &Popup) -> f32 {
             Item::Switch { .. } | Item::Button { .. } => 56.0,
             Item::Choices { choices, .. } => 64.0 + 40.0 * (choices.len().saturating_sub(1) / 3) as f32,
             Item::Dropdown { dropdown, .. } => 48.0 + if dropdown.open { 8.0 + 34.0 * dropdown.options.len() as f32 } else { 0.0 },
+            Item::Text { text, .. } => 64.0 + 22.0 * (text.chars().count() / 50) as f32,
             Item::Note(text) => 20.0 * (1 + text.chars().count() / 60) as f32,
         }
     };
@@ -1423,7 +1464,8 @@ fn take_message(message: &mut MSG) {
             }
             let control = held(VK_CONTROL);
             let typed = match key {
-                VK_ESCAPE | VK_RETURN | VK_TAB => Some(Key::Done),
+                VK_ESCAPE => Some(Key::Cancel),
+                VK_RETURN | VK_TAB => Some(Key::Done),
                 VK_BACK if control => Some(Key::DeleteWord),
                 VK_BACK => Some(Key::Backspace),
                 // Ctrl+V
@@ -1496,12 +1538,14 @@ fn paste() {
     }
 }
 
-/// A key for the search box: changes the query, and asks Discord to draw the page again when it did
+/// A key for the search box or the setting being typed into, and asks Discord to draw the page again when it changed
+/// something
 fn type_key(key: Key) {
+    let Some(paths) = PATHS.get() else { return };
     let changed = {
         let Ok(mut view) = VIEW.try_lock() else { return };
-        let changed = page::type_key(&mut view, key);
-        SEARCHING.store(view.searching, Ordering::Relaxed);
+        let changed = page::type_key(paths, &mut view, key);
+        SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         changed
     };
     if !changed {

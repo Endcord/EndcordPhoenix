@@ -112,6 +112,25 @@ pub struct View {
     pub dropdown: Option<DropdownId>,
     /// Tags picked in the Plugins page's tag filter: a plugin is listed when it has every one
     pub tags: Vec<String>,
+    /// The plugin text or number setting being typed into, and what it holds so far
+    pub editing: Option<Editing>,
+    pub draft: String,
+}
+
+/// A plugin setting being typed into
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Editing {
+    pub plugin: String,
+    pub key: String,
+    /// It takes a number: the text is read as one when it is saved
+    pub number: bool,
+}
+
+impl View {
+    /// Whether keys go to the page: the search box or a setting being typed into
+    pub fn takes_keys(&self) -> bool {
+        self.searching || self.editing.is_some()
+    }
 }
 
 /// What a switch or a button does
@@ -153,6 +172,10 @@ pub enum Action {
     Dropdown(Option<DropdownId>),
     /// Pick a tag in the tag filter, or unpick it (a drop-down's choice; the list stays open)
     Tag(String),
+    /// Type into a plugin's text or number setting (a click on its field), starting from what it holds
+    Edit { plugin: String, key: String, number: bool, from: String },
+    /// A plugin's own button (`actions` in its definition)
+    PluginAction { plugin: String, key: String },
     /// Write every event plugins see to the log
     DebugLog,
     /// Log where Discord crashed, from the next start
@@ -179,6 +202,11 @@ pub enum Effect {
     Login,
     /// Move the Endcord Settings group in the sidebar
     Location(SettingsLocation),
+    /// Hand a plugin's button press to the plugin
+    PluginAction {
+        plugin: String,
+        key: String,
+    },
 }
 
 /// How a line of text shows
@@ -232,6 +260,8 @@ pub enum Item {
     Choices { label: String, description: String, choices: Vec<Button> },
     /// Label and description, with a drop-down at the end
     Dropdown { label: String, description: String, dropdown: Dropdown },
+    /// Label and description over a text field: what the setting holds (or a faint placeholder); a click types into it
+    Text { label: String, description: String, text: String, placeholder: bool, active: bool, action: Action },
     /// A line of text
     Note(String),
 }
@@ -373,6 +403,7 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
             Item::Button { button, .. } => out.push(Control::Button(&button.action)),
             Item::Choices { choices, .. } => out.extend(choices.iter().map(|choice| Control::Button(&choice.action))),
             Item::Dropdown { dropdown, .. } => dropdown_controls(std::slice::from_ref(dropdown), out),
+            Item::Text { action, .. } => out.push(Control::Button(action)),
             Item::Note(_) => {}
         }
     }
@@ -624,6 +655,8 @@ pub struct PluginMeta {
     pub tags: Vec<String>,
     /// The settings schema as the plugin declared it: `{ key: { type, default, description, options?, min?, max? } }`
     pub settings: Value,
+    /// The plugin's own buttons: `{ key: { label, description } }`
+    pub actions: Value,
 }
 
 /// Every loaded plugin's [`PluginMeta`], by id. Plugins missing from it get a name made from their id and no options.
@@ -729,10 +762,10 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// A plugin's options as items: a switch per on/off option, a switch per choice, a line for the rest
-fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value) {
+/// A plugin's options as items: a switch per on/off option, a row of buttons per pick-one option, a text field per text
+/// or number option (the one being typed into shows what is typed), then the plugin's own buttons
+fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value, actions: &Value, view: &View) {
     let values = setting_values(paths, id, schema);
-    let file = format!(r"settings\{id}.json");
     for (key, setting) in schema.as_object().into_iter().flatten() {
         let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
         let value = values.get(key).cloned().unwrap_or(Value::Null);
@@ -749,13 +782,46 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
                     .collect();
                 section.choices(title, "", buttons);
             }
-            _ => section.note(format!("{title}: {} ({file})", shown(&value))),
+            kind => {
+                let number = kind == Some("number");
+                let active = view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == *key);
+                let secret = setting.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                let held = match &value {
+                    Value::String(text) => text.clone(),
+                    Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+                let (text, placeholder) = if active {
+                    (view.draft.clone(), false)
+                } else if held.is_empty() {
+                    (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true)
+                } else if secret {
+                    ("•".repeat(8), false)
+                } else {
+                    (held.clone(), false)
+                };
+                section.items.push(Item::Text {
+                    label: title,
+                    description: String::new(),
+                    text,
+                    placeholder,
+                    active,
+                    action: Action::Edit { plugin: id.into(), key: key.clone(), number, from: held },
+                });
+            }
         }
+    }
+    for (key, action) in actions.as_object().into_iter().flatten() {
+        let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
+        let description = action.get("description").and_then(Value::as_str).unwrap_or_default();
+        let row = if description.is_empty() { label.clone() } else { description.to_owned() };
+        section.button(row, "", button(label, Action::PluginAction { plugin: id.into(), key: key.clone() }));
     }
 }
 
 fn has_options(meta: Option<&PluginMeta>) -> bool {
-    meta.and_then(|meta| meta.settings.as_object()).is_some_and(|settings| !settings.is_empty())
+    let any = |value: &Value| value.as_object().is_some_and(|map| !map.is_empty());
+    meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions))
 }
 
 /// A red line for the header when something is wrong in the loader's report; nothing when all is well
@@ -950,7 +1016,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         let open = view.settings.as_deref() == Some(row.id.as_str());
         if open && let Some(meta) = meta {
             let mut options = Section::new("");
-            plugin_options(&mut options, paths, &row.id, &meta.settings);
+            plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
             popup =
                 Some(Popup { card: index, title: name.clone(), description: meta.description.clone(), close: Action::Settings(None), items: options.items });
         }
@@ -1026,6 +1092,11 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
     if *action != Action::Search {
         view.searching = false;
     }
+    // Typing into a setting ends with any control, and what was typed is kept, as when its field loses focus
+    let typing_here = matches!((action, &view.editing), (Action::Edit { plugin, key, .. }, Some(editing)) if *plugin == editing.plugin && *key == editing.key);
+    if !typing_here {
+        save_draft(paths, view)?;
+    }
     if !matches!(action, Action::Dropdown(_) | Action::Tag(_)) {
         view.dropdown = None;
     }
@@ -1073,6 +1144,15 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             view.dropdown = *dropdown;
             Ok(None)
         }
+        Action::Edit { plugin, key, number, from } if on => {
+            if typing_here {
+                return Ok(Some(Effect::Search));
+            }
+            view.draft = from.clone();
+            view.editing = Some(Editing { plugin: plugin.clone(), key: key.clone(), number: *number });
+            Ok(Some(Effect::Search))
+        }
+        Action::PluginAction { plugin, key } if on => Ok(Some(Effect::PluginAction { plugin: plugin.clone(), key: key.clone() })),
         Action::Tag(tag) if on => {
             match view.tags.iter().position(|picked| picked.eq_ignore_ascii_case(tag)) {
                 Some(at) => _ = view.tags.remove(at),
@@ -1093,40 +1173,70 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         | Action::Search
         | Action::ClearSearch
         | Action::Dropdown(_)
-        | Action::Tag(_) => Ok(None),
+        | Action::Tag(_)
+        | Action::Edit { .. }
+        | Action::PluginAction { .. } => Ok(None),
     }
 }
 
-/// What a key typed into the search box does to what it holds
+/// What a key typed into the search box or a setting does to what it holds
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
     Backspace,
     /// Ctrl+Backspace: the last word
     DeleteWord,
-    /// Escape, Enter or Tab: typing stops going into the box
+    /// Enter, Tab or a click elsewhere: typing stops; a setting keeps what was typed
     Done,
+    /// Escape: typing stops; a setting keeps what it had
+    Cancel,
 }
 
 /// The longest query the search box holds
 pub const MAX_QUERY: usize = 64;
+/// The longest text a setting takes from the keyboard
+pub const MAX_DRAFT: usize = 2000;
 
-/// Applies a key to the search box. Returns whether anything changed.
-pub fn type_key(view: &mut View, key: Key) -> bool {
+/// Applies a key to the search box or the setting being typed into; a setting's text is saved when typing ends with
+/// Done. Returns whether anything changed.
+pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
+    let editing = view.editing.is_some();
+    let (text, most) = if editing { (&mut view.draft, MAX_DRAFT) } else { (&mut view.query, MAX_QUERY) };
     match key {
-        Key::Char(c) if !c.is_control() && view.query.chars().count() < MAX_QUERY => view.query.push(c),
+        Key::Char(c) if !c.is_control() && text.chars().count() < most => text.push(c),
         Key::Char(_) => return false,
-        Key::Backspace => return view.query.pop().is_some(),
+        Key::Backspace => return text.pop().is_some(),
         Key::DeleteWord => {
-            let kept = view.query.trim_end().rfind(char::is_whitespace).map_or(0, |at| at + 1);
-            if kept == view.query.len() {
+            let kept = text.trim_end().rfind(char::is_whitespace).map_or(0, |at| at + 1);
+            if kept == text.len() {
                 return false;
             }
-            view.query.truncate(kept);
+            text.truncate(kept);
         }
-        Key::Done => view.searching = false,
+        Key::Done if editing => _ = save_draft(paths, view),
+        Key::Cancel if editing => {
+            view.editing = None;
+            view.draft.clear();
+        }
+        Key::Done | Key::Cancel => view.searching = false,
     }
     true
+}
+
+/// Writes what was typed into the setting being typed into, if it is a value the setting takes (a number setting needs
+/// a number), and stops typing into it
+pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
+    let Some(editing) = view.editing.take() else { return Ok(()) };
+    let draft = std::mem::take(&mut view.draft);
+    let value = if editing.number {
+        match draft.trim().parse::<f64>().ok().filter(|number| number.is_finite()).and_then(serde_json::Number::from_f64) {
+            Some(number) => Value::Number(number),
+            None => return Ok(()),
+        }
+    } else {
+        Value::String(draft)
+    };
+    set_setting(paths, &editing.plugin, &editing.key, value)
 }
 
 #[cfg(test)]
@@ -1157,6 +1267,7 @@ mod tests {
                     "delay": { "type": "number", "default": 5, "min": 0, "max": 60, "description": "Seconds to wait" },
                     "note": { "type": "string", "default": "", "description": "A note" }
                 }),
+                actions: json!({ "share": { "label": "Copy", "description": "Copy what to share" } }),
             },
         );
         catalog
@@ -1283,8 +1394,16 @@ mod tests {
         let picked: Vec<&str> = choices.iter().filter(|(_, _, picked)| *picked).map(|(_, label, _)| *label).collect();
         assert_eq!(picked, vec!["Everywhere"], "the default is picked");
         assert_eq!(choices.len(), 2);
-        assert!(page.notes().any(|line| line.contains("Seconds to wait: 5") && line.contains(r"settings\silent-typing.json")));
-        assert!(page.notes().any(|line| line.contains("A note: empty")));
+        let texts: Vec<(&str, &str, bool)> = popup
+            .items
+            .iter()
+            .filter_map(|item| if let Item::Text { label, text, placeholder, .. } = item { Some((label.as_str(), text.as_str(), *placeholder)) } else { None })
+            .collect();
+        assert_eq!(texts, [("Seconds to wait", "5", false), ("A note", "Not set", true)], "text and number options are fields");
+        assert!(
+            popup.items.iter().any(|item| matches!(item, Item::Button { label, button, .. } if label == "Copy what to share" && button.action == Action::PluginAction { plugin: "silent-typing".into(), key: "share".into() })),
+            "the plugin's own buttons come last"
+        );
 
         act(&paths, flag.0, true, &mut view).unwrap();
         let dms = choices.iter().find(|(_, label, _)| *label == "Only in DMs").unwrap().0;
@@ -1299,6 +1418,39 @@ mod tests {
         let values = setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings);
         assert_eq!((values["delay"].clone(), values["where"].clone()), (json!(5), json!("everywhere")), "values the plugin wouldn't take read as the default");
         assert!(set_setting(&paths, "../x", "a", json!(1)).is_err());
+
+        // Typing into the fields: a number is saved as one, Escape keeps what was there, another control keeps the text
+        let delay = Action::Edit { plugin: "silent-typing".into(), key: "delay".into(), number: true, from: "5".into() };
+        assert_eq!(act(&paths, &delay, true, &mut view).unwrap(), Some(Effect::Search));
+        assert!(view.takes_keys() && view.draft == "5");
+        type_key(&paths, &mut view, Key::Backspace);
+        for c in "12".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(
+            page.blocks.iter().any(|block| matches!(block, Block::Grid(Grid { popup: Some(popup), .. })
+            if popup.items.iter().any(|item| matches!(item, Item::Text { text, active: true, .. } if text == "12")))),
+            "the field shows what is typed"
+        );
+        type_key(&paths, &mut view, Key::Done);
+        assert!(!view.takes_keys());
+        assert_eq!(setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings)["delay"], json!(12.0));
+        let note = Action::Edit { plugin: "silent-typing".into(), key: "note".into(), number: false, from: String::new() };
+        act(&paths, &note, true, &mut view).unwrap();
+        type_key(&paths, &mut view, Key::Char('x'));
+        type_key(&paths, &mut view, Key::Cancel);
+        assert_eq!(setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings)["note"], json!(""), "Escape keeps it as it was");
+        act(&paths, &note, true, &mut view).unwrap();
+        for c in "hey".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        act(&paths, &Action::Filter(Filter::All), true, &mut view).unwrap();
+        assert_eq!(setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings)["note"], json!("hey"), "another control keeps the text");
+        assert_eq!(
+            act(&paths, &Action::PluginAction { plugin: "silent-typing".into(), key: "share".into() }, true, &mut view).unwrap(),
+            Some(Effect::PluginAction { plugin: "silent-typing".into(), key: "share".into() })
+        );
 
         act(&paths, &Action::Settings(None), true, &mut view).unwrap();
         assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.iter().all(|block| !matches!(block, Block::Grid(Grid { popup: Some(_), .. }))));
@@ -1420,7 +1572,7 @@ mod tests {
         assert_eq!(act(&paths, &Action::Search, true, &mut view).unwrap(), Some(Effect::Search));
         assert!(view.searching);
         for c in "rN".chars() {
-            assert!(type_key(&mut view, Key::Char(c)));
+            assert!(type_key(&paths, &mut view, Key::Char(c)));
         }
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
         let search = page.search().unwrap();
@@ -1429,12 +1581,12 @@ mod tests {
         assert_eq!(grid(&page).cards.len(), 1, "\"rn\" is Relationship Notifier's initials");
         assert!(matches!(page.control(4), Some(Control::Button(Action::ClearSearch))), "the cross follows the box");
 
-        type_key(&mut view, Key::DeleteWord);
+        type_key(&paths, &mut view, Key::DeleteWord);
         for c in "own too".chars() {
-            type_key(&mut view, Key::Char(c));
+            type_key(&paths, &mut view, Key::Char(c));
         }
         assert_eq!(grid(&build(&paths, "plugins", &catalog, "0.1.0", &view)).cards.len(), 1, "a setting's description matches");
-        type_key(&mut view, Key::Char('\u{7}'));
+        type_key(&paths, &mut view, Key::Char('\u{7}'));
         assert_eq!(view.query, "own too", "control characters aren't typed");
 
         view.query = "nothing like this".into();
@@ -1446,7 +1598,7 @@ mod tests {
         act(&paths, &Action::Search, true, &mut view).unwrap();
         act(&paths, &Action::Filter(Filter::All), true, &mut view).unwrap();
         assert!(!view.searching, "any other control stops typing into the box");
-        assert!(type_key(&mut view, Key::Char('x')) && type_key(&mut view, Key::Backspace) && !type_key(&mut view, Key::Backspace));
+        assert!(type_key(&paths, &mut view, Key::Char('x')) && type_key(&paths, &mut view, Key::Backspace) && !type_key(&paths, &mut view, Key::Backspace));
         _ = fs::remove_dir_all(&paths.root);
     }
 

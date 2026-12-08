@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::host::{ApiRequest, Area, Host, Level};
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// URL, URLSearchParams, atob and btoa, which QuickJS doesn't have and Endcord's plugins use
+const WEB: &str = include_str!("web.js");
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -76,6 +78,9 @@ pub struct PluginInfo {
     pub warning: Option<String>,
     /// The plugin's settings schema, as declared
     pub settings: serde_json::Value,
+    /// The plugin's own buttons: `{ key: { label, description } }`
+    #[serde(default)]
+    pub actions: serde_json::Value,
 }
 
 fn default_category() -> String {
@@ -261,13 +266,22 @@ impl Engine {
         }
     }
 
+    /// One of the plugin's own buttons was pressed
+    pub fn action(&mut self, id: &str, key: &str) {
+        if let Ok(index) = self.index(id)
+            && self.plugins[index].running
+        {
+            self.dispatch(index, "action", (key,));
+        }
+    }
+
     /// Hands one plugin an event only its own listeners see: READY again for a plugin started after it came
     pub fn replay(&mut self, id: &str, event: &str, payload: &str) {
         if let Ok(index) = self.index(id)
             && self.plugins[index].running
             && self.plugins[index].subscriptions.borrow().on.contains(event)
         {
-            self.dispatch(index, "observe", (event, payload));
+            self.dispatch_within(index, "observe", (event, payload), self.budget_for(event));
         }
     }
 
@@ -305,6 +319,7 @@ impl Engine {
         let context = Context::full(&self.runtime)?;
         context.with(|ctx| {
             self.bridge(&ctx, id, &subscriptions)?;
+            ctx.eval::<(), _>(WEB).catch(&ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
 
@@ -374,9 +389,10 @@ impl Engine {
     /// and the new event's listeners see it.
     pub fn gateway(&mut self, event: &str, payload: &str) -> Outcome {
         let mut changed: Option<String> = None;
+        let budget = self.budget_for(event);
         for index in self.wanting(|subscriptions| subscriptions.intercept.contains(event)) {
             let data = changed.as_deref().unwrap_or(payload);
-            match self.dispatch(index, "intercept", (event, data)) {
+            match self.dispatch_within(index, "intercept", (event, data), budget) {
                 Some(Reply::Drop) => return Outcome::Drop,
                 Some(Reply::Text(json)) => changed = Some(json),
                 Some(Reply::Retype(new_event, json)) => {
@@ -391,9 +407,15 @@ impl Engine {
     }
 
     fn observe(&self, event: &str, payload: &str) {
+        let budget = self.budget_for(event);
         for index in self.wanting(|subscriptions| subscriptions.on.contains(event)) {
-            self.dispatch(index, "observe", (event, payload));
+            self.dispatch_within(index, "observe", (event, payload), budget);
         }
+    }
+
+    /// READY and READY_SUPPLEMENTAL hold the whole session and come once: they get the start budget
+    fn budget_for(&self, event: &str) -> Duration {
+        if event.starts_with("READY") { self.options.start_budget } else { self.options.budget }
     }
 
     /// `request_json` is `{ method, path, query, body }`. Drop means: don't send it.
@@ -447,8 +469,16 @@ impl Engine {
     where
         A: for<'js> rquickjs::function::IntoArgs<'js>,
     {
+        self.dispatch_within(index, name, args, self.options.budget)
+    }
+
+    /// As [`Self::dispatch`], with its own budget: READY is megabytes, and gets the start budget to be read in
+    fn dispatch_within<A>(&self, index: usize, name: &str, args: A, budget: Duration) -> Option<Reply>
+    where
+        A: for<'js> rquickjs::function::IntoArgs<'js>,
+    {
         let plugin = &self.plugins[index];
-        let answer = self.timed(self.options.budget, || invoke(&plugin.context, |_, engine| reply(engine.get::<_, Function>(name)?.call(args)?)));
+        let answer = self.timed(budget, || invoke(&plugin.context, |_, engine| reply(engine.get::<_, Function>(name)?.call(args)?)));
         match answer {
             Ok(reply) => Some(reply),
             Err(message) => {
@@ -575,6 +605,15 @@ impl Engine {
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("pet", Function::new(ctx.clone(), move |json: String| host.pet(&plugin, &json))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("copy", Function::new(ctx.clone(), move |text: String| host.copy(&plugin, &text))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("override", Function::new(ctx.clone(), move |user: String, fields: String| host.override_user(&plugin, &user, &fields))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("unoverride", Function::new(ctx.clone(), move |handle: u32| host.unoverride(&plugin, handle))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("unpet", Function::new(ctx.clone(), move |pet: u32| host.unpet(&plugin, pet))?)?;

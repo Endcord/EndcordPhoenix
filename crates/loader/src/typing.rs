@@ -133,6 +133,7 @@ fn blocked(channel: u64) -> bool {
 /// Stands in for the typing function: `(client, channel_id, text ptr, text len, restored_draft)`. Skipped when the
 /// plugins block the request, so nothing is sent.
 unsafe extern "C-unwind" fn typing_detour(client: usize, channel: usize, text: usize, length: usize, restored: usize, f: usize) -> usize {
+    crate::serde_hooks::typed_in(channel as u64);
     let skip = std::panic::catch_unwind(|| blocked(channel as u64)).unwrap_or(false);
     if skip {
         return 0;

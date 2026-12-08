@@ -18,6 +18,8 @@ struct Known {
     description: String,
     /// The settings schema the plugin declared
     schema: Value,
+    /// The plugin's own buttons
+    actions: Value,
     /// `popular`, `new`, …
     tags: Vec<String>,
     loaded: bool,
@@ -79,6 +81,7 @@ impl Plugins {
                         name: info.name,
                         description: info.description,
                         schema: info.settings,
+                        actions: info.actions,
                         tags: info.tags,
                         loaded: true,
                         running: false,
@@ -93,6 +96,7 @@ impl Plugins {
                             name: id.clone(),
                             description: String::new(),
                             schema: Value::Null,
+                            actions: Value::Null,
                             tags: Vec::new(),
                             loaded: false,
                             running: false,
@@ -181,6 +185,7 @@ impl Plugins {
                     description: known.description.clone(),
                     tags: known.tags.clone(),
                     settings: known.schema.clone(),
+                    actions: known.actions.clone(),
                 };
                 (id.clone(), meta)
             })

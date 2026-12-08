@@ -55,6 +55,14 @@ pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
     Some(folder.catalog())
 }
 
+/// The signed-in user's id, from READY
+static ME_ID: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// The signed-in user's id, once READY came
+pub(crate) fn me_id() -> Option<String> {
+    ME_ID.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
 /// READY's payload as it last came, handed to a plugin started after it
 static LAST_READY: Mutex<Option<Arc<str>>> = Mutex::new(None);
 
@@ -66,6 +74,48 @@ pub(crate) fn tell_plugins(event: &'static str, payload: String) {
         return;
     }
     loader.engine.post(move |engine| _ = engine.gateway(event, &payload));
+}
+
+/// Asks the plugins about a request `{ method, path, query, body }`, when one listens to requests; None when none does or
+/// they don't answer within `wait`
+pub(crate) fn ask_request(request: String, wait: Duration) -> Option<Outcome> {
+    let loader = LOADER.get()?;
+    if !loader.engine.wants().requests() {
+        return None;
+    }
+    let outcome = loader.engine.call(wait, move |engine| engine.request(&request));
+    if DEBUG_LOG.load(Ordering::Relaxed) {
+        loader.log.info(&format!("debug: a request to the plugins: {}", outcome.as_ref().map_or("no answer in time", describe)));
+    }
+    outcome
+}
+
+/// Asks the plugins about an answer `{ status, body, request }`, as [`ask_request`]
+pub(crate) fn ask_response(response: String, wait: Duration) -> Option<Outcome> {
+    let loader = LOADER.get()?;
+    if !loader.engine.wants().responses() {
+        return None;
+    }
+    let outcome = loader.engine.call(wait, move |engine| engine.response(&response));
+    if DEBUG_LOG.load(Ordering::Relaxed) {
+        loader.log.info(&format!("debug: an answer to the plugins: {}", outcome.as_ref().map_or("no answer in time", describe)));
+    }
+    outcome
+}
+
+/// Runs an event of Endcord's own through the plugins' intercepts and waits for what they made of it, as [`ask_request`]
+pub(crate) fn ask_event(event: &'static str, payload: String, wait: Duration) -> Option<Outcome> {
+    let loader = LOADER.get()?;
+    if !loader.engine.wants().event(event) {
+        return None;
+    }
+    loader.engine.call(wait, move |engine| engine.gateway(event, &payload))
+}
+
+/// Hands a press of one of a plugin's own buttons to the plugin, without waiting for it
+pub(crate) fn plugin_action(plugin: String, key: String) {
+    let Some(loader) = LOADER.get() else { return };
+    loader.engine.post(move |engine| engine.action(&plugin, &key));
 }
 
 /// Set by the settings page; the watch thread loads every plugin again on its next tick
@@ -276,6 +326,8 @@ fn init() -> Result<(), ()> {
     unsafe { typing::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     // SAFETY: as above.
     unsafe { actions::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
+    // SAFETY: as above.
+    unsafe { crate::serde_hooks::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     pets::set_cache(paths.cache());
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };
@@ -395,13 +447,20 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
             ));
         }
         let bytes = bytes?;
-        if matches!(gateway::peek(bytes), gateway::Peek::Event("READY")) {
-            if let Some(user) = gateway::ready_user(bytes) {
-                loader.host.sign_in(user);
+        let ready = matches!(gateway::peek(bytes), gateway::Peek::Event("READY"));
+        if ready && let Some(user) = gateway::ready_user(bytes) {
+            if let Some(id) = serde_json::from_str::<serde_json::Value>(&user).ok().and_then(|user| user["id"].as_str().map(str::to_owned)) {
+                *ME_ID.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(id);
             }
+            loader.host.sign_in(user);
+        }
+        // The plugins' overrides first, so their events carry the users as Discord will see them
+        let overridden = crate::overrides::apply(bytes, me_id().as_deref());
+        let bytes = overridden.as_deref().unwrap_or(bytes);
+        if ready {
             *LAST_READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = gateway::ready_payload(bytes).map(Arc::from);
         }
-        gateway::rewrite(bytes, &loader.engine, &loader.stats)
+        gateway::rewrite(bytes, &loader.engine, &loader.stats).or(overridden)
     }))
     .ok()
     .flatten();

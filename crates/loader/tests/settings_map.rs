@@ -126,3 +126,25 @@ fn your_own_actions_are_found_by_their_shapes() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn the_serde_sites_are_found_by_their_shapes() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let index = endcord::scan::LazyIndex::new(&image);
+    let sites = endcord::serde_hooks::derive(&index);
+    println!("{sites:#x?}");
+    let (message, voice, profile) = (sites.message.expect("message"), sites.voice.expect("voice"), sites.profile.expect("profile"));
+    if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
+        // Measured by hand on this build: the body's `content` String, `VoiceStateUpdate.self_mute`, and the profile
+        // parser `(out, bytes, len)`
+        assert_eq!((message.begin, message.offset), (0x648b3e0, 0xe0));
+        assert_eq!((voice.begin, voice.offset), (0xdb530f0, 0x58));
+        assert_eq!(profile.begin, 0xf396dbc);
+    }
+    for site in [message, voice, profile] {
+        assert!(endcord_hook::plan(image.read(site.begin, (site.end - site.begin) as usize).unwrap(), 0x1000).is_ok(), "{:#x} can be hooked", site.begin);
+    }
+}

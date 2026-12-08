@@ -418,3 +418,33 @@ fn replay_reaches_only_that_plugins_listeners() {
     assert_eq!(host.stored("late", Area::Data).as_deref(), Some(r#"{"me":"1"}"#));
     assert_eq!(host.stored("other", Area::Data), None);
 }
+
+#[test]
+fn plugins_have_url_and_base64() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "web",
+        r#"
+        const url = new URL("HTTPS://Example.COM:443/a/./b/../c?x=1&y=a+b#top");
+        url.searchParams.set("z", "q r");
+        const relative = new URL("../d?k=v", "https://h.test/one/two/three");
+        let bad = false;
+        try { new URL("not a url"); } catch { bad = true; }
+        ctx.storage.set("out", {
+            href: url.href, host: url.host, hostname: url.hostname, path: url.pathname, y: url.searchParams.get("y"),
+            relative: relative.href, bad, data: new URL("data:text/plain,hi").protocol,
+            canParse: URL.canParse("https://ok.test"), b64: btoa("hello"), back: atob("aGVsbG8="),
+            params: new URLSearchParams({ a: "1", b: "x y" }).toString()
+        });
+        "#,
+    );
+    let out: Value = serde_json::from_str(&host.stored("web", Area::Data).unwrap()).unwrap();
+    assert_eq!(out["out"]["href"], "https://example.com/a/c?x=1&y=a+b&z=q+r#top");
+    assert_eq!((out["out"]["host"].as_str(), out["out"]["path"].as_str(), out["out"]["y"].as_str()), (Some("example.com"), Some("/a/c"), Some("a b")));
+    assert_eq!(out["out"]["relative"], "https://h.test/one/d?k=v", "as browsers resolve it");
+    assert_eq!((out["out"]["bad"].clone(), out["out"]["data"].clone(), out["out"]["canParse"].clone()), (json!(true), json!("data:"), json!(true)));
+    assert_eq!((out["out"]["b64"].as_str(), out["out"]["back"].as_str()), (Some("aGVsbG8="), Some("hello")));
+    assert_eq!(out["out"]["params"], "a=1&b=x+y");
+    assert!(errors(&host, "web").is_empty());
+}

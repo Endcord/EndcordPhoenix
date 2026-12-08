@@ -89,10 +89,59 @@ impl Host for PhoenixHost {
         }
     }
 
+    fn copy(&self, plugin: &str, text: &str) {
+        #[cfg(windows)]
+        if !copy_to_clipboard(text) {
+            self.log.write(plugin, Level::Warn, "ui.copy: the clipboard couldn't be opened");
+        }
+        #[cfg(not(windows))]
+        let _ = (plugin, text);
+    }
+
+    fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {
+        crate::overrides::add(plugin, user, fields)
+    }
+
+    fn unoverride(&self, plugin: &str, handle: u32) {
+        crate::overrides::remove(plugin, handle);
+    }
+
     fn unpet(&self, _plugin: &str, pet: u32) {
         #[cfg(windows)]
         crate::pets::remove(pet);
         #[cfg(not(windows))]
         let _ = pet;
     }
+}
+
+/// Puts `text` on the clipboard as Unicode text
+#[cfg(windows)]
+fn copy_to_clipboard(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+
+    let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
+        return false;
+    }
+    let mut done = false;
+    unsafe {
+        EmptyClipboard();
+        let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
+        if !memory.is_null() {
+            let target = GlobalLock(memory) as *mut u16;
+            if !target.is_null() {
+                std::ptr::copy_nonoverlapping(units.as_ptr(), target, units.len());
+                GlobalUnlock(memory);
+                done = !SetClipboardData(u32::from(CF_UNICODETEXT), memory).is_null();
+            }
+            if !done {
+                GlobalFree(memory);
+            }
+        }
+        CloseClipboard();
+    }
+    done
 }

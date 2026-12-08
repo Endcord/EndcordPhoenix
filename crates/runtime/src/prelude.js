@@ -138,6 +138,13 @@
                     native.subscribe("intercept", String(type));
                     return dispose;
                 },
+                // What Discord sends: Endcord's own events under "@send:"
+                onSend: (type, handler) => {
+                    const name = `@send:${String(type)}`;
+                    const dispose = addTo(running("gateway.onSend").intercept, name, handler);
+                    native.subscribe("intercept", name);
+                    return dispose;
+                },
                 retype: (type, payload) => {
                     const name = String(type);
                     if (!/^[A-Z0-9_]{1,64}$/.test(name)) throw new TypeError(`${name} isn't a gateway event name`);
@@ -188,6 +195,26 @@
             }),
             ui: Object.freeze({
                 toast: message => native.toast(String(message)),
+                copy: text => native.copy(String(text)),
+                overrideUser: (user, fields) => {
+                    const overrides = running("ui.overrideUser").overrides;
+                    const handle = native.override(String(user), JSON.stringify(fields ?? {}));
+                    if (!handle) return () => {};
+                    overrides.push(handle);
+                    return () => {
+                        const at = overrides.indexOf(handle);
+                        if (at < 0) return;
+                        overrides.splice(at, 1);
+                        native.unoverride(handle);
+                    };
+                },
+                onAction: (key, handler) => {
+                    const actions = running("ui.onAction").actions;
+                    actions.set(String(key), handler);
+                    return () => {
+                        if (actions.get(String(key)) === handler) actions.delete(String(key));
+                    };
+                },
                 pet: spec => {
                     const pets = running("ui.pet").pets;
                     const id = native.pet(JSON.stringify(spec));
@@ -226,11 +253,12 @@
                 category: typeof exported.category === "string" && exported.category ? exported.category.toLowerCase() : "utility",
                 tags: Array.isArray(exported.tags) ? exported.tags.filter(tag => typeof tag === "string" && tag) : [],
                 warning: typeof exported.warning === "string" && exported.warning ? exported.warning : null,
-                settings: schema
+                settings: schema,
+                actions: exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {}
             });
         },
         start(id) {
-            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [] };
+            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), overrides: [] };
             definition.start(context(id));
         },
         stop() {
@@ -238,8 +266,19 @@
                 definition.stop?.();
             } finally {
                 for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
+                for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
                 hooks = null;
             }
+        },
+        action(key) {
+            const handler = hooks?.actions.get(key);
+            if (!handler) return undefined;
+            try {
+                handler();
+            } catch (error) {
+                report(`ui.onAction(${key})`, error);
+            }
+            return undefined;
         },
         timer(id) {
             const timer = hooks?.timers.get(id);

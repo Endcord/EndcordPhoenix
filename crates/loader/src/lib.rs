@@ -9,6 +9,7 @@ pub mod gateway;
 pub mod host;
 pub mod log;
 pub mod native_map;
+pub mod overrides;
 pub mod plugins;
 pub mod scan;
 pub mod settings_map;
@@ -27,6 +28,8 @@ mod native_page;
 mod notify;
 #[cfg(windows)]
 mod pets;
+#[cfg(windows)]
+pub mod serde_hooks;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
