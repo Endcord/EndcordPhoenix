@@ -4,14 +4,13 @@
 //!
 //! ```text
 //! %APPDATA%\EndcordNative\
-//!   config.json          plugins on/off, the theme, updates         (Discord's Endcord pages write, loader reads)
+//!   config.json          plugins on/off, updates                    (Discord's Endcord pages write, loader reads)
 //!   plugins\<id>.js      plugins the user added                     (the user puts them there, loader reads)
 //!   settings\<id>.json   each plugin's settings                     (both write)
 //!   storage\<id>.json    each plugin's own data                     (loader writes)
 //!   status.json          what the loader found, hooked and runs     (loader writes, launcher prints)
 //!   logs\endcord.log     the loader's log                           (loader writes)
 //!   cache\               locator results per Discord build          (loader)
-//!   themes\<id>.json     themes the user added                      (the user puts them there, loader reads)
 //!   updates\             the last update check and a staged update  (launcher)
 //! ```
 
@@ -22,11 +21,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub mod backup;
 pub mod page;
 pub mod tab;
-pub mod theme;
-pub mod theme_patch;
 pub mod update;
 
 /// Overrides where Endcord keeps its files; the launcher passes it on to Discord
@@ -106,8 +102,6 @@ pub struct Config {
     pub plugins: BTreeMap<String, bool>,
     /// The Discord.exe to start, if not the usual Phoenix install
     pub discord: Option<String>,
-    /// The active theme's id (`theme::themes`); none means Discord's own colours
-    pub theme: Option<String>,
     /// Where to look for updates, `owner/name` on GitHub; none means `update::DEFAULT_REPOSITORY`
     pub update_repository: Option<String>,
     /// Offer pre-releases as updates too
@@ -118,7 +112,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { plugins: BTreeMap::new(), discord: None, theme: None, update_repository: None, prerelease_updates: false, auto_update: true }
+        Self { plugins: BTreeMap::new(), discord: None, update_repository: None, prerelease_updates: false, auto_update: true }
     }
 }
 

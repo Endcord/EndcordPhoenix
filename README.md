@@ -19,7 +19,7 @@ at a time. Endcord keeps running on the web client.
 | `crates/hook` | x86-64 inline hooks for Windows: the first instructions move to a trampoline, a jump to the detour takes their place |
 | `crates/loader` | The `endcord.dll` loaded into Discord: finds its code, hooks the gateway, runs the engine, draws Endcord's settings pages |
 | `crates/launcher` | Starts Discord with the loader, and installs updates first. `endcord-launch` is the CLI |
-| `crates/common` | The files the loader and the launcher share: config, status, themes, updates, the built-in plugins, and what Endcord's pages in Discord show |
+| `crates/common` | The files the loader and the launcher share: config, status, updates, the built-in plugins, and what Endcord's pages in Discord show |
 | `plugins/` | The 50 built-in plugins, as plain JS |
 | `manifests/phoenix.json` | The locators the loader resolves in a build |
 | `types/endcord.d.ts` | The plugin API |
@@ -62,18 +62,14 @@ the update check once, and `--dry-run` checks a build in a Discord that never ru
 ## Settings, inside Discord
 
 There is no separate Endcord window. Discord's own **User Settings** sidebar gets an **Endcord Settings** section with
-Endcord's own tabs, wearing icons from Discord's own set. Each opens its page right there, drawn with Discord's own
-switches. The tabs follow Endcord's (`src/components/settings/tabs` in Endcord): the same sections, wording and order,
-kept to what the native client can do.
+three tabs, wearing icons from Discord's own set. Each opens its page right there, laid out like Discord's own settings
+with its own cards, switches and buttons: a header card with the page's buttons, then sections of cards.
 
 | Page | What it has |
 |---|---|
-| **Endcord** | The version and how many plugins are on. **Support Endcord**, and **Quick Actions**: Notification Log, Relaunch Discord, Open Settings Folder, View Source Code |
-| **Plugins** | Enabled / Disabled / New / Total counts, then a switch per plugin, popular ones first. A plugin that is on shows its settings under it: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Plugins Folder** to add your own |
-| **Themes** | **Local Themes**: Discord's own colours or one theme, as a choice of one. **Open Themes Folder**, and **Relaunch Discord** to see a new theme |
-| **Endcord Updater** | **Automatically update** and **Include pre-releases**, the repo, the last check, and **What's New** |
-| **Backup & Restore** | **Export Settings** to a JSON file, and **Import** any backup in the backups folder; the current settings are exported first |
-| **Diagnostics** | What the loader found and hooked, plugin health, gateway counts, the log, and **Restart in safe mode** (Discord without Endcord) |
+| **Endcord** | The version and how many plugins are on, **Relaunch Discord** and **Open Folder**. **Troubleshooting**: Safe Mode (**Restart Without Endcord**) and the **Log**. **About**: **GitHub** |
+| **Plugins** | **Enabled**: each plugin that is on, with its settings under it (on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in). **Available**: the rest, popular ones first. **Open Plugins Folder** to add your own |
+| **Updater** | **Automatically update** and **Include pre-releases**, the last check, and **What's New** |
 
 Every switch writes a file under `%APPDATA%\EndcordNative`, and the loader applies it within a second, so editing those
 files by hand works the same.

@@ -22,7 +22,6 @@ use crate::log::{Log, unix_millis};
 use crate::plugins::Plugins as PluginFolder;
 use crate::scan;
 use crate::settings;
-use crate::theme;
 
 /// Everything the hook and the watcher share, set once by init
 struct Loader {
@@ -203,13 +202,10 @@ fn init() -> Result<(), ()> {
         }
     }
 
-    // The sidebar map and the theme file share one xref index, built only if one of them misses its cache.
+    // The xref index is built only if the sidebar map misses its cache.
     let lazy = scan::LazyIndex::new(&image);
-    // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it, so the theme
-    // file is rewritten before Discord first parses it.
-    unsafe { theme::install(&lazy, &fingerprint, &paths, &log, &mut status.hooks) };
     if settings::enabled() {
-        // SAFETY: as above.
+        // SAFETY: `image` is the live module, and init runs before Discord's main thread executes any of it.
         unsafe { settings::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     }
 

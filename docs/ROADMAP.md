@@ -107,17 +107,17 @@ local storage today.
 
 ## Phase 5: in-client UI, kept small — in progress
 
-Written 2026-12-05 from reading the build; Phoenix isn't public, so the live checks wait for it
-([SETTINGS-PAGE.md](SETTINGS-PAGE.md) has the checklist).
+Written from reading the build, then checked in a live Discord: the sidebar and the first, switch-only pages ran on
+2026-12-05 ([SETTINGS-PAGE.md](SETTINGS-PAGE.md) has the checklist for the rest).
 
-- **Done (sidebar):** an "Endcord Settings" group in Discord's User Settings with Endcord, Plugins, Themes and
-  Updater, located by the shape of the code so new builds are mapped again rather than refused.
-- **Done (pages in Discord):** each row opens its page right in Discord's settings view, drawn with Discord's own
-  switch rows: plugins and their options, the theme, update options, and rows that open Endcord's folders. On by
-  default; only on the measured build until its builders can be re-found by shape (elsewhere a click opens Endcord's
-  folder).
-- **Done (themes):** Discord's own theme file is repainted before Discord reads it, so a theme applies to the whole
-  client natively. Six built-in themes, user themes as JSON, chosen on the Themes page.
+- **Done (sidebar):** an "Endcord Settings" group in Discord's User Settings with Endcord, Plugins and Updater, located
+  by the shape of the code so new builds are mapped again rather than refused.
+- **Done (pages in Discord):** each row opens its page right in Discord's settings view, laid out like Discord's own
+  settings: a header card with buttons, then sections of cards holding switch rows, button rows and notes. Plugins and
+  their options, update options, relaunch and safe mode. On by default; only on the measured build until its builders
+  can be re-found by shape (elsewhere a click opens Endcord's folder). The cards and buttons wait for a live run.
+- **Dropped (2026-12-08):** themes, Backup & Restore and Diagnostics. Painting Discord's theme file didn't hold up in
+  a live Discord, and the other two pages had nothing a Phoenix user needed.
 - **Done (updates):** `endcord-launch` checks GitHub releases before it starts Discord and installs a newer one; a tag
   publishes the release.
 - **Next:** an editor for number and text options (they are shown with the file they are set in for now), and the

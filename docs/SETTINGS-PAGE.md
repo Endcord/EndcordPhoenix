@@ -1,18 +1,17 @@
 # Endcord inside Discord's settings
 
-Status, 2026-12-05. Built against Phoenix build `407236a9-1e8a2000-1e866d4d` (the installed `Discord.exe`, 512 MB)
-by **reading its code**. Phoenix is not open to the public yet, so only the sidebar rows have been seen in a live
-Discord. Everything else is behind a check, falls back to something safe, and is listed in the
-[live-test checklist](#live-test-checklist) at the end.
+Status, 2026-12-08. Built against Phoenix build `407236a9-1e8a2000-1e866d4d` (the installed `Discord.exe`, 512 MB,
+version 0.1.0.2383) by **reading its code**. The sidebar rows and the first version of the pages (switch rows only)
+have been seen in a live Discord. The cards and buttons described below are new and have not been run yet: they are
+behind the same checks, and listed in the [live-test checklist](#live-test-checklist) at the end.
 
 Endcord has no window of its own: these pages are where its settings are.
 
 | Piece | Where | State |
 |---|---|---|
-| "Endcord Settings" group in the sidebar with Endcord's own tabs (Endcord, Plugins, Themes, Updater, Backup & Restore, Diagnostics), with Discord's own icons | `crates/loader/src/settings.rs` | **On by default.** The first four rows were seen live earlier (hand-measured version). Now mapped by shape, which reproduces the hand-measured addresses exactly. `ENDCORD_SIDEBAR=0` turns it off |
-| The pages, drawn inside Discord with Discord's own components | `crates/loader/src/native_page.rs`, `native_map.rs`, `common::page` | **On by default** on the measured build. `ENDCORD_NATIVE_PAGE=0` turns it off. Not run live yet |
+| "Endcord Settings" group in the sidebar with three tabs (Endcord, Plugins, Updater), with Discord's own icons | `crates/loader/src/settings.rs` | **On by default.** Seen live. Mapped by shape, which reproduces the hand-measured addresses exactly. `ENDCORD_SIDEBAR=0` turns it off |
+| The pages, drawn inside Discord with Discord's own components | `crates/loader/src/native_page.rs`, `native_map.rs`, `common::page` | **On by default** on the measured build. `ENDCORD_NATIVE_PAGE=0` turns it off. Switch rows seen live; cards and buttons not run yet |
 | Fallback: a click opens Endcord's folder in Explorer | `settings.rs` | On a build the page's builders weren't measured on |
-| Themes painted into Discord itself | `crates/loader/src/theme.rs`, `theme_locate.rs`, `common::theme_patch` | **On when a theme is chosen.** Tested against the real theme file in the build; not run live yet |
 
 None of this touches Discord's access checks.
 
@@ -32,14 +31,14 @@ The walk loops while its byte offset is below `groups × 0x40` and loads the tab
 
 ### What the loader does
 
-1. Copies the table near the image and adds one more group: heading "Endcord Settings", and our ids just above Discord's highest (0x20–0x25 on this build).
+1. Copies the table near the image and adds one more group: heading "Endcord Settings", and our ids just above Discord's highest (0x20–0x22 on this build).
 2. Raises the loop bound by one group and repoints the table loads at the copy.
 3. Hooks four functions:
    - the per-id filter, which then lists our ids;
    - the label lookup, which answers our ids with our labels;
    - the section view;
    - the load path.
-4. Gives each row an icon by copying a real section's flag into a relocated copy of the icon-flag table: Developer (Endcord), Connected Apps (Plugins), Appearance (Themes), Registered Games (Updater), Data & Privacy (Backup & Restore), System (Diagnostics).
+4. Gives each row an icon by copying a real section's flag into a relocated copy of the icon-flag table: Developer (Endcord), Connected Apps (Plugins), Registered Games (Updater).
 
 ### Mapped by shape, not by address
 
@@ -87,20 +86,21 @@ Three other things happen while our page is open:
 - **Header.** The label lookup answers section 0 with our title.
 - **Closing.** Any real section loaded or drawn closes our page.
 
-### Drawing
+### Layout
 
-While the page is open, the section view builds a column and writes it to its output (a 0x20-byte `AnyElement`):
+A page from [`common::page`](../crates/common/src/page.rs) is drawn the way Discord draws its own settings, as a column 24 px apart:
 
-1. `div → flex → flex_col → gap(16px)`.
-2. A heading (`Text` variant 7).
-3. The page's blocks from [`common::page`](../crates/common/src/page.rs), in order:
-   - a section title, as body text in capitals (only two text styles are measured);
-   - a line of text (`Text` variant 0x12);
-   - or a `mana_html::hosted::Switch` row: label, description, switch.
+1. **A header card**: the title (`heading-lg/semibold`) and a line under it (`body-sm/normal`, dimmed) on the left, the page's buttons on the right.
+2. **Sections**: a small title (`heading-xs/semibold`), and 8 px under it a card of the section's items, 12 px apart with Discord's divider between each two. An item is one of:
+   - a **switch**: Discord's settings switch row (label, description, switch);
+   - a **button row**: label (`body-md/medium`) and description on the left, a secondary button on the right;
+   - a **note**: a dimmed line of text.
 
-The page is rebuilt from the files at most every 1.5 s, and holds up to 256 switch rows. If it can't be built at that moment, Discord's own empty section 0 draws.
+The page is rebuilt from the files at most every 1.5 s, and holds up to 256 switches and buttons. If it can't be built at that moment, Discord's own empty section 0 draws.
 
-The builders, measured on this build (`native_map.rs`, each checked against the exception table or its bytes):
+### The builders
+
+All measured on this build (`native_map.rs`); each is checked against the exception table before use.
 
 | Builder | Call |
 |---|---|
@@ -109,90 +109,85 @@ The builders, measured on this build (`native_map.rs`, each checked against the 
 | `gap` | `0x5099290(out, self, px in xmm2)` |
 | push child | `0x78b6c20(&mut Div, &AnyElement)` |
 | Div into element | `0x78d40f0(out[0x20], &Div)` |
+| a Div's style | `0x78cf330(&Div) -> &mut StyleRefinement` |
 | SharedString | `0x703515d(out[0x18], ptr, len)` |
 | Text | `0x50fae30(out[0x310], variant, &SharedString, &Location)` |
 | Text into element | `0x5170650(out, &Text)` |
 | Switch | `0x4a494ff(out[0x258], id ptr, id len, checked)` |
 | `.label` / `.description` | `0x9d692` / `0x9d5c0(out, self, &SharedString)` |
 | Switch into element | `0x4fbf130(out, &Switch)` |
+| Card | `0x4fa0c50(out[0x2a0])` |
+| Card push child | `0xe4d5cd(&mut Card, &AnyElement)` |
+| Card into element | `0x4fc0690(out, &Card)` |
+| Divider | `0x4fa1cb0(out[0x290])`, into element `0x4fc16e0(out, &Divider)` |
+| Button | `0x2fae9ae(out[0x288], id ptr, id len, &SharedString)` |
+| Button inner step | `0x7a28870(out[0x228], &Button)`, copied back over the Button |
+| Button into element | `0x4fbe9e0(out, &Button)` |
 | redraw | `App::notify` `0x798a040(&mut App, entity index, version)` |
 
-### Switch callbacks
+How the new ones were found:
 
-A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`. Ours works like this:
+- **Into element.** Each `mana_html::hosted` component has one "into element" function that loads its type name (`mana_html::hosted::Button`, `…::display::Card`, `…::display::Divider`) next to its size. The Switch's is the one already in use, which confirms the pattern.
+- **Card.** Discord's community-overview settings page calls `Card::new`, sets `+0x299 = 1` and a flex column in the card's own `StyleRefinement` (its first field), pushes children through `0xe4d5cd` (`add rcx,280h`: the children `Vec`), and turns it into an element. The Card's render reads `+0x299` to add the theme's padding, and `+0x298`/`+0x29a` for its look and size.
+- **Button.** The login screens build one with a per-crate copy of `Button::new` (identical code at `0x2fae9ae` and `0x2ff7e2f`), run `0x7a28870` on its inner element, and set the click callback at `+0x270`. The multi-step modal's "secondary" button sets `+0x222 = 1`; its "next" button leaves it 0.
+- **Style fields.** `StyleRefinement`'s `Debug` impl names each field next to the offset it reads: `display` +0x277, `flex_direction` +0x278, `align_items` +0x279, `gap` +0x1b8, `flex_grow` +0xf0, `flex_shrink` +0xf8, `opacity` +0x100, `padding` +0x198. The values follow taffy's enums (`Display::Flex` = 1, `FlexDirection::Column` = 1, `AlignItems::Center` = 4), which the setters `flex`/`flex_col` and the code's own writes confirm. An `Option<f32>` is `{tag u32, f32}`, and a pixel length is `{0u32, f32}`.
+- **Text styles.** The variant indexes the typography table, whose names are stored in order: 1 `heading-xs/semibold`, 7 `heading-lg/semibold`, 15 `body-sm/normal`, 19 `body-md/medium`. A Text's own `StyleRefinement` is at `+0x10`; dimmed text sets its opacity.
 
-- **The box.** It is a leaked `{strong: 1<<48, weak, row}` that is never freed.
-- **The vtable.** It is `[null, 8, 8, f, f, f]`.
-- **The call.** Discord calls `f(rcx = &row, dl = new value, r8 = Window, r9 = App)`.
-- **What `f` does.** It carries out the row through `common::page::act`, which writes `config.json`, `settings\<id>.json` or a backup, the files the loader watches. Then `f` calls `App::notify` with the settings view's entity, read from the view's `Context` while drawing, so the view redraws.
-- **Buttons.** A button is a switch that is always drawn off. Switching it on runs it once, on its own thread:
-  - an open opens a folder or file in Explorer, or an address in the browser;
+### Callbacks
+
+A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`, a Button's click callback one at `+0x270`/`+0x278`. Ours work like this:
+
+- **The box.** It is a leaked `{strong: 1<<48, weak, control}` that is never freed. Switches and buttons are numbered in the order they are drawn, which is the order `Page::controls` lists them.
+- **The vtable.** It is `[null, 8, 8, f, f, f]`, one for switches and one for buttons.
+- **The call.** Discord calls a switch's `f(rcx = &control, dl = new value, r8 = Window, r9 = App)`, and a button's `f(rcx = &control, rdx = &ClickEvent, r8 = Window, r9 = App)`.
+- **What `f` does.** It carries out the control through `common::page::act`, which writes `config.json` or `settings\<id>.json`, the files the loader watches. Then `f` calls `App::notify` with the settings view's entity, read from the view's `Context` while drawing, so the view redraws.
+- **Buttons.**
+  - An open opens a folder or file in Explorer, or an address in the browser.
   - **Relaunch Discord** starts the `endcord-launch.exe` next to the DLL with `--restart --exe <this Discord> --home <home>` (and `--plain` for safe mode). It runs out of Discord's process group, with no window, breaking away from Discord's job when that is allowed, so it outlives the Discord it closes.
 
 ### What each page holds
 
-The pages follow Endcord's own settings tabs (`src/components/settings/tabs` in Endcord): the same sections, titles and wording, kept to what the native client can do. Phoenix has no CSS, so QuickCSS, Custom CSS and the Appearance and Window switches have no counterpart; there is no text input yet, so search, filters and the language picker are left out.
+| Page | Header | Sections |
+|---|---|---|
+| **Endcord** | "v0.1.0 · N plugins on"; **Relaunch Discord**, **Open Folder** | **Troubleshooting**: Safe Mode (**Restart Without Endcord**), Log (**Open Log**). **About**: **GitHub** |
+| **Plugins** | "N on · N off · N in all"; **Open Plugins Folder** | **Enabled**: each plugin that is on, followed by its settings (a switch per on/off setting, a switch per choice of a pick-one setting, a note naming `settings\<id>.json` for a number or text setting). **Available**: the rest, popular first, with New and Popular in the description |
+| **Updater** | version and the last check; **What's New** | **Updates**: Automatically update, Include pre-releases, where releases come from, a problem or a staged update |
 
-| Page | Contents |
-|---|---|
-| **Endcord Settings** | version and plugins on; **Support Endcord** (Star on GitHub); **Quick Actions**: Notification Log (the log file), Relaunch Discord, Open Settings Folder, View Source Code |
-| **Plugins** | Enabled / Disabled / New / Total; under **Plugins**, a switch per plugin, popular first, with New and Popular badges. Under a plugin that is on, its settings: a switch per on/off setting, a switch per choice of a pick-one setting, and a line for each number or text setting naming the `settings\<id>.json` it is set in. Under **Your Plugins**, **Open Plugins Folder** |
-| **Themes** | **Local Themes**: Discord's own colours or one theme, as a choice of one; **Open Themes Folder**; **Relaunch Discord**, since a theme is painted as Discord starts |
-| **Endcord Updater** | **Automatically update**, **Include pre-releases**; **Repo**; **Updates**: version, the last check, a staged update, **What's New** (the releases page). The loader never uses the network: `endcord-launch` does the checking |
-| **Backup & Restore** | **Export Settings** writes `backups\endcord-settings <date>.json` (plugins on, their settings, theme, update options) and opens the folder; **Import Settings** lists the newest ten backups, and importing one exports the current settings first |
-| **Diagnostics** | from `status.json`: loader version, Discord build, state and scan time; **Plugin health**; **Hooks**; **Gateway** counts; **Safe mode**: Restart in safe mode (Discord without Endcord), Open the Log |
+The loader never uses the network: `endcord-launch` checks for updates.
 
-**Only on the measured build.** These builders are monomorphised generics with no strings of their own, so unlike the sidebar they are not re-found by shape yet. On another build the page stays off and the rows open Endcord's folder. To re-measure, start from the anchors noted in `native_map.rs`:
+**Only on the measured build.** These builders are monomorphised generics with no strings of their own, so unlike the sidebar they are not re-found by shape yet. On another build the page stays off and the rows open Endcord's folder. To re-measure, start from the anchors above and the ones noted in `native_map.rs`:
 
-- the type-name strings inside each "into element" function (`mana_html::hosted::Switch`, `mana_gpui::components::text::Text`);
+- the type-name strings inside each "into element" function;
 - `div()` being the most-called 0x88-byte builder;
-- Party Mode's page (`user\party_mode.rs`), which uses the same chain.
-
-## Themes in Discord
-
-Phoenix's four built-in themes (`dark` "Ash", `light`, `midnight` "Onyx", `darker` "Dark") are **one JSON text in read-only data**: 749 colour tokens each, every value `"#rrggbbaa"`. It is parsed once, lazily, on first use.
-
-The initialiser is the one function that names the panic message "built-in theme file parses", and it passes the text as `lea rdx,[rip+text]; mov r8d,len`. [`theme_locate.rs`](../crates/loader/src/theme_locate.rs) finds it that way. The result is cached in `cache\theme-<fingerprint>.json` and re-read before trust.
-
-[`theme_patch.rs`](../crates/common/src/theme_patch.rs) plans the rewrite:
-
-- **Every slot is filled.** All four slots get the theme's base theme's colours, then the theme's own, so the theme shows whichever appearance is picked in Discord.
-- **Friendly tokens.** Endcord's classic names (`background-primary`, `brand`, …) each stand for a few of Discord's Mana tokens. Tokens that share the anchor's colour in the base theme follow it, unless that colour is shared by more than 30 tokens. `brand` also carries darker hover and active shades.
-- **Discord's own names** (`text-default`, `background-base-lower`, …) are set exactly. Unknown names are reported and skipped.
-- **Untouched:** `shadows` and `high_contrast`.
-
-The loader checks that the patched text still scans as the same file, then writes the hex digits in place with `VirtualProtect`. Lengths never change, so nothing is repointed. This happens in init, before Discord's main thread runs, so a new choice on the Themes page shows after Discord restarts (the page says so). The real-build test plans every built-in theme against the real file with nothing skipped.
+- Party Mode's page (`user\party_mode.rs`), which uses the same chain;
+- the login screens and the multi-step modal for the Button, the community-overview page for Card and Divider.
 
 ## Live-test checklist
 
-Run these when Phoenix can be run, in this order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: it logs the faulting address to `%APPDATA%\EndcordNative\logs\endcord.log`. Each step names what to look for in that log.
+Run these in this order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: it logs the faulting address to `%APPDATA%\EndcordNative\logs\endcord.log`. Each step names what to look for in that log.
 
 1. **Map and rows.**
-   - Log: `settings: mapped the sidebar … (load 0x…, section byte +0x…)` on the first start, nothing on the second (cached).
    - Log: `settings: the in-Discord page is ready`.
-   - Discord: User Settings shows "Endcord Settings" with four rows and icons.
-2. **Pages.**
-   - Click "Plugins": our row highlights, the header reads "Plugins", and the column of switches draws.
-   - Scroll to the bottom: the whole list is reachable. If the view doesn't scroll, the plugin list needs splitting into pages.
+   - Discord: User Settings shows "Endcord Settings" with three rows and icons.
+2. **Layout.**
+   - Click "Endcord": a header card with the title, the version line and two buttons on the right; under it the Troubleshooting and About cards.
+   - If it crashes, the probe names the builder: check it against the table above. The new ones are Card, Divider, Button and the style writes.
+   - If a card shows without padding or the rows touch, `CARD_PADDED` or the gap write is off.
+   - If descriptions aren't dimmed, the Text ignores its own opacity; nothing else depends on it.
+   - Click "Plugins": Enabled and Available cards, scrolling to the bottom.
    - Click "Account": the page closes and Account works as normal.
-   - If the page draws empty, the build step returned early (see the log). If it crashes, the probe names the builder; check its signature against the table above.
 3. **Switches and buttons.**
-   - Turn a plugin on: the switch redraws on, `config.json` says so within a second, and the log says the plugin started.
-   - Its settings appear under it. Flip an on/off setting and pick another choice: `settings\<id>.json` follows, and the log shows no "not applied".
-   - "Open Plugins Folder" opens the folder in Explorer, and the switch flips back. "View Source Code" opens the browser.
+   - Turn a plugin on: it moves to Enabled with its settings under it, `config.json` says so within a second, and the log says the plugin started.
+   - Flip an on/off setting and pick another choice: `settings\<id>.json` follows, and the log shows no "not applied".
+   - "Open Plugins Folder" opens the folder in Explorer. "GitHub" opens the browser.
    - "Relaunch Discord": Discord closes and comes back with Endcord within a few seconds. If it closes and stays closed, the launcher died with it: check the log for `relaunching Discord`.
-   - Backup & Restore: Export, change a switch, Import the backup; the switch comes back.
-   - Diagnostics lists the hooks as on; "Restart in safe mode" brings Discord back without the Endcord rows.
-4. **Theme.**
-   - Pick Nord on the Themes page and restart Discord.
-   - Log: `theme "Nord": … tokens set, … values written`.
-   - Discord is Nord in every appearance. Pick "Discord's own colours" and restart: back to normal.
-   - If a colour looks wrong, change the anchor lists in `theme_patch::FRIENDLY`.
-5. **Fallback.** Start once with `ENDCORD_NATIVE_PAGE=0`. A row click (after the first 45 s) opens Endcord's folder, and Discord stays on the page it was on.
-6. **Updater.**
+   - "Restart Without Endcord" brings Discord back without the Endcord rows.
+   - If a button draws but does nothing, the click callback's offset or signature is off.
+4. **Fallback.** Start once with `ENDCORD_NATIVE_PAGE=0`. A row click (after the first 45 s) opens Endcord's folder, and Discord stays on the page it was on.
+5. **Updater.**
    - Publish a test release with a higher version.
    - Start through an installed `endcord-launch`: it prints `downloading Endcord …` then `updated Endcord to …`.
-   - Discord's Updater page shows "Up to date".
+   - Discord's Updater page shows "up to date".
 
 ## Rules
 

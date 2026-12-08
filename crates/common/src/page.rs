@@ -1,12 +1,12 @@
-//! What Endcord's pages inside Discord's settings show, as plain data: a title, then headings, lines of text and rows
-//! with a switch, in order. The loader draws this with Discord's own components; keeping the content here means it is
-//! tested without Discord. A switch writes the files the loader watches, so a change takes effect within a second.
+//! What Endcord's pages inside Discord's settings show, as plain data. The loader draws this with Discord's own
+//! components; keeping the content here means it is tested without Discord.
 //!
-//! The pages follow Endcord's own settings tabs (Endcord, Plugins, Themes, Updater, Backup & Restore, Diagnostics):
-//! their sections, wording and order, kept to what means something in the native client. Phoenix has no CSS, no
-//! QuickCSS and no web plugins, so what Endcord offers for those isn't here. Discord's switch row is the one control
-//! measured so far, so a button is a switch that flips back, and what a switch can't hold (a number, a piece of text)
-//! is shown with the file it is set in.
+//! A page is a header card (title, a line under it, buttons) and then sections: a small title over a card of items.
+//! An item is a setting with a switch, a row with a button at its end, or a line of text. A switch writes the files the
+//! loader watches, so a change takes effect within a second; a button opens something or relaunches Discord.
+//!
+//! Three pages, the ones that mean something in the native client: Endcord, Plugins and Updater. What a switch can't
+//! hold (a number, a piece of text) is shown with the file it is set in, since Discord's text input isn't measured yet.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,15 +15,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::{Config, Paths, Status, backup, tab, theme, update, valid_plugin_id, write_atomic};
+use crate::{Config, Paths, tab, update, valid_plugin_id, write_atomic};
 
-/// Something a row opens: a folder or file in Explorer, or a page in the browser
+/// Something a button opens: a folder or file in Explorer, or a page in the browser
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Home,
     Plugins,
-    Themes,
-    Backups,
     /// The log file itself, which also holds every notification a plugin raised
     Log,
     /// The source repository on GitHub
@@ -43,8 +41,6 @@ impl Place {
         match self {
             Place::Home => folder(paths.root.clone()),
             Place::Plugins => folder(paths.plugins()),
-            Place::Themes => folder(paths.themes()),
-            Place::Backups => folder(paths.backups()),
             Place::Log => {
                 fs::create_dir_all(paths.logs())?;
                 Ok(paths.log().display().to_string())
@@ -55,7 +51,7 @@ impl Place {
     }
 }
 
-/// What flipping a row's switch does
+/// What a switch or a button does
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Turn a plugin on or off
@@ -64,23 +60,17 @@ pub enum Action {
     Flag { plugin: String, key: String },
     /// One choice of a plugin's pick-one option; switching it on picks it
     Choice { plugin: String, key: String, value: Value },
-    /// Use a theme (None: Discord's own colours)
-    Theme(Option<String>),
     /// Update when `endcord-launch` starts Discord
     AutoUpdate,
     /// Count pre-releases as updates
     Prereleases,
-    /// Save the settings to a new backup (a button)
-    Export,
-    /// Replace the settings with this backup's (a button)
-    Import(String),
     /// Open something (a button)
     Open(Place),
     /// Close Discord and start it again through `endcord-launch`; `plain` starts it without Endcord (a button)
     Relaunch { plain: bool },
 }
 
-/// What the loader does after a switch, beyond the files [`act`] wrote
+/// What the loader does after a switch or a button, beyond the files [`act`] wrote
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Open this path or address
@@ -91,86 +81,148 @@ pub enum Effect {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Row {
-    pub action: Action,
+pub struct Button {
     pub label: String,
-    pub description: String,
-    pub on: bool,
+    pub action: Action,
+    /// Discord's filled brand-colour button; otherwise its quieter secondary one
+    pub primary: bool,
 }
 
-/// One piece of a page, top to bottom
+/// One thing in a section's card
 #[derive(Debug, Clone, PartialEq)]
-pub enum Block {
-    /// A section's title, like Endcord's group titles ("Quick Actions", "General")
-    Heading(String),
-    Text(String),
-    Row(Row),
+pub enum Item {
+    /// A setting: label and description, with a switch at the end
+    Switch { action: Action, label: String, description: String, on: bool },
+    /// Label and description, with a button at the end
+    Button { label: String, description: String, button: Button },
+    /// A line of text
+    Note(String),
+}
+
+/// A small title over a card of items
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Section {
+    pub title: String,
+    pub items: Vec<Item>,
+}
+
+/// The card at the top: what the page is, a line about its state, and its buttons
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Header {
+    pub title: String,
+    pub subtitle: String,
+    pub buttons: Vec<Button>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
-    pub title: String,
-    pub blocks: Vec<Block>,
+    pub header: Header,
+    pub sections: Vec<Section>,
+}
+
+/// A switch or a button, in the order the page draws them; a callback names its control by this position
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Control<'a> {
+    Switch(&'a Action),
+    Button(&'a Action),
+}
+
+impl Control<'_> {
+    pub fn action(&self) -> &Action {
+        match self {
+            Control::Switch(action) | Control::Button(action) => action,
+        }
+    }
 }
 
 impl Page {
-    /// The rows, in order; a switch callback names its row by this position
-    pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.blocks.iter().filter_map(|block| match block {
-            Block::Row(row) => Some(row),
-            _ => None,
-        })
-    }
-
-    pub fn row(&self, index: usize) -> Option<&Row> {
-        self.rows().nth(index)
-    }
-
-    /// The lines of text (not the headings)
-    pub fn lines(&self) -> impl Iterator<Item = &str> {
-        self.blocks.iter().filter_map(|block| match block {
-            Block::Text(text) => Some(text.as_str()),
-            _ => None,
-        })
-    }
-
-    pub fn headings(&self) -> impl Iterator<Item = &str> {
-        self.blocks.iter().filter_map(|block| match block {
-            Block::Heading(text) => Some(text.as_str()),
-            _ => None,
-        })
-    }
-
-    /// Keeps at most `limit` rows, and everything above the first row dropped
-    pub fn truncate_rows(&mut self, limit: usize) {
-        let mut rows = 0;
-        let cut = self.blocks.iter().position(|block| {
-            if matches!(block, Block::Row(_)) {
-                rows += 1;
+    /// Every switch and button: the header's buttons, then each section's, top to bottom
+    pub fn controls(&self) -> Vec<Control<'_>> {
+        let mut out: Vec<Control<'_>> = self.header.buttons.iter().map(|button| Control::Button(&button.action)).collect();
+        for item in self.sections.iter().flat_map(|section| &section.items) {
+            match item {
+                Item::Switch { action, .. } => out.push(Control::Switch(action)),
+                Item::Button { button, .. } => out.push(Control::Button(&button.action)),
+                Item::Note(_) => {}
             }
-            rows > limit
-        });
-        if let Some(cut) = cut {
-            self.blocks.truncate(cut);
         }
+        out
     }
 
-    fn heading(&mut self, text: impl Into<String>) {
-        self.blocks.push(Block::Heading(text.into()));
+    pub fn control(&self, index: usize) -> Option<Control<'_>> {
+        self.controls().get(index).copied()
     }
 
-    fn text(&mut self, text: impl Into<String>) {
-        self.blocks.push(Block::Text(text.into()));
+    /// Every switch item, as (action, label, description, on)
+    pub fn switches(&self) -> impl Iterator<Item = (&Action, &str, &str, bool)> {
+        self.sections.iter().flat_map(|section| &section.items).filter_map(|item| match item {
+            Item::Switch { action, label, description, on } => Some((action, label.as_str(), description.as_str(), *on)),
+            _ => None,
+        })
+    }
+
+    /// Every button, the header's first
+    pub fn buttons(&self) -> impl Iterator<Item = &Button> {
+        self.header.buttons.iter().chain(self.sections.iter().flat_map(|section| &section.items).filter_map(|item| match item {
+            Item::Button { button, .. } => Some(button),
+            _ => None,
+        }))
+    }
+
+    /// Every line of text in the sections
+    pub fn notes(&self) -> impl Iterator<Item = &str> {
+        self.sections.iter().flat_map(|section| &section.items).filter_map(|item| match item {
+            Item::Note(text) => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
+    pub fn section(&self, title: &str) -> Option<&Section> {
+        self.sections.iter().find(|section| section.title == title)
+    }
+
+    /// Keeps at most `limit` controls; items past the last one kept are dropped, and so are sections left empty
+    pub fn truncate_controls(&mut self, limit: usize) {
+        let mut left = limit.saturating_sub(self.header.buttons.len());
+        self.header.buttons.truncate(limit);
+        for section in &mut self.sections {
+            let mut keep = section.items.len();
+            for (index, item) in section.items.iter().enumerate() {
+                if matches!(item, Item::Note(_)) {
+                    continue;
+                }
+                if left == 0 {
+                    keep = index;
+                    break;
+                }
+                left -= 1;
+            }
+            section.items.truncate(keep);
+        }
+        self.sections.retain(|section| !section.items.is_empty());
+    }
+}
+
+impl Section {
+    fn new(title: impl Into<String>) -> Self {
+        Self { title: title.into(), items: Vec::new() }
     }
 
     fn switch(&mut self, action: Action, label: impl Into<String>, description: impl Into<String>, on: bool) {
-        self.blocks.push(Block::Row(Row { action, label: label.into(), description: description.into(), on }));
+        self.items.push(Item::Switch { action, label: label.into(), description: description.into(), on });
     }
 
-    /// A button: a switch that is always off and flips back after it is used
-    fn button(&mut self, action: Action, label: impl Into<String>, description: impl Into<String>) {
-        self.switch(action, label, description, false);
+    fn button(&mut self, label: impl Into<String>, description: impl Into<String>, button: Button) {
+        self.items.push(Item::Button { label: label.into(), description: description.into(), button });
     }
+
+    fn note(&mut self, text: impl Into<String>) {
+        self.items.push(Item::Note(text.into()));
+    }
+}
+
+fn button(label: impl Into<String>, action: Action) -> Button {
+    Button { label: label.into(), action, primary: false }
 }
 
 /// What the engine read from a plugin's file
@@ -283,8 +335,8 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// The rows for a plugin's options, under its own row while it is on (Endcord shows them in the plugin's modal)
-fn plugin_options(page: &mut Page, paths: &Paths, id: &str, name: &str, schema: &Value) {
+/// A plugin's options, right under its own switch while it is on
+fn plugin_options(section: &mut Section, paths: &Paths, id: &str, name: &str, schema: &Value) {
     let values = setting_values(paths, id, schema);
     let file = format!(r"settings\{id}.json");
     for (key, setting) in schema.as_object().into_iter().flatten() {
@@ -292,61 +344,57 @@ fn plugin_options(page: &mut Page, paths: &Paths, id: &str, name: &str, schema: 
         let value = values.get(key).cloned().unwrap_or(Value::Null);
         let about = format!("{name} setting");
         match setting.get("type").and_then(Value::as_str) {
-            Some("boolean") => page.switch(Action::Flag { plugin: id.into(), key: key.clone() }, title, about, value == Value::Bool(true)),
+            Some("boolean") => section.switch(Action::Flag { plugin: id.into(), key: key.clone() }, title, about, value == Value::Bool(true)),
             Some("select") => {
                 for (label, choice) in choices(setting) {
                     let on = choice == value;
-                    page.switch(Action::Choice { plugin: id.into(), key: key.clone(), value: choice }, format!("{title}: {label}"), about.clone(), on);
+                    section.switch(Action::Choice { plugin: id.into(), key: key.clone(), value: choice }, format!("{title}: {label}"), about.clone(), on);
                 }
             }
-            _ => page.text(format!("{name} · {title}: {}. Set in {file} in Endcord's folder.", shown(&value))),
+            _ => section.note(format!("{name} · {title}: {}. Set in {file} in Endcord's folder.", shown(&value))),
         }
     }
 }
 
-const RELAUNCH: &str = "Relaunch Discord";
+/// Endcord's own page: what is running, and what to do when something is off
+fn endcord(paths: &Paths, version: &str) -> Page {
+    let on = tab::plugin_rows(paths).iter().filter(|row| row.enabled).count();
+    let plugins = match on {
+        0 => "no plugins on".to_owned(),
+        1 => "1 plugin on".to_owned(),
+        n => format!("{n} plugins on"),
+    };
+    let header = Header {
+        title: "Endcord".into(),
+        subtitle: format!("v{version} · {plugins}"),
+        buttons: vec![button("Relaunch Discord", Action::Relaunch { plain: false }), button("Open Folder", Action::Open(Place::Home))],
+    };
 
-fn theme_name(paths: &Paths) -> String {
-    theme::active(paths).map(|entry| entry.theme.name).unwrap_or_else(|| "Discord's own colours".into())
+    let mut trouble = Section::new("Troubleshooting");
+    trouble.button(
+        "Safe Mode",
+        "Restart Discord once without Endcord, to see whether a problem is Endcord's. Starting it through endcord-launch brings Endcord back.",
+        button("Restart Without Endcord", Action::Relaunch { plain: true }),
+    );
+    trouble.button("Log", "What Endcord and each plugin wrote, with every notification a plugin raised.", button("Open Log", Action::Open(Place::Log)));
+
+    let mut about = Section::new("About");
+    about.button("Endcord Native", "Free and open source under the GPL. A star on GitHub helps.", button("GitHub", Action::Open(Place::Source)));
+
+    Page { header, sections: vec![trouble, about] }
 }
 
-/// Endcord's main tab: who it is, the support card, quick actions
-fn endcord(out: &mut Page, paths: &Paths, version: &str) {
-    let plugins = tab::plugin_rows(paths);
-    let on = plugins.iter().filter(|row| row.enabled).count();
-    out.title = "Endcord Settings".into();
-    let mut tags = format!("Endcord Native v{version} · {on} plugins on");
-    if theme::active(paths).is_some() {
-        tags.push_str(&format!(" · theme {}", theme_name(paths)));
-    }
-    out.text(tags);
-
-    out.heading("Support Endcord");
-    out.text("Free and open source, always. Endcord is built in our spare time. If it makes Discord better for you, a star or a donation helps us keep testing, translating and shipping new features.");
-    out.button(Action::Open(Place::Source), "Star on GitHub", "Opens Endcord Native on GitHub.");
-
-    out.heading("Quick Actions");
-    out.button(Action::Open(Place::Log), "Notification Log", "Endcord's log, with every notification a plugin raised.");
-    out.button(Action::Relaunch { plain: false }, RELAUNCH, "Closes Discord and starts it again with Endcord.");
-    out.button(Action::Open(Place::Home), "Open Settings Folder", "config.json, your plugins and themes, and each plugin's settings.");
-    out.button(Action::Open(Place::Source), "View Source Code", "Endcord Native's code, on GitHub.");
-}
-
-/// Endcord's Plugins tab: the counts, then every plugin, popular ones first
-fn plugins(out: &mut Page, paths: &Paths, catalog: &Catalog) {
+/// The plugins that are on, each with its settings, then the rest, popular ones first
+fn plugins(paths: &Paths, catalog: &Catalog) -> Page {
     let rows = tab::plugin_rows(paths);
     let total = rows.len();
     let enabled = rows.iter().filter(|row| row.enabled).count();
     let tagged = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t == tag));
-    let fresh = rows.iter().filter(|row| tagged(&row.id, "new")).count();
-    out.title = "Plugins".into();
-    let mut counts = format!("Enabled {enabled} · Disabled {}", total - enabled);
-    if fresh > 0 {
-        counts.push_str(&format!(" · New {fresh}"));
-    }
-    counts.push_str(&format!(" · Total {total}"));
-    out.text(counts);
-    out.text("A switch takes effect within a second. A plugin's settings show under it while it is on.");
+    let header = Header {
+        title: "Plugins".into(),
+        subtitle: format!("{enabled} on · {} off · {total} in all. A switch takes effect within a second.", total - enabled),
+        buttons: vec![button("Open Plugins Folder", Action::Open(Place::Plugins))],
+    };
 
     let mut listed: Vec<(bool, String, String, &tab::PluginRow, Option<&PluginMeta>)> = rows
         .iter()
@@ -370,173 +418,78 @@ fn plugins(out: &mut Page, paths: &Paths, catalog: &Catalog) {
             (tagged(&row.id, "popular"), name, description, row, meta)
         })
         .collect();
-    // As Endcord lists them: popular plugins first, then by name
     listed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
 
-    out.heading("Plugins");
+    let mut on = Section::new("Enabled");
+    let mut off = Section::new("Available");
     for (_, name, description, row, meta) in listed {
-        out.switch(Action::Plugin(row.id.clone()), name.clone(), description, row.enabled);
-        if row.enabled
-            && let Some(meta) = meta
-        {
-            plugin_options(out, paths, &row.id, &name, &meta.settings);
+        if row.enabled {
+            on.switch(Action::Plugin(row.id.clone()), name.clone(), description, true);
+            if let Some(meta) = meta {
+                plugin_options(&mut on, paths, &row.id, &name, &meta.settings);
+            }
+        } else {
+            off.switch(Action::Plugin(row.id.clone()), name, description, false);
         }
     }
-
-    out.heading("Your Plugins");
-    out.button(Action::Open(Place::Plugins), "Open Plugins Folder", "Add a plugin's .js file and it shows up in this list.");
-}
-
-/// Endcord's Themes tab, Local Themes
-fn themes(out: &mut Page, paths: &Paths) {
-    let config = Config::load(paths);
-    out.title = "Themes".into();
-    out.text(format!("In use: {}.", theme_name(paths)));
-    out.heading("Local Themes");
-    let active = config.theme.as_deref();
-    out.switch(Action::Theme(None), "Discord's own colours", "No theme: Discord as it ships.", theme::active(paths).is_none());
-    for entry in theme::themes(paths) {
-        let description = if entry.theme.description.is_empty() { format!("By {}", entry.theme.author) } else { entry.theme.description.clone() };
-        let on = active == Some(entry.id.as_str());
-        out.switch(Action::Theme(Some(entry.id)), entry.theme.name, description, on);
+    if on.items.is_empty() {
+        on.note("No plugin is on yet. Turn one on below; its settings show here, under it.");
     }
-    out.button(Action::Open(Place::Themes), "Open Themes Folder", "Add a theme's .json file and it shows up here.");
-    out.button(Action::Relaunch { plain: false }, RELAUNCH, "Endcord paints Discord's colours as Discord starts, so a new theme shows after a relaunch.");
+    if off.items.is_empty() {
+        off.note("Every plugin is on.");
+    }
+    Page { header, sections: vec![on, off] }
 }
 
-/// Endcord's Updater tab
-fn updater(out: &mut Page, paths: &Paths, version: &str) {
+/// Updates: on or off, and how the last check went
+fn updater(paths: &Paths, version: &str) -> Page {
     let config = Config::load(paths);
-    out.title = "Endcord Updater".into();
-    out.switch(
+    let state = match update::load_check(paths) {
+        Some(check) if check.available => format!("{} is available (checked {})", check.latest.unwrap_or_default(), ago(check.checked_at)),
+        Some(check) if check.problem.is_some() => format!("the last check didn't finish ({})", ago(check.checked_at)),
+        Some(check) => format!("up to date (checked {})", ago(check.checked_at)),
+        None => "not checked yet".into(),
+    };
+    let header = Header {
+        title: "Updater".into(),
+        subtitle: format!("Endcord Native v{version} · {state}"),
+        buttons: vec![button("What's New", Action::Open(Place::Releases))],
+    };
+
+    let mut updates = Section::new("Updates");
+    updates.switch(
         Action::AutoUpdate,
         "Automatically update",
         "Install a newer release without asking, each time endcord-launch starts Discord.",
         config.auto_update,
     );
-    out.switch(Action::Prereleases, "Include pre-releases", "Test builds count as updates too.", config.prerelease_updates);
-
-    out.heading("Repo");
-    out.text(update::repository(&config));
-
-    out.heading("Updates");
-    out.text(format!("Endcord Native {version}."));
-    out.text(match update::load_check(paths) {
-        Some(check) if check.available => format!("{} is available (checked {}).", check.latest.unwrap_or_default(), ago(check.checked_at)),
-        Some(check) if check.problem.is_some() => format!("The last check didn't finish: {} ({}).", check.problem.unwrap_or_default(), ago(check.checked_at)),
-        Some(check) => format!("Up to date (checked {}).", ago(check.checked_at)),
-        None => "Not checked yet: endcord-launch checks when it starts Discord.".into(),
-    });
+    updates.switch(Action::Prereleases, "Include pre-releases", "Test builds count as updates too.", config.prerelease_updates);
+    updates.note(format!("Releases come from github.com/{}. endcord-launch checks at most once an hour, before Discord starts.", update::repository(&config)));
+    if let Some(problem) = update::load_check(paths).and_then(|check| check.problem) {
+        updates.note(format!("Last check: {problem}."));
+    }
     if let Some(staged) = update::staged(paths) {
-        out.text(format!("Version {} is downloaded and goes in the next time Endcord starts Discord.", staged.version));
+        updates.note(format!("Version {} is downloaded and goes in the next time Endcord starts Discord.", staged.version));
     }
-    out.button(Action::Open(Place::Releases), "What's New", "Every release and what it changed, on GitHub.");
+    Page { header, sections: vec![updates] }
 }
 
-/// Endcord's Backup & Restore tab
-fn backup_restore(out: &mut Page, paths: &Paths) {
-    out.title = "Backup & Restore".into();
-    out.text("You can import and export your Endcord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover your settings after reinstalling Endcord or Discord.");
-    out.heading("Settings Export contains:");
-    out.text("Which plugins are on, Plugin Settings, the theme and the update options.");
-    out.button(Action::Export, "Export Settings", "Saves a backup in the backups folder in Endcord's folder, and opens it.");
-
-    out.heading("Import Settings");
-    out.text("Importing a settings file will overwrite your current settings. They are exported first, so an import can be undone.");
-    let found = backup::list(paths);
-    if found.is_empty() {
-        out.text("No backups yet. Export one, or put an Endcord Native backup in the backups folder.");
-    }
-    for entry in found.into_iter().take(10) {
-        let label = entry.name.trim_end_matches(".json").to_owned();
-        out.button(Action::Import(entry.name), format!("Import {label}"), format!("Saved {}.", ago(entry.created_at)));
-    }
-    out.button(Action::Open(Place::Backups), "Open Backups Folder", "Copy a backup there from another PC to import it here.");
-}
-
-/// Endcord's Diagnostics tab: what the loader found, hooked and runs, and safe mode
-fn diagnostics(out: &mut Page, paths: &Paths) {
-    out.title = "Diagnostics".into();
-    match Status::load(paths) {
-        None => out.text("Endcord hasn't reported anything yet."),
-        Some(status) => {
-            out.heading("Endcord");
-            let build = if status.discord.fingerprint.is_empty() { "an unknown build".to_owned() } else { format!("build {}", status.discord.fingerprint) };
-            out.text(format!("Loader {} in Discord {build}.", status.loader_version));
-            out.text(format!(
-                "State: {}. It found Discord's code in {} ms{}.",
-                status.state,
-                status.scan_ms,
-                if status.from_cache { " (from its cache)" } else { "" }
-            ));
-            if let Some(problem) = &status.problem {
-                out.text(format!("Problem: {problem}"));
-            }
-
-            out.heading("Plugin health");
-            let running = status.plugins.iter().filter(|plugin| plugin.running).count();
-            out.text(format!("{running} plugins running."));
-            let failed: Vec<_> = status.plugins.iter().filter_map(|plugin| plugin.error.as_ref().map(|error| (plugin, error))).collect();
-            if failed.is_empty() {
-                out.text("Every plugin that is on started without an error.");
-            }
-            for (plugin, error) in failed {
-                let name = if plugin.name.is_empty() { plugin.id.as_str() } else { plugin.name.as_str() };
-                out.text(format!("{name}: {error}"));
-            }
-
-            out.heading("Hooks");
-            for hook in &status.hooks {
-                match (&hook.problem, hook.active) {
-                    (None, true) => out.text(format!("{}: on", hook.name)),
-                    (Some(problem), true) => out.text(format!("{}: on ({problem})", hook.name)),
-                    (problem, false) => out.text(format!("{}: off{}", hook.name, problem.as_ref().map(|problem| format!(" ({problem})")).unwrap_or_default())),
-                }
-            }
-
-            out.heading("Gateway");
-            let counters = &status.counters;
-            out.text(format!(
-                "{} frames received, {} events handed to plugins, {} changed and {} dropped by them.",
-                counters.frames, counters.events, counters.replaced, counters.dropped
-            ));
-        }
-    }
-
-    out.heading("Safe mode");
-    out.text("Starts Discord once without Endcord's plugins and themes, to see whether Endcord causes a problem. Starting Discord through endcord-launch brings them back.");
-    out.button(Action::Relaunch { plain: true }, "Restart in safe mode", "Closes Discord and starts it again without Endcord.");
-    out.button(Action::Open(Place::Log), "Open the Log", "What the loader and each plugin wrote, newest last.");
-}
-
-/// The page for `page`: `overview`, `plugins`, `themes`, `updates`, `backup` or `diagnostics`
+/// The page for `page`: `overview`, `plugins` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str) -> Page {
-    let mut out = Page::default();
     match page {
-        "plugins" => plugins(&mut out, paths, catalog),
-        "themes" => themes(&mut out, paths),
-        "updates" => updater(&mut out, paths, version),
-        "backup" => backup_restore(&mut out, paths),
-        "diagnostics" => diagnostics(&mut out, paths),
-        _ => endcord(&mut out, paths, version),
+        "plugins" => plugins(paths, catalog),
+        "updates" => updater(paths, version),
+        _ => endcord(paths, version),
     }
-    out
 }
 
-/// Carries out a row's switch. Returns what the loader still has to do: open something, or relaunch Discord.
+/// Carries out a switch (`on` is its new state) or a button (`on` is true). Returns what the loader still has to do:
+/// open something, or relaunch Discord.
 pub fn act(paths: &Paths, action: &Action, on: bool) -> io::Result<Option<Effect>> {
     match action {
         Action::Plugin(id) => tab::set_plugin(paths, id, on).map(|()| None),
         Action::Flag { plugin, key } => set_setting(paths, plugin, key, Value::Bool(on)).map(|()| None),
         Action::Choice { plugin, key, value } if on => set_setting(paths, plugin, key, value.clone()).map(|()| None),
-        Action::Theme(Some(id)) if on => theme::select(paths, Some(id)).map(|()| None),
-        Action::Theme(Some(id)) => {
-            if Config::load(paths).theme.as_deref() == Some(id.as_str()) {
-                theme::select(paths, None)?;
-            }
-            Ok(None)
-        }
-        Action::Theme(None) if on => theme::select(paths, None).map(|()| None),
         Action::AutoUpdate | Action::Prereleases => {
             let mut config = Config::load(paths);
             if *action == Action::AutoUpdate {
@@ -546,15 +499,10 @@ pub fn act(paths: &Paths, action: &Action, on: bool) -> io::Result<Option<Effect
             }
             config.save(paths).map(|()| None)
         }
-        Action::Export if on => {
-            backup::export(paths, now_millis(), None)?;
-            Place::Backups.target(paths).map(|target| Some(Effect::Open(target)))
-        }
-        Action::Import(name) if on => backup::import(paths, name, now_millis()).map(|()| None),
         Action::Open(place) if on => place.target(paths).map(|target| Some(Effect::Open(target))),
         Action::Relaunch { plain } if on => Ok(Some(Effect::Relaunch { plain: *plain })),
-        // A picked choice or theme stays picked, and a button only acts when it is switched on
-        Action::Choice { .. } | Action::Theme(None) | Action::Export | Action::Import(_) | Action::Open(_) | Action::Relaunch { .. } => Ok(None),
+        // A picked choice stays picked, and a button only acts when pressed
+        Action::Choice { .. } | Action::Open(_) | Action::Relaunch { .. } => Ok(None),
     }
 }
 
@@ -596,19 +544,24 @@ mod tests {
         let paths = scratch("plugins");
         let catalog = hide_typing();
         let page = build(&paths, "plugins", &catalog, "0.1.0");
-        assert_eq!(page.rows().count(), BUILTIN.len() + 1, "a switch per plugin and the folder button");
-        let first = page.row(0).unwrap();
-        assert_eq!(first.action, Action::Plugin("hide-typing".into()), "popular plugins come first");
-        assert_eq!((first.label.as_str(), first.description.as_str(), first.on), ("Hide Typing", "Popular · Nobody shows as typing", false));
-        assert!(page.rows().any(|row| row.label == "Message Logger"), "unnamed plugins get a name from their id");
-        assert!(!page.rows().any(|row| matches!(row.action, Action::Flag { .. })), "settings show only under a plugin that is on");
-        assert!(matches!(page.rows().last().unwrap().action, Action::Open(Place::Plugins)));
-        assert_eq!(page.headings().collect::<Vec<_>>(), ["Plugins", "Your Plugins"]);
+        let titles: Vec<&str> = page.sections.iter().map(|section| section.title.as_str()).collect();
+        assert_eq!(titles, ["Enabled", "Available"]);
+        assert_eq!(page.section("Enabled").unwrap().items.len(), 1, "a note while nothing is on");
+        assert_eq!(page.switches().count(), BUILTIN.len(), "a switch per plugin");
+        let (action, label, description, on) = page.switches().next().unwrap();
+        assert_eq!(action, &Action::Plugin("hide-typing".into()), "popular plugins come first");
+        assert_eq!((label, description, on), ("Hide Typing", "Popular · Nobody shows as typing", false));
+        assert!(page.switches().any(|(_, label, _, _)| label == "Message Logger"), "unnamed plugins get a name from their id");
+        assert!(!page.switches().any(|(action, ..)| matches!(action, Action::Flag { .. })), "settings show only under a plugin that is on");
+        assert_eq!(page.header.buttons[0].action, Action::Open(Place::Plugins));
+        assert!(matches!(page.control(0), Some(Control::Button(Action::Open(Place::Plugins)))), "the header's buttons come first");
 
-        assert_eq!(act(&paths, &first.action, true).unwrap(), None);
+        assert_eq!(act(&paths, action, true).unwrap(), None);
         let page = build(&paths, "plugins", &catalog, "0.1.0");
-        assert!(page.row(0).unwrap().on);
-        assert_eq!(page.lines().next().unwrap(), format!("Enabled 1 · Disabled {} · Total {}", BUILTIN.len() - 1, BUILTIN.len()));
+        let enabled = page.section("Enabled").unwrap();
+        assert!(matches!(&enabled.items[0], Item::Switch { action: Action::Plugin(id), on: true, .. } if id == "hide-typing"));
+        assert!(page.header.subtitle.starts_with(&format!("1 on · {} off · {} in all", BUILTIN.len() - 1, BUILTIN.len())));
+        assert_eq!(page.section("Available").unwrap().items.len(), BUILTIN.len() - 1);
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -618,18 +571,25 @@ mod tests {
         let catalog = hide_typing();
         tab::set_plugin(&paths, "hide-typing", true).unwrap();
         let page = build(&paths, "plugins", &catalog, "0.1.0");
-        let options: Vec<&Row> = page.rows().skip(1).take_while(|row| !matches!(row.action, Action::Plugin(_))).collect();
-        let flag = options.iter().find(|row| matches!(&row.action, Action::Flag { key, .. } if key == "self")).unwrap();
-        assert_eq!((flag.label.as_str(), flag.on), ("Hide your own too", false));
-        let picked: Vec<&str> = options.iter().filter(|row| matches!(row.action, Action::Choice { .. }) && row.on).map(|row| row.label.as_str()).collect();
+        let switches: Vec<_> = page.section("Enabled").unwrap().items.iter().collect();
+        let flag = switches
+            .iter()
+            .find_map(|item| match item {
+                Item::Switch { action: action @ Action::Flag { key, .. }, label, on, .. } if key == "self" => Some((action, label.as_str(), *on)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((flag.1, flag.2), ("Hide your own too", false));
+        let picked: Vec<&str> =
+            page.switches().filter(|(action, _, _, on)| matches!(action, Action::Choice { .. }) && *on).map(|(_, label, _, _)| label).collect();
         assert_eq!(picked, vec!["Where to hide it: Everywhere"], "the default is picked");
-        assert!(page.lines().any(|line| line.contains("Seconds to wait: 5") && line.contains(r"settings\hide-typing.json")));
-        assert!(page.lines().any(|line| line.contains("A note: empty")));
+        assert!(page.notes().any(|line| line.contains("Seconds to wait: 5") && line.contains(r"settings\hide-typing.json")));
+        assert!(page.notes().any(|line| line.contains("A note: empty")));
 
-        act(&paths, &flag.action, true).unwrap();
-        let dms = options.iter().find(|row| row.label.ends_with("Only in DMs")).unwrap();
-        act(&paths, &dms.action, true).unwrap();
-        act(&paths, &dms.action, false).unwrap();
+        act(&paths, flag.0, true).unwrap();
+        let dms = page.switches().find(|(_, label, _, _)| label.ends_with("Only in DMs")).unwrap().0;
+        act(&paths, dms, true).unwrap();
+        act(&paths, dms, false).unwrap();
         let values = setting_values(&paths, "hide-typing", &catalog["hide-typing"].settings);
         assert_eq!(values["self"], json!(true));
         assert_eq!(values["where"], json!("dms"), "switching a picked choice off leaves it picked");
@@ -643,34 +603,13 @@ mod tests {
     }
 
     #[test]
-    fn the_themes_page_is_a_choice_of_one() {
-        let paths = scratch("themes");
-        let page = build(&paths, "themes", &Catalog::new(), "0.1.0");
-        assert!(page.row(0).unwrap().on, "Discord's own colours when nothing is chosen");
-        assert_eq!(page.rows().filter(|row| row.on).count(), 1);
-        assert!(page.rows().any(|row| row.action == Action::Relaunch { plain: false }), "a theme needs a relaunch, so the page offers one");
-
-        act(&paths, &Action::Theme(Some("nord".into())), true).unwrap();
-        let page = build(&paths, "themes", &Catalog::new(), "0.1.0");
-        let on: Vec<&Row> = page.rows().filter(|row| row.on).collect();
-        assert_eq!(on.len(), 1);
-        assert_eq!(on[0].action, Action::Theme(Some("nord".into())));
-
-        act(&paths, &Action::Theme(Some("paper".into())), false).unwrap();
-        assert_eq!(theme::active(&paths).unwrap().id, "nord", "turning off a theme that isn't active changes nothing");
-        act(&paths, &Action::Theme(Some("nord".into())), false).unwrap();
-        assert!(theme::active(&paths).is_none(), "turning off the active one goes back to Discord's colours");
-        _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
     fn the_updater_page_sets_the_update_options() {
         let paths = scratch("updates");
         let page = build(&paths, "updates", &Catalog::new(), "0.1.0");
-        assert_eq!(page.title, "Endcord Updater");
-        assert!(page.lines().any(|line| line == update::DEFAULT_REPOSITORY));
-        let auto = page.rows().find(|row| row.action == Action::AutoUpdate).unwrap();
-        assert!(auto.on, "updates are on by default");
+        assert_eq!(page.header.subtitle, "Endcord Native v0.1.0 · not checked yet");
+        assert!(page.notes().any(|line| line.contains(update::DEFAULT_REPOSITORY)));
+        let auto = page.switches().find(|(action, ..)| **action == Action::AutoUpdate).unwrap();
+        assert!(auto.3, "updates are on by default");
         act(&paths, &Action::AutoUpdate, false).unwrap();
         act(&paths, &Action::Prereleases, true).unwrap();
         let config = Config::load(&paths);
@@ -683,16 +622,28 @@ mod tests {
     }
 
     #[test]
-    fn buttons_act_only_when_switched_on_and_write_no_config() {
+    fn the_endcord_page_has_relaunch_safe_mode_and_the_log() {
+        let paths = scratch("overview");
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0");
+        assert_eq!((page.header.title.as_str(), page.header.subtitle.as_str()), ("Endcord", "v0.1.0 · no plugins on"));
+        let actions: Vec<&Action> = page.buttons().map(|button| &button.action).collect();
+        assert!(actions.contains(&&Action::Relaunch { plain: false }));
+        assert!(actions.contains(&&Action::Relaunch { plain: true }));
+        assert!(actions.contains(&&Action::Open(Place::Log)));
+        assert_eq!(page.controls().len(), page.buttons().count(), "only buttons on this page");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn buttons_act_only_when_pressed_and_write_no_config() {
         let paths = scratch("buttons");
-        for name in ["overview", "plugins", "themes", "updates", "backup", "diagnostics"] {
+        for name in ["overview", "plugins", "updates"] {
             let built = build(&paths, name, &Catalog::new(), "0.1.0");
-            assert!(!built.title.is_empty() && built.lines().next().is_some(), "{name}");
-            let button = built.rows().find(|row| matches!(row.action, Action::Open(_) | Action::Relaunch { .. })).unwrap();
-            assert!(!button.on);
+            assert!(!built.header.title.is_empty() && !built.header.buttons.is_empty() && !built.sections.is_empty(), "{name}");
+            assert!(built.buttons().all(|button| matches!(button.action, Action::Open(_) | Action::Relaunch { .. })), "{name}");
         }
-        let Some(Effect::Open(themes)) = act(&paths, &Action::Open(Place::Themes), true).unwrap() else { panic!() };
-        assert!(std::path::Path::new(&themes).is_dir(), "the folder is made so there is something to open");
+        let Some(Effect::Open(plugins)) = act(&paths, &Action::Open(Place::Plugins), true).unwrap() else { panic!() };
+        assert!(std::path::Path::new(&plugins).is_dir(), "the folder is made so there is something to open");
         assert_eq!(act(&paths, &Action::Open(Place::Log), false).unwrap(), None);
         assert_eq!(act(&paths, &Action::Relaunch { plain: true }, true).unwrap(), Some(Effect::Relaunch { plain: true }));
         assert_eq!(act(&paths, &Action::Relaunch { plain: true }, false).unwrap(), None);
@@ -701,55 +652,16 @@ mod tests {
     }
 
     #[test]
-    fn backup_and_restore_round_trips_from_the_page() {
-        let paths = scratch("backup");
-        let page = build(&paths, "backup", &Catalog::new(), "0.1.0");
-        assert!(page.lines().any(|line| line.starts_with("No backups yet")));
-        tab::set_plugin(&paths, "hide-typing", true).unwrap();
-        assert!(matches!(act(&paths, &Action::Export, true).unwrap(), Some(Effect::Open(_))));
-        tab::set_plugin(&paths, "hide-typing", false).unwrap();
-
-        let page = build(&paths, "backup", &Catalog::new(), "0.1.0");
-        let import = page.rows().find(|row| matches!(row.action, Action::Import(_))).unwrap();
-        assert!(import.label.starts_with("Import endcord-settings "));
-        act(&paths, &import.action, true).unwrap();
-        assert!(Config::load(&paths).enabled("hide-typing"), "the import brought the switch back");
-        assert_eq!(build(&paths, "backup", &Catalog::new(), "0.1.0").rows().filter(|row| matches!(row.action, Action::Import(_))).count(), 2);
-        _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
-    fn diagnostics_reads_the_loaders_status() {
-        let paths = scratch("diagnostics");
-        assert!(build(&paths, "diagnostics", &Catalog::new(), "0.1.0").lines().any(|line| line == "Endcord hasn't reported anything yet."));
-        let status = Status {
-            loader_version: "0.1.0".into(),
-            state: "running".into(),
-            scan_ms: 120,
-            hooks: vec![
-                crate::HookStatus { name: "gateway".into(), active: true, problem: None },
-                crate::HookStatus { name: "theme.colors".into(), active: false, problem: Some("no theme file".into()) },
-            ],
-            plugins: vec![crate::PluginStatus { id: "x".into(), name: "X".into(), running: false, error: Some("boom".into()) }],
-            ..Status::default()
-        };
-        status.save(&paths).unwrap();
-        let page = build(&paths, "diagnostics", &Catalog::new(), "0.1.0");
-        let lines: Vec<&str> = page.lines().collect();
-        assert!(lines.contains(&"gateway: on"));
-        assert!(lines.contains(&"theme.colors: off (no theme file)"));
-        assert!(lines.contains(&"X: boom"));
-        assert!(page.rows().any(|row| row.action == Action::Relaunch { plain: true }));
-        _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
-    fn rows_are_kept_up_to_a_limit() {
+    fn controls_are_kept_up_to_a_limit() {
         let paths = scratch("truncate");
         let mut page = build(&paths, "plugins", &Catalog::new(), "0.1.0");
-        page.truncate_rows(3);
-        assert_eq!(page.rows().count(), 3);
-        assert!(page.lines().next().is_some(), "the text above the rows stays");
+        page.truncate_controls(3);
+        assert_eq!(page.controls().len(), 3);
+        assert_eq!(page.sections.len(), 2, "the note in Enabled stays, and Available keeps two switches");
+        assert_eq!(page.section("Available").unwrap().items.len(), 2);
+        page.truncate_controls(1);
+        assert_eq!(page.controls().len(), 1);
+        assert_eq!(page.sections.len(), 1, "an emptied section goes");
         _ = fs::remove_dir_all(&paths.root);
     }
 

@@ -62,45 +62,17 @@ fn derives_the_addresses_measured_on_the_installed_build() {
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
 fn the_borrowed_icons_are_the_ones_measured() {
-    // Developer, Connected Apps, Appearance, Registered Games, Data & Privacy and System: the sections the Endcord rows
-    // borrow icons from, and their flags on this build (the first four as the hand-measured version wrote them).
+    // Developer, Connected Apps and Registered Games: the sections the Endcord rows borrow icons from, and their flags
+    // on this build (as the hand-measured version wrote them).
     derive_with(|image, map| {
         if std::env::var_os("ENDCORD_PHOENIX_EXE").is_some() {
             return;
         }
-        for (id, flag) in [(0x10u32, 0x0007u16), (0x12, 0x0177), (0x0b, 0x01ae), (0x13, 0x0137), (0x02, 0x022b), (0x0e, 0x0170)] {
+        for (id, flag) in [(0x10u32, 0x0007u16), (0x12, 0x0177), (0x13, 0x0137)] {
             let bytes = image.read(map.flag_table + id * 2, 2).expect("the flag table is readable");
             assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), flag, "icon flag of section {id:#x}");
         }
     });
-}
-
-#[test]
-#[ignore = "needs the installed Phoenix Discord.exe"]
-fn finds_discords_theme_file() {
-    let path = installed_exe();
-    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
-    let index = XrefIndex::build(&image);
-    let table = image.str_table();
-    let text = endcord::theme_locate::locate(&image, &index, &table).unwrap_or_else(|error| panic!("{error}"));
-    println!("theme file at {:#x}, {:#x} bytes; fingerprint {:?}", text.rva, text.length, endcord::scan::fingerprint(&bytes));
-    let (file_bytes, file) = endcord::theme_locate::read(&image, text).unwrap();
-    assert_eq!(file.slots.iter().map(|slot| slot.id.as_str()).collect::<Vec<_>>(), ["dark", "light", "midnight", "darker"]);
-    assert!(file.slots.iter().all(|slot| slot.colors.len() > 500));
-    // Every built-in Endcord theme plans cleanly against the real file, and its friendly tokens all land.
-    for entry in endcord_common::theme::builtins() {
-        let plan = endcord_common::theme_patch::plan(file_bytes, &file, &entry.theme).unwrap();
-        assert!(plan.skipped.is_empty(), "{}: {:?}", entry.id, plan.skipped);
-        assert!(!plan.writes.is_empty());
-        let mut copy = file_bytes.to_vec();
-        endcord_common::theme_patch::apply_to(&mut copy, &plan);
-        assert_eq!(endcord_common::theme_patch::scan(std::str::from_utf8(&copy).unwrap()).unwrap(), file);
-        println!("{}: {} tokens, {} writes", entry.id, plan.tokens_set, plan.writes.len());
-    }
-    if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
-        assert_eq!((text.rva, text.length), (0x16de_b1b8, 0x3_6652));
-    }
 }
 
 #[test]

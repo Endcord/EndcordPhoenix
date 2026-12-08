@@ -168,8 +168,8 @@ fn missing(name: &str, why: &str) -> LocatorStatus {
     LocatorStatus { name: name.into(), found: None, problem: Some(why.into()) }
 }
 
-/// The image's xref index and `&str` table, built the first time something needs them. The sidebar map and the theme
-/// file share it, and a start where both come from their caches never builds it.
+/// The image's xref index and `&str` table, built the first time something needs them. A start where the sidebar map
+/// comes from its cache never builds it.
 pub struct LazyIndex<'i, 'a> {
     image: &'i Image<'a>,
     cell: std::sync::OnceLock<(XrefIndex, Vec<endcord_sigscan::StrRef>)>,

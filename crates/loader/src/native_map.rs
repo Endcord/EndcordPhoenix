@@ -42,11 +42,30 @@ pub const FUNCTIONS: &[(&str, u32, Check)] = &[
     ("switch_into_any", 0x04fb_f130, Check::Starts),
     // `App::notify(&mut App, entity index, entity version)`
     ("app_notify", 0x0798_a040, Check::Starts),
+    // A Div's `StyleRefinement` `(&Div) -> *mut StyleRefinement` (the arena access every gpui style setter starts with)
+    ("style_of", 0x078c_f330, Check::Starts),
+    // mana_html::hosted::display::Card: `new(out[0x2a0])`, push child `(&mut Card, &AnyElement moved)` (`add rcx,280h`),
+    // into AnyElement `(out, &Card)`
+    ("card_new", 0x04fa_0c50, Check::Starts),
+    ("card_push", 0x00e4_d5cd, Check::Starts),
+    ("card_into_any", 0x04fc_0690, Check::Starts),
+    // mana_html::hosted::display::Divider: `new(out[0x290])`, into AnyElement `(out, &Divider)`
+    ("divider_new", 0x04fa_1cb0, Check::Starts),
+    ("divider_into_any", 0x04fc_16e0, Check::Starts),
+    // mana_html::hosted::Button: `new(out[0x288], id ptr, id len, &SharedString moved)` (one of the per-crate copies,
+    // this one in the login screens), the step every caller runs on its inner element before the click callback
+    // `(out[0x228], &Button)`, and into AnyElement `(out, &Button)`
+    ("button_new", 0x02fa_e9ae, Check::Starts),
+    ("button_prepare", 0x07a2_8870, Check::Starts),
+    ("button_into_any", 0x04fb_e9e0, Check::Starts),
 ];
 
-/// Text variants of mana's Text component
-pub const TEXT_HEADING: u16 = 7;
-pub const TEXT_BODY: u16 = 0x12;
+/// Text variants of mana's Text component: indexes into its typography table (`heading-xs/medium`,
+/// `heading-xs/semibold`, … `body-md/normal`, …), read from the names stored with it
+pub const TEXT_SECTION: u16 = 1; // heading-xs/semibold
+pub const TEXT_HEADING: u16 = 7; // heading-lg/semibold
+pub const TEXT_SMALL: u16 = 15; // body-sm/normal
+pub const TEXT_LABEL: u16 = 19; // body-md/medium
 
 /// Sizes of the values the builders write
 pub const DIV_SIZE: usize = 0x88;
@@ -56,6 +75,37 @@ pub const SWITCH_SIZE: usize = 0x258;
 pub const SHARED_STRING_SIZE: usize = 0x18;
 /// Where a Switch keeps its change callback (an `Rc<dyn Fn>`: pointer, vtable)
 pub const SWITCH_CALLBACK: usize = 0x240;
+
+pub const CARD_SIZE: usize = 0x2a0;
+pub const DIVIDER_SIZE: usize = 0x290;
+pub const BUTTON_SIZE: usize = 0x288;
+/// The part of a Button `button_prepare` rewrites (its inner element)
+pub const BUTTON_INNER: usize = 0x228;
+/// A Card's `StyleRefinement` is its first field; this byte turns on the theme's padding (Card's render checks it)
+pub const CARD_PADDED: usize = 0x299;
+/// A Button's variant byte: 0 primary, 1 secondary (the multi-step modal's "next" and "secondary" buttons)
+pub const BUTTON_VARIANT: usize = 0x222;
+/// Where a Button keeps its click callback (`Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`: pointer, vtable)
+pub const BUTTON_CALLBACK: usize = 0x270;
+/// Where a mana Text keeps its `StyleRefinement`
+pub const TEXT_STYLE: usize = 0x10;
+
+/// Fields of gpui's `StyleRefinement`, from its `Debug` impl (which names each field next to the offset it reads)
+pub mod style {
+    /// `Option<Display>`: 1 is Flex
+    pub const DISPLAY: usize = 0x277;
+    /// `Option<FlexDirection>`: 1 is Column
+    pub const DIRECTION: usize = 0x278;
+    /// `Option<AlignItems>`: 4 is Center
+    pub const ALIGN_ITEMS: usize = 0x279;
+    /// `Size<Option<DefiniteLength>>`: width then height, each `{tag u32 (0 = pixels), f32}`
+    pub const GAP: usize = 0x1b8;
+    /// `Option<f32>` as `{tag u32 (1 = some), f32}`
+    pub const FLEX_GROW: usize = 0xf0;
+    pub const FLEX_SHRINK: usize = 0xf8;
+    pub const OPACITY: usize = 0x100;
+    pub const CENTER: u8 = 4;
+}
 
 /// Every entry's RVA, in `FUNCTIONS` order, once each checks out on `image`
 pub fn verify(image: &Image<'_>) -> Result<Vec<u32>, String> {

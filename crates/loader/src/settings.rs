@@ -1,5 +1,5 @@
-//! An "Endcord Settings" section in Discord's own user-settings sidebar with Endcord's own tabs: Endcord, Plugins,
-//! Themes, Updater, Backup & Restore, Diagnostics.
+//! An "Endcord Settings" section in Discord's own user-settings sidebar with Endcord's tabs: Endcord, Plugins and
+//! Updater.
 //!
 //! On by default; `ENDCORD_SIDEBAR=0` leaves the sidebar untouched. Nothing here touches Discord's access checks.
 //!
@@ -12,7 +12,7 @@
 //!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids) is placed near the
 //!   image; the walk's loop bound is raised by one group and its table loads are repointed at the copy. The per-id
 //!   filter is hooked to list our ids, and the label lookup answers them with our labels. Each row's icon is copied from
-//!   a real section's (Developer, Connected Apps, Appearance, Registered Games) through a relocated icon-flag table.
+//!   a real section's (Developer, Connected Apps, Registered Games) through a relocated icon-flag table.
 //! - **The click.** A click stores the row's id as the selected section and calls the load path. The load path is
 //!   hooked: for our ids it puts the section that was showing back *before* Discord loads anything, so no code ever
 //!   sees an id Discord doesn't know, and then opens our page. The page is drawn inside Discord by
@@ -52,8 +52,8 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 /// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
 
-/// One sidebar row: its label, the page's own title, the real section whose icon it borrows, and the page it shows
-/// (`common::page::build`). Labels and titles are Endcord's own (its `settings` plugin).
+/// One sidebar row: its label, the title in the page's header bar, the real section whose icon it borrows, and the page
+/// it shows (`common::page::build`).
 pub struct Entry {
     pub label: &'static str,
     pub title: &'static str,
@@ -62,19 +62,13 @@ pub struct Entry {
     pub page: &'static str,
 }
 
-pub const ENTRIES: [Entry; 6] = [
+pub const ENTRIES: [Entry; 3] = [
     // Developer `</>`
-    Entry { label: "Endcord", title: "Endcord Settings", icon_from: 0x10, page: "overview" },
+    Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, page: "overview" },
     // Connected Apps
     Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, page: "plugins" },
-    // Appearance
-    Entry { label: "Themes", title: "Themes", icon_from: 0x0b, page: "themes" },
     // Registered Games
-    Entry { label: "Updater", title: "Endcord Updater", icon_from: 0x13, page: "updates" },
-    // Data & Privacy
-    Entry { label: "Backup & Restore", title: "Backup & Restore", icon_from: 0x02, page: "backup" },
-    // System
-    Entry { label: "Diagnostics", title: "Diagnostics", icon_from: 0x0e, page: "diagnostics" },
+    Entry { label: "Updater", title: "Updater", icon_from: 0x13, page: "updates" },
 ];
 
 /// Our ids start here unless Discord already uses ids this high; then they start just above Discord's highest
@@ -729,7 +723,7 @@ mod tests {
         for (index, entry) in ENTRIES.iter().enumerate() {
             assert!(ENTRIES[index + 1..].iter().all(|other| other.label != entry.label));
             let page = endcord_common::page::build(&Paths::at(std::env::temp_dir().join("endcord-entries-none")), entry.page, &Default::default(), "0");
-            assert_eq!(page.title, entry.title, "{} shows its own page", entry.label);
+            assert_eq!(page.header.title, entry.title, "{} shows its own page", entry.label);
             assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }
     }
@@ -738,9 +732,8 @@ mod tests {
     fn entry_ids_follow_the_first_id() {
         FIRST_ID.store(0x20, Ordering::Relaxed);
         assert_eq!(entry_index(0x20), Some(0));
-        assert_eq!(entry_index(0x23), Some(3));
-        assert_eq!(entry_index(0x25), Some(5));
-        assert_eq!(entry_index(0x26), None);
+        assert_eq!(entry_index(0x22), Some(2));
+        assert_eq!(entry_index(0x23), None);
         assert_eq!(entry_index(0x1f), None);
         assert_eq!(entry_index(0x01), None);
     }
