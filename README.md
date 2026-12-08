@@ -1,4 +1,4 @@
-# Endcord Native
+# Endcord Phoenix
 
 Endcord for Discord's native desktop client (Rust + GPUI, codename Phoenix). Original code under
 GPL-3.0-or-later: fork it, and keep your fork open.
@@ -8,7 +8,7 @@ work against the real Phoenix build. The HTTP hook (outgoing request rewriting) 
 fits together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), what the client turned out to be and what happens next
 in [docs/ROADMAP.md](docs/ROADMAP.md), and every plugin is listed in [docs/PLUGINS.md](docs/PLUGINS.md).
 
-Endcord Native is not a port of [Endcord](https://endcord.com). Phoenix is compiled Rust with no JavaScript engine
+Endcord Phoenix is not a port of [Endcord](https://endcord.com). Phoenix is compiled Rust with no JavaScript engine
 and no CSS, so plugins that rewrite Discord's scripts have nothing to attach to; features are re-implemented here one
 at a time. Endcord keeps running on the web client.
 
@@ -67,11 +67,11 @@ with its own cards, switches and buttons: a header card with the page's buttons,
 
 | Page | What it has |
 |---|---|
-| **Endcord** | The version, how Endcord is doing, **Reload Plugins** and **Relaunch Discord**. **Overview** cards (plugins on, gateway events, updates), **Quick Actions**, **Troubleshooting** (Safe Mode, Reload Plugins, Log) and **About** |
-| **Plugins** | Filters (All, Enabled, Disabled, Popular), then a card per plugin, two to a row, with its switch, tags and a **Settings** button. Settings open above the cards: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Plugins Folder** to add your own |
-| **Updater** | **Automatically update** and **Include pre-releases**, the last check, where releases come from, and **What's New** |
+| **Endcord** | The version, how Endcord is doing, **Reload Plugins** and **Relaunch Discord**. **Overview** cards (plugins on, gateway events, updates), **Quick Actions**, **Troubleshooting** (Safe Mode) and **About** |
+| **Plugins** | Filters (All, Enabled, Disabled, Popular), then a card per plugin, two to a row: its name, POPULAR / NEW tags, a settings gear and its switch. The gear opens the plugin's settings on their own screen: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Folder** to add your own |
+| **Updater** | **Check for Updates**, **Automatically update**, **Include pre-releases**, the last check, and **What's New** |
 
-Every switch writes a file under `%APPDATA%\EndcordNative`, and the loader applies it within a second, so editing those
+Every switch writes a file under `%APPDATA%\EndcordPhoenix`, and the loader applies it within a second, so editing those
 files by hand works the same.
 
 - **Where the rows go** is worked out from the shape of each build's code (`crates/loader/src/settings_map.rs`) and cached, so a new Phoenix build is mapped again rather than needing new addresses.
@@ -83,7 +83,7 @@ Details and a live-test checklist are in [docs/SETTINGS-PAGE.md](docs/SETTINGS-P
 ## Releases
 
 Pushing a tag `vX.Y.Z` (matching the workspace version) runs `.github/workflows/release.yml`: it tests, builds, and
-publishes `endcord-native-windows-x64.zip` with `endcord.dll` and `endcord-launch.exe`.
+publishes `endcord-phoenix-windows-x64.zip` with `endcord.dll` and `endcord-launch.exe`.
 
 That archive is what `endcord-launch` downloads. When updates are on (the default), it looks for a newer release at most
 once an hour, before it starts Discord. It puts the new files in place, so Discord starts on the new version, and

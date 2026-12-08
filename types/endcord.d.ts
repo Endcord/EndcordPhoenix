@@ -1,4 +1,4 @@
-// Endcord Native plugin API.
+// Endcord Phoenix plugin API.
 // A plugin is an ES module whose default export is definePlugin({ ... }). Bundle TypeScript to one ES module first.
 
 declare global {

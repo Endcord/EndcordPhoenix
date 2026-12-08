@@ -1,6 +1,6 @@
 # Plugin catalogue
 
-The 50 built-in plugins, written for Endcord Native and embedded in `endcord.dll`. Every one of them works on the
+The 50 built-in plugins, written for Endcord Phoenix and embedded in `endcord.dll`. Every one of them works on the
 gateway events and local storage the engine already has: nothing here needs Discord's HTTP layer, a token, or a
 patched client. Settings are per plugin and live in `settings/<id>.json`; data a plugin keeps is in `storage/`.
 

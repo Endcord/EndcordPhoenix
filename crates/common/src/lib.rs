@@ -3,7 +3,7 @@
 //! contract, so a file edited by hand works the same as a switch flipped in Discord.
 //!
 //! ```text
-//! %APPDATA%\EndcordNative\
+//! %APPDATA%\EndcordPhoenix\
 //!   config.json          plugins on/off, updates                    (Discord's Endcord pages write, loader reads)
 //!   plugins\<id>.js      plugins the user added                     (the user puts them there, loader reads)
 //!   settings\<id>.json   each plugin's settings                     (both write)
@@ -25,8 +25,15 @@ pub mod page;
 pub mod tab;
 pub mod update;
 
+/// The product's name, as people read it
+pub const NAME: &str = "Endcord Phoenix";
+
 /// Overrides where Endcord keeps its files; the launcher passes it on to Discord
 pub const HOME_VARIABLE: &str = "ENDCORD_HOME";
+
+/// Endcord's folder under `%APPDATA%`, and the one releases before the rename used
+const HOME_FOLDER: &str = "EndcordPhoenix";
+const OLD_HOME_FOLDER: &str = "EndcordNative";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -34,11 +41,17 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordNative`
+    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordPhoenix`. A folder left by a release from before the rename
+    /// (`%APPDATA%\EndcordNative`) is moved there first, so settings and plugins carry over.
     pub fn discover() -> Self {
         let root = std::env::var_os(HOME_VARIABLE).map(PathBuf::from).unwrap_or_else(|| {
             let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-            appdata.join("EndcordNative")
+            let root = appdata.join(HOME_FOLDER);
+            let old = appdata.join(OLD_HOME_FOLDER);
+            if !root.exists() && old.is_dir() {
+                _ = fs::rename(&old, &root);
+            }
+            root
         });
         Self { root }
     }

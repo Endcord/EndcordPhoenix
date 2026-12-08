@@ -2,7 +2,7 @@
 
 Written 2026-11-27, updated 2026-12-05, against Discord Phoenix 0.1.0.2208 on Windows x86-64.
 
-**Endcord Native is not a port of Endcord.** That decision is forced by the client, not chosen: Phoenix has no
+**Endcord Phoenix is not a port of Endcord.** That decision is forced by the client, not chosen: Phoenix has no
 JavaScript engine and no CSS, so of Endcord's 482 plugins, 267 (55%) that rewrite Discord's JavaScript and 173 (36%)
 more that look its internals up through webpack have nothing to attach to. 26 (5%) need only behaviour — gateway
 events, request rewriting, commands — and run on the engine as it already stands. Those 26 are the first release.

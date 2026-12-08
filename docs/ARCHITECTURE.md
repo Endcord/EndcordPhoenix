@@ -1,4 +1,4 @@
-# Endcord Native architecture
+# Endcord Phoenix architecture
 
 Endcord for Discord's native client (Rust + GPUI, codename Phoenix). Original code, GPL-3.0-or-later. Endcord for the
 Electron and web client lives in Endcord/Endcord; nothing here is shared with it or with other Phoenix projects.
@@ -26,7 +26,7 @@ tested without Discord.
 
 ## The file contract
 
-Everything a page changes is a file under `%APPDATA%\EndcordNative`: `config.json` (which plugins are on, update
+Everything a page changes is a file under `%APPDATA%\EndcordPhoenix`: `config.json` (which plugins are on, update
 options) and `settings/<id>.json` (each plugin's options). The loader watches those and applies changes live,
 and writes `status.json` (what it found, hooked and runs) and `logs/endcord.log`. A file edited by hand works the same
 as a switch flipped in Discord. `ENDCORD_HOME` overrides the folder, which is how the tests give each run its own.

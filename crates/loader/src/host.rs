@@ -53,7 +53,7 @@ impl Host for PhoenixHost {
     }
 
     fn api(&self, _plugin: &str, _request: &ApiRequest) -> Result<ApiResponse, String> {
-        Err("discord.request isn't available yet: this build of Endcord Native doesn't hook Discord's HTTP client".into())
+        Err("discord.request isn't available yet: this build of Endcord Phoenix doesn't hook Discord's HTTP client".into())
     }
 
     fn me(&self) -> Option<String> {

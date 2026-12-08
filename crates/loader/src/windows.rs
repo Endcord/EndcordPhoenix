@@ -108,7 +108,7 @@ fn init() -> Result<(), ()> {
     let log = Arc::new(Log::open(&paths.log()));
     _ = FRAME_LOG.set(log.clone());
     let started = SystemTime::now();
-    log.info(&format!("Endcord Native {} in Discord (pid {})", env!("CARGO_PKG_VERSION"), std::process::id()));
+    log.info(&format!("Endcord Phoenix {} in Discord (pid {})", env!("CARGO_PKG_VERSION"), std::process::id()));
 
     let mut status = Status {
         pid: std::process::id(),

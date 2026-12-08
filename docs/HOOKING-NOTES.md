@@ -47,7 +47,7 @@ first gateway frame intercepted: the hook is live. frame_bytes read N bytes, loo
    modified-time has stopped changing).
 2. `endcord-launch --restart`
 3. Keep Discord open ~15 s so the gateway connects and frames arrive.
-4. Read `%APPDATA%\EndcordNative\logs\endcord.log` — the lines above tell you exactly where it is.
+4. Read `%APPDATA%\EndcordPhoenix\logs\endcord.log` — the lines above tell you exactly where it is.
 
 ## If `0xaf71980` turns out wrong — grounded candidates (current build)
 

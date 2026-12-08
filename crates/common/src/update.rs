@@ -351,8 +351,8 @@ mod tests {
 
     #[test]
     fn the_windows_archive_is_picked_by_name_or_alone() {
-        let named = release("v0.2.0", &["endcord-native-linux.tar.gz", "endcord-native-windows-x64.zip", "source.zip"]);
-        assert_eq!(named.windows_archive().unwrap().name, "endcord-native-windows-x64.zip");
+        let named = release("v0.2.0", &["endcord-native-linux.tar.gz", "endcord-phoenix-windows-x64.zip", "source.zip"]);
+        assert_eq!(named.windows_archive().unwrap().name, "endcord-phoenix-windows-x64.zip");
         let alone = release("v0.2.0", &["anything.zip", "checksums.txt"]);
         assert_eq!(alone.windows_archive().unwrap().name, "anything.zip");
         let ambiguous = release("v0.2.0", &["a.zip", "b.zip"]);
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn github_json_parses() {
-        let json = r#"{"tag_name":"v0.2.0","name":"0.2.0","html_url":"https://github.com/x/y/releases/tag/v0.2.0","body":"Fixes","draft":false,"prerelease":false,"published_at":"2026-12-05T00:00:00Z","assets":[{"name":"endcord-native-windows-x64.zip","browser_download_url":"https://github.com/x/y/releases/download/v0.2.0/a.zip","size":123,"content_type":"application/zip"}],"author":{"login":"x"}}"#;
+        let json = r#"{"tag_name":"v0.2.0","name":"0.2.0","html_url":"https://github.com/x/y/releases/tag/v0.2.0","body":"Fixes","draft":false,"prerelease":false,"published_at":"2026-12-05T00:00:00Z","assets":[{"name":"endcord-phoenix-windows-x64.zip","browser_download_url":"https://github.com/x/y/releases/download/v0.2.0/a.zip","size":123,"content_type":"application/zip"}],"author":{"login":"x"}}"#;
         let release: Release = serde_json::from_str(json).unwrap();
         assert_eq!(release.version().unwrap().to_string(), "0.2.0");
         assert_eq!(release.windows_archive().unwrap().size, 123);

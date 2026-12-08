@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use endcord_common::update::{self, Check, Release, Staged, repository};
 use endcord_common::{Config, Paths};
 
-const USER_AGENT: &str = "EndcordNative-updater";
+const USER_AGENT: &str = "EndcordPhoenix-updater";
 /// Seconds a request may take before it is abandoned
 const TIMEOUT: &str = "30";
 /// The largest archive downloaded; a release is a few MB

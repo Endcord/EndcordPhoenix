@@ -28,8 +28,9 @@ use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAG
 
 use crate::log::Log;
 use crate::native_map::{
-    self, ANY_SIZE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, DIV_SIZE, DIVIDER_SIZE, SHARED_STRING_SIZE,
-    SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, style,
+    self, ANY_SIZE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV, CLICKABLE_SIZE,
+    DIV_SIZE, DIVIDER_SIZE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME,
+    TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
 };
 use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_target, patch_code, relaunch};
 use crate::settings_map::SettingsMap;
@@ -119,6 +120,7 @@ type Selected = unsafe extern "win64" fn(u32) -> u32;
 type StyleOf = unsafe extern "win64" fn(*mut u8) -> *mut u8;
 type New = unsafe extern "win64" fn(*mut u8) -> *mut u8;
 type ButtonNew = unsafe extern "win64" fn(*mut u8, *const u8, usize, *mut u8) -> *mut u8;
+type ThemeOf = unsafe extern "win64" fn(*mut u8) -> *const u8;
 
 struct Builders {
     div: Div,
@@ -144,6 +146,10 @@ struct Builders {
     button_new: ButtonNew,
     button_prepare: Step,
     button_into_any: IntoAny,
+    clickable_new: ButtonNew,
+    clickable_into_any: IntoAny,
+    icon_into_any: IntoAny,
+    theme_of: ThemeOf,
 }
 
 #[repr(C, align(16))]
@@ -201,6 +207,10 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
             button_new: std::mem::transmute::<usize, ButtonNew>(at(20)),
             button_prepare: std::mem::transmute::<usize, Step>(at(21)),
             button_into_any: std::mem::transmute::<usize, IntoAny>(at(22)),
+            clickable_new: std::mem::transmute::<usize, ButtonNew>(at(23)),
+            clickable_into_any: std::mem::transmute::<usize, IntoAny>(at(24)),
+            icon_into_any: std::mem::transmute::<usize, IntoAny>(at(25)),
+            theme_of: std::mem::transmute::<usize, ThemeOf>(at(26)),
         }
     };
 
@@ -297,7 +307,8 @@ pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
         ENTITY_SEEN.store(true, Ordering::Relaxed);
     }
     let page = current_page(index)?;
-    let ui = Ui { b: builders, next: 0 };
+    let app = if cx != 0 && unsafe { crate::settings::readable(cx, 8) } { unsafe { std::ptr::read_unaligned(cx as *const usize) } } else { 0 };
+    let ui = Ui { b: builders, next: 0, app };
     unsafe { ui.page(&page, out as *mut u8) };
     Some(out)
 }
@@ -373,12 +384,27 @@ unsafe fn color(style: *mut u8, [h, s, l]: [f32; 3]) {
 const GOOD: [f32; 3] = [0.4038, 0.65, 0.3922];
 const BAD: [f32; 3] = [0.9963, 0.8732, 0.598];
 const BRAND: [f32; 3] = [0.6532, 0.8609, 0.7745];
+/// Gold (`#f0b232`), for POPULAR
+const GOLD: [f32; 3] = [0.1123, 0.8636, 0.5686];
+
+/// The colour a tone shows in, if any
+fn tone_color(tone: Tone) -> Option<[f32; 3]> {
+    match tone {
+        Tone::Plain | Tone::Muted => None,
+        Tone::Good => Some(GOOD),
+        Tone::Bad => Some(BAD),
+        Tone::Brand => Some(BRAND),
+        Tone::Warning => Some(GOLD),
+    }
+}
 
 /// Builds one page. Controls (switches and buttons) are numbered in the order they are drawn, which is the order
 /// [`Page::controls`] lists them, so a callback finds its action by that number.
 struct Ui<'b> {
     b: &'b Builders,
     next: usize,
+    /// Discord's `&mut App`, for the theme; 0 when it wasn't read
+    app: usize,
 }
 
 impl Ui<'_> {
@@ -502,23 +528,33 @@ impl Ui<'_> {
     unsafe fn grid_card(&mut self, card: &PageCard) -> Element {
         unsafe {
             match card {
-                PageCard::Plugin { name, description, on, tags, button, .. } => {
-                    let mut children = Vec::new();
-                    children.extend(self.switch(name, description, *on));
-                    if !tags.is_empty() || button.is_some() {
-                        let mut footer = self.row(8.0, true);
-                        for tag in tags {
-                            self.push(&mut footer, self.text(TEXT_TAG, &tag.text, tag.tone));
-                        }
-                        let mut gap = self.div();
-                        share(self.style(&mut gap));
-                        let gap = self.finish(&mut gap);
-                        self.push(&mut footer, gap);
-                        if let Some(button) = button {
-                            let end = self.buttons(std::slice::from_ref(button), false);
-                            self.push(&mut footer, end);
-                        }
-                        children.push(self.finish(&mut footer));
+                PageCard::Plugin { name, description, on, tags, settings, .. } => {
+                    // The name and its tags, then the gear and the switch at the end; the description under them
+                    let mut top = self.row(8.0, true);
+                    let mut title = self.row(8.0, true);
+                    share(self.style(&mut title));
+                    self.push(&mut title, self.text(TEXT_NAME, name, Tone::Plain));
+                    for tag in tags {
+                        let pill = self.pill(&tag.text, tag.tone);
+                        self.push(&mut title, pill);
+                    }
+                    let title = self.finish(&mut title);
+                    self.push(&mut top, title);
+                    if settings.is_some()
+                        && let Some(gear) = self.gear()
+                    {
+                        self.push(&mut top, gear);
+                    }
+                    if let Some(switch) = self.bare_switch(*on) {
+                        let mut end = self.row(0.0, true);
+                        set(self.style(&mut end), style::FLEX_SHRINK, some(0.0));
+                        self.push(&mut end, switch);
+                        let end = self.finish(&mut end);
+                        self.push(&mut top, end);
+                    }
+                    let mut children = vec![self.finish(&mut top)];
+                    if !description.is_empty() {
+                        children.push(self.text(TEXT_SMALL, description, Tone::Muted));
                     }
                     self.card(children, CARD_PADDING, false, Some(8.0), true)
                 }
@@ -666,12 +702,10 @@ impl Ui<'_> {
             let mut element = Buf::<ANY_SIZE>::new();
             (self.b.text_new)(value.ptr(), variant, string.ptr(), &LOCATION);
             let style = value.ptr().add(TEXT_STYLE);
-            match tone {
-                Tone::Plain => {}
-                Tone::Muted => set(style, style::OPACITY, some(MUTED)),
-                Tone::Good => color(style, GOOD),
-                Tone::Bad => color(style, BAD),
-                Tone::Brand => color(style, BRAND),
+            match tone_color(tone) {
+                Some(hsl) => color(style, hsl),
+                None if tone == Tone::Muted => set(style, style::OPACITY, some(MUTED)),
+                None => {}
             }
             (self.b.text_into_any)(element.ptr(), value.ptr(), &LOCATION);
             element
@@ -685,6 +719,108 @@ impl Ui<'_> {
         let found = (ids.get(index).copied()?, boxes.get(index)?);
         self.next += 1;
         Some(found)
+    }
+
+    /// A small rounded tag: `text` in its tone's colour on a faint wash of it
+    unsafe fn pill(&self, text: &str, tone: Tone) -> Element {
+        unsafe {
+            let mut pill = self.row(0.0, true);
+            let style = self.style(&mut pill);
+            set(style, style::PADDING, pixels(2.0));
+            set(style, style::PADDING + 8, pixels(6.0));
+            set(style, style::PADDING + 16, pixels(2.0));
+            set(style, style::PADDING + 24, pixels(6.0));
+            for corner in 0..4 {
+                set(style, style::CORNER_RADII + corner * 8, pixels(4.0));
+            }
+            if let Some([h, s, l]) = tone_color(tone) {
+                set(style, style::BACKGROUND, 0u64);
+                set(style, style::BACKGROUND + 8, [h, s, l, 0.16f32]);
+                std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+            }
+            set(style, style::FLEX_SHRINK, some(0.0));
+            self.push(&mut pill, self.text(TEXT_TAG, text, tone));
+            self.finish(&mut pill)
+        }
+    }
+
+    /// The theme's icon colour word, from the theme Discord is drawing with
+    unsafe fn icon_color(&self) -> Option<u32> {
+        if self.app == 0 {
+            return None;
+        }
+        unsafe {
+            let theme = (self.b.theme_of)(self.app as *mut u8);
+            if theme.is_null() {
+                return None;
+            }
+            let tag = std::ptr::read_unaligned(theme.add(0x10) as *const usize);
+            let at = std::ptr::read_unaligned(theme.add(0x18) as *const usize);
+            let colors = match tag {
+                0 => at,
+                1 => at + 0x40,
+                _ => at + 0x10,
+            };
+            if colors == 0 || !crate::settings::readable(colors + THEME_ICON_COLOR, 4) {
+                return None;
+            }
+            Some(std::ptr::read_unaligned((colors + THEME_ICON_COLOR) as *const u32))
+        }
+    }
+
+    /// A gear that opens a plugin's settings: Discord's Settings icon in a Clickable
+    unsafe fn gear(&mut self) -> Option<Element> {
+        let vtable = BUTTON_VTABLE.get()?;
+        // The control is taken first, whatever happens next, so the numbering stays the page's
+        let (id, callback_box) = self.control()?;
+        // Discord's light grey (`#b5bac1`) when the theme can't be read
+        let color = unsafe { self.icon_color() }.unwrap_or(0xb5ba_c1ff);
+        unsafe {
+            let mut icon = Buf::<ICON_SIZE>::new();
+            let base = icon.ptr();
+            set(base, 0, 2u64);
+            set(base, ICON_SCALE, 3u32);
+            set(base, ICON_COLOR, color);
+            set(base, ICON_ID, ICON_SETTINGS);
+            *base.add(0x3b) = 1;
+            let mut icon_element = Buf::<ANY_SIZE>::new();
+            (self.b.icon_into_any)(icon_element.ptr(), icon.ptr(), &LOCATION);
+
+            let mut label = self.shared_string("Settings");
+            let mut clickable = Buf::<CLICKABLE_SIZE>::new();
+            (self.b.clickable_new)(clickable.ptr(), id.as_ptr(), id.len(), label.ptr());
+            let div = clickable.ptr().add(CLICKABLE_DIV);
+            let style = (self.b.style_of)(div);
+            set(style, style::DISPLAY, 1u8);
+            set(style, style::ALIGN_ITEMS, style::CENTER);
+            for side in 0..4 {
+                set(style, style::PADDING + side * 8, pixels(4.0));
+            }
+            set(style, style::FLEX_SHRINK, some(0.0));
+            (self.b.push_child)(div, icon_element.ptr());
+            let callback = clickable.ptr().add(CLICKABLE_CALLBACK);
+            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
+            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.clickable_into_any)(element.ptr(), clickable.ptr(), &LOCATION);
+            Some(element)
+        }
+    }
+
+    /// Discord's switch on its own, with no label
+    unsafe fn bare_switch(&mut self, on: bool) -> Option<Element> {
+        let vtable = SWITCH_VTABLE.get()?;
+        let (id, callback_box) = self.control()?;
+        unsafe {
+            let mut switch = Buf::<SWITCH_SIZE>::new();
+            (self.b.switch_new)(switch.ptr(), id.as_ptr(), id.len(), on);
+            let callback = switch.ptr().add(SWITCH_CALLBACK);
+            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
+            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.switch_into_any)(element.ptr(), switch.ptr(), &LOCATION);
+            Some(element)
+        }
     }
 
     /// Discord's settings switch row: label and description, with the switch at the end
@@ -761,6 +897,7 @@ fn run(control: usize, on: bool, app: usize) {
             crate::windows::reload_plugins();
             log_info("settings page: reloading every plugin");
         }
+        Ok(Some((_, Ok(Some(Effect::CheckUpdates))))) => crate::settings::check_updates(),
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}

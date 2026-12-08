@@ -1,4 +1,4 @@
-//! Endcord Native's plugin engine. See docs/ARCHITECTURE.md and types/endcord.d.ts.
+//! Endcord Phoenix's plugin engine. See docs/ARCHITECTURE.md and types/endcord.d.ts.
 
 mod engine;
 mod host;

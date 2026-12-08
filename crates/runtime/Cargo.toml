@@ -1,6 +1,6 @@
 [package]
 name = "endcord-runtime"
-description = "Endcord Native's plugin engine: QuickJS, the endcord API, and a stand-in client for tests"
+description = "Endcord Phoenix's plugin engine: QuickJS, the endcord API, and a stand-in client for tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

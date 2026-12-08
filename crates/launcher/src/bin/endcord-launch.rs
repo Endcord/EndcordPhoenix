@@ -4,6 +4,9 @@
 //! Discord that never runs, then ends it, to check a build while the real one keeps running. Prints what the loader
 //! said and its status.
 //!
+//! `endcord-launch --check-update [--home <dir>]` only asks GitHub for a newer release now and downloads it, leaving
+//! Discord alone: the Updater page's Check for Updates runs it. The update goes in the next time Discord starts.
+//!
 //! Before Discord starts, an installed copy looks for a newer release (when the config allows, at most once an hour) and
 //! puts it in place, so the Discord it starts already runs the new loader. Endcord's settings are inside Discord: User
 //! Settings → Endcord Settings.
@@ -18,7 +21,7 @@ fn main() -> ExitCode {
     use endcord_launcher::{Init, Launch, bundled_dll, launch, phoenix_exe, running, stop};
 
     let mut args = std::env::args().skip(1);
-    let (mut restart, mut plain, mut dry_run, mut no_update) = (false, false, false, false);
+    let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only) = (false, false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -26,6 +29,7 @@ fn main() -> ExitCode {
             "--plain" => plain = true,
             "--dry-run" => dry_run = true,
             "--no-update" => no_update = true,
+            "--check-update" => check_only = true,
             "--exe" => exe = args.next().map(PathBuf::from),
             "--dll" => dll = args.next().map(PathBuf::from),
             "--home" => home = args.next().map(PathBuf::from),
@@ -36,6 +40,10 @@ fn main() -> ExitCode {
         }
     }
     let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    if check_only {
+        check_now(&paths);
+        return ExitCode::SUCCESS;
+    }
     let Some(exe) = exe.or_else(phoenix_exe) else {
         eprintln!("Discord Phoenix isn't installed where its installer puts it; pass --exe");
         return ExitCode::from(1);
@@ -112,7 +120,7 @@ fn main() -> ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> ExitCode {
-    eprintln!("Endcord Native's launcher runs on Windows");
+    eprintln!("Endcord Phoenix's launcher runs on Windows");
     ExitCode::from(1)
 }
 
@@ -126,6 +134,31 @@ fn installed_copy(install: &std::path::Path) -> bool {
     let name = |path: Option<&std::path::Path>| path.and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_lowercase());
     let built = matches!(name(Some(install)).as_deref(), Some("debug" | "release")) && name(install.parent()).as_deref() == Some("target");
     !built
+}
+
+/// Asks GitHub now, whatever the config and the last check say, and downloads a newer release into the staging folder
+#[cfg(windows)]
+fn check_now(paths: &endcord_common::Paths) {
+    use endcord_common::update;
+    use endcord_launcher::updater;
+
+    let check = updater::check(paths);
+    if let Some(problem) = &check.problem {
+        println!("update check: {problem}");
+        return;
+    }
+    if !check.available {
+        println!("Endcord is up to date");
+        return;
+    }
+    let latest = check.latest.clone().unwrap_or_default();
+    if update::staged(paths).is_some_and(|staged| staged.version == latest.trim_start_matches('v')) {
+        return;
+    }
+    match updater::download(paths) {
+        Ok(staged) => println!("downloaded Endcord {}; it goes in the next time Discord starts", staged.version),
+        Err(problem) => eprintln!("couldn't download the update: {problem}"),
+    }
 }
 
 /// Looks for a newer release and downloads it into the staging folder, when the config allows. A failure is printed

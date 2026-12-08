@@ -62,17 +62,25 @@ pub struct Entry {
     pub title: &'static str,
     /// A Discord section id whose icon fits. Phoenix is native, so only Discord's own icon set can be shown.
     pub icon_from: u8,
+    /// The icon itself, by its number in Discord's icon set: used when the set numbers icons as measured (see
+    /// [`ICONS_AS_MEASURED`]), else `icon_from`'s icon is borrowed
+    pub icon: u16,
     pub page: &'static str,
 }
 
 pub const ENTRIES: [Entry; 3] = [
     // Developer `</>`
-    Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, page: "overview" },
-    // Connected Apps
-    Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, page: "plugins" },
-    // Registered Games
-    Entry { label: "Updater", title: "Updater", icon_from: 0x13, page: "updates" },
+    Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, icon: 0x0007, page: "overview" },
+    // Connected Apps; PuzzlePiece
+    Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, icon: 0x01fb, page: "plugins" },
+    // Registered Games; Download
+    Entry { label: "Updater", title: "Updater", icon_from: 0x13, icon: 0x00a7, page: "updates" },
 ];
+
+/// Sections whose icons were measured with their numbers in Discord's icon set (the set is the icon names in
+/// alphabetical order: AngleBrackets is 7, Link 0x177, Keyboard 0x170). When the build's flags still say so, the set is
+/// numbered as measured and our own icons can be used.
+const ICONS_AS_MEASURED: [(usize, u16); 3] = [(0x10, 0x0007), (0x12, 0x0177), (0x0e, 0x0170)];
 
 /// Our ids start here unless Discord already uses ids this high; then they start just above Discord's highest
 const PREFERRED_FIRST_ID: u8 = 0x20;
@@ -275,8 +283,12 @@ unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
     let first = FIRST_ID.load(Ordering::Relaxed) as usize;
     unsafe {
         std::ptr::copy_nonoverlapping((base + map.flag_table as usize) as *const u8, new_table as *mut u8, FLAG_COUNT * 2);
+        let own = ICONS_AS_MEASURED.iter().all(|&(section, icon)| std::ptr::read_unaligned((new_table + section * 2) as *const u16) == icon);
+        if !own {
+            log.info("settings: Discord's icon set isn't numbered as measured, the rows borrow section icons");
+        }
         for (index, entry) in ENTRIES.iter().enumerate() {
-            let flag = std::ptr::read_unaligned((new_table + entry.icon_from as usize * 2) as *const u16);
+            let flag = if own { entry.icon } else { std::ptr::read_unaligned((new_table + entry.icon_from as usize * 2) as *const u16) };
             std::ptr::write_unaligned((new_table + (first + index) * 2) as *mut u16, flag);
         }
     }
@@ -483,7 +495,43 @@ pub(crate) fn relaunch(plain: bool) {
     if RELAUNCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("endcord-relaunch".into()).spawn(move || {
+    let mut args: Vec<std::ffi::OsString> = vec!["--restart".into()];
+    if let Ok(discord) = std::env::current_exe() {
+        args.push("--exe".into());
+        args.push(discord.into());
+    }
+    if plain {
+        args.push("--plain".into());
+    }
+    let what = if plain { "relaunching Discord without Endcord" } else { "relaunching Discord" };
+    if !spawn_launcher(args, what) {
+        RELAUNCHING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Set while a check started from the Updater page runs
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// Asks `endcord-launch --check-update` to look for a newer release now and download it; Discord keeps running
+pub(crate) fn check_updates() {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if !spawn_launcher(vec!["--check-update".into()], "checking for updates") {
+        CHECKING.store(false, Ordering::SeqCst);
+        return;
+    }
+    // The launcher is quick; let another check start after a short while either way.
+    _ = std::thread::Builder::new().name("endcord-check".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        CHECKING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Starts the `endcord-launch.exe` next to the DLL with `args` and `--home`, on its own thread, out of Discord's process
+/// group and job and with no window, so it outlives the Discord it may close. Returns false when it can't be started.
+fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
+    let spawned = std::thread::Builder::new().name("endcord-launch".into()).spawn(move || {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -491,18 +539,11 @@ pub(crate) fn relaunch(plain: bool) {
 
         let Some(paths) = PATHS.get() else { return };
         let Some(launcher) = module_dir().map(|dir| dir.join("endcord-launch.exe")).filter(|path| path.is_file()) else {
-            log_warn("settings: endcord-launch.exe isn't next to the loader, so Discord can't be relaunched from here");
-            RELAUNCHING.store(false, Ordering::SeqCst);
+            log_warn(&format!("settings: endcord-launch.exe isn't next to the loader, so {what} can't start"));
             return;
         };
         let mut command = std::process::Command::new(&launcher);
-        command.arg("--restart").arg("--home").arg(&paths.root);
-        if let Ok(discord) = std::env::current_exe() {
-            command.arg("--exe").arg(discord);
-        }
-        if plain {
-            command.arg("--plain");
-        }
+        command.args(&args).arg("--home").arg(&paths.root);
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
         // A job that doesn't allow breaking away refuses the flag; then the launcher starts inside it.
@@ -511,19 +552,13 @@ pub(crate) fn relaunch(plain: bool) {
             command.spawn()
         });
         match started {
-            Ok(_) => log_info(&format!("settings: relaunching Discord{}", if plain { " without Endcord" } else { "" })),
-            Err(error) => {
-                log_warn(&format!("settings: couldn't start endcord-launch to relaunch Discord: {error}"));
-                RELAUNCHING.store(false, Ordering::SeqCst);
-            }
+            Ok(_) => log_info(&format!("settings: {what}")),
+            Err(error) => log_warn(&format!("settings: couldn't start endcord-launch ({what}): {error}")),
         }
     });
-    if spawned.is_err() {
-        RELAUNCHING.store(false, Ordering::SeqCst);
-    }
+    spawned.is_ok()
 }
 
-/// The folder this DLL was loaded from
 fn module_dir() -> Option<std::path::PathBuf> {
     let mut module = std::ptr::null_mut();
     let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;

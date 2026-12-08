@@ -58,6 +58,14 @@ pub const FUNCTIONS: &[(&str, u32, Check)] = &[
     ("button_new", 0x02fa_e9ae, Check::Starts),
     ("button_prepare", 0x07a2_8870, Check::Starts),
     ("button_into_any", 0x04fb_e9e0, Check::Starts),
+    // mana_gpui::components::clickable::Clickable: `new(out[0x290], id ptr, id len, &SharedString label)` (its Div at
+    // +0x188 holds the children, its click callback is at +0x220), into AnyElement `(out, &Clickable)`
+    ("clickable_new", 0x07e6_e9b5, Check::Starts),
+    ("clickable_into_any", 0x0794_1e50, Check::Starts),
+    // mana_html::hosted::icon::Icon, a plain 0x40-byte value, into AnyElement `(out, &Icon)`
+    ("icon_into_any", 0x073c_8980, Check::Starts),
+    // The theme in use `(&App) -> &ThemeRef` (mana_gpui/src/theme.rs), as Card's render and Party Mode read it
+    ("theme_of", 0x0790_c520, Check::Starts),
 ];
 
 /// Text variants of mana's Text component: indexes into its typography table (`heading-xs/medium`,
@@ -69,6 +77,7 @@ pub const TEXT_TAG: u16 = 14; // body-xs/semibold, 12 px
 pub const TEXT_SMALL: u16 = 15; // body-sm/normal, 14 px
 pub const TEXT_SMALL_STRONG: u16 = 16; // body-sm/medium, 14 px
 pub const TEXT_LABEL: u16 = 19; // body-md/medium, 16 px
+pub const TEXT_NAME: u16 = 20; // body-md/semibold, 16 px
 
 /// Sizes of the values the builders write
 pub const DIV_SIZE: usize = 0x88;
@@ -92,6 +101,23 @@ pub const BUTTON_VARIANT: usize = 0x222;
 pub const BUTTON_CALLBACK: usize = 0x270;
 /// Where a mana Text keeps its `StyleRefinement`
 pub const TEXT_STYLE: usize = 0x10;
+
+pub const CLICKABLE_SIZE: usize = 0x290;
+/// The Clickable's own Div: children go in it, and its style is the clickable area's
+pub const CLICKABLE_DIV: usize = 0x188;
+/// `Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`, called like a Button's
+pub const CLICKABLE_CALLBACK: usize = 0x220;
+
+/// An Icon as Discord's callers write it: `[0] = 2`, `+0x20` size (3 as Party Mode's back arrow), `+0x28` colour (a
+/// theme colour word), `+0x38` the icon's number in Discord's icon set, `+0x3b = 1`
+pub const ICON_SIZE: usize = 0x40;
+pub const ICON_SCALE: usize = 0x20;
+pub const ICON_COLOR: usize = 0x28;
+pub const ICON_ID: usize = 0x38;
+/// Settings (a gear): its number in the icon set, the icon names in alphabetical order
+pub const ICON_SETTINGS: u16 = 0x0224;
+/// The theme colour word Party Mode and the quick switcher give their icons
+pub const THEME_ICON_COLOR: usize = 0x6a4;
 
 /// Fields of gpui's `StyleRefinement`, from its `Debug` impl (which names each field next to the offset it reads)
 pub mod style {
@@ -120,6 +146,10 @@ pub mod style {
     /// The text refinement's `color`: `Option<Hsla>` as `{tag u32 (1 = some), h, s, l, a}` (the text refinement is
     /// the style's first field)
     pub const TEXT_COLOR: usize = 0x88;
+    /// `Corners<Option<AbsoluteLength>>`: four `{tag u32 (0 = pixels), f32}`
+    pub const CORNER_RADII: usize = 0x130;
+    /// `Option<Fill>`: `0u64` is a solid colour, its `Hsla` at +8, then 0x30 bytes of gradient left zero
+    pub const BACKGROUND: usize = 0x150;
 }
 
 /// Every entry's RVA, in `FUNCTIONS` order, once each checks out on `image`
