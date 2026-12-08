@@ -448,3 +448,54 @@ fn plugins_have_url_and_base64() {
     assert_eq!(out["out"]["params"], "a=1&b=x+y");
     assert!(errors(&host, "web").is_empty());
 }
+
+#[test]
+fn text_commands_fill_their_options_and_make_the_message() {
+    let (mut engine, _) = engine();
+    running(
+        &mut engine,
+        "c",
+        r#"
+        ctx.commands.register({ name: "shout", description: "", options: [{ name: "times", type: "number" }, { name: "text", type: "string", required: true }],
+            execute: (args, where) => `${args.text.toUpperCase()}${"!".repeat(args.times ?? 1)} in ${where.channelId}` });
+        ctx.commands.register({ name: "quiet", description: "", execute: () => undefined });
+        "#,
+    );
+    assert_eq!(engine.command_text("/shout 3 hello there", r#"{"channelId":"9"}"#).as_deref(), Some("HELLO THERE!!! in 9"));
+    assert_eq!(engine.command_text("/shout", r#"{"channelId":"9"}"#), None, "a required option missing sends the text as typed");
+    assert_eq!(engine.command_text("/nobody hi", "{}"), None);
+    assert_eq!(engine.command_text("/quiet", "{}"), None, "nothing made, nothing replaced");
+}
+
+#[test]
+fn fetch_answers_reach_the_plugin_and_stop_rejects_the_rest() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "f",
+        r#"
+        ctx.net.fetch("https://api.example/x", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+            .then(response => response.json()).then(json => ctx.storage.set("got", json.value)).catch(error => ctx.storage.set("error", String(error)));
+        ctx.net.fetch("https://api.example/y").then(() => ctx.storage.set("late", true));
+        "#,
+    );
+    let fetches = host.fetches();
+    assert_eq!(fetches.len(), 2);
+    let request: Value = serde_json::from_str(&fetches[0].2).unwrap();
+    assert_eq!((request["url"].as_str(), request["method"].as_str(), request["body"].as_str()), (Some("https://api.example/x"), Some("POST"), Some("{}")));
+    engine.fetched("f", fetches[0].1, 200, r#"{"value":42}"#, "");
+    assert_eq!(host.stored("f", Area::Data).as_deref(), Some(r#"{"got":42}"#));
+    engine.stop("f").unwrap();
+    engine.fetched("f", fetches[1].1, 200, "{}", "");
+    assert!(!host.stored("f", Area::Data).unwrap().contains("late"), "a stopped plugin gets no answers");
+    assert!(errors(&host, "f").is_empty(), "{:?}", errors(&host, "f"));
+}
+
+#[test]
+fn keys_titles_and_links_go_through_the_host_and_come_back_on_stop() {
+    let (mut engine, host) = engine();
+    running(&mut engine, "k", r#"ctx.ui.blockKey("f1"); ctx.ui.setTitle("Endcord"); ctx.ui.open("https://example.com");"#);
+    assert_eq!((host.held(), host.title(), host.opened()), (vec!["F1".to_owned()], "Endcord".to_owned(), vec!["https://example.com".to_owned()]));
+    engine.stop("k").unwrap();
+    assert_eq!((host.held().len(), host.title()), (0, String::new()), "stopping lets the key go and gives the title back");
+}

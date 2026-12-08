@@ -25,6 +25,8 @@ pub mod gif;
 #[cfg(windows)]
 mod native_page;
 #[cfg(windows)]
+mod net;
+#[cfg(windows)]
 mod notify;
 #[cfg(windows)]
 mod pets;

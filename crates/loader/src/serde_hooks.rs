@@ -269,16 +269,23 @@ unsafe fn read_string<'a>(at: usize) -> Option<&'a str> {
 }
 
 /// The content the plugins want instead, if any
-fn rewrite_content(content: &str) -> Option<String> {
+fn rewrite_content(original: &str) -> Option<String> {
     let channel = LAST_CHANNEL.load(Ordering::Relaxed);
-    let request = serde_json::json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
-    match crate::windows::ask_request(request.to_string(), WAIT)? {
-        Outcome::Replace(json) => {
-            let changed: serde_json::Value = serde_json::from_str(&json).ok()?;
-            changed["body"]["content"].as_str().filter(|text| *text != content).map(str::to_owned)
-        }
-        _ => None,
+    // A text command first ("/bold hi"), then what the plugins do to any message
+    let mut content = original.to_owned();
+    if content.starts_with('/')
+        && let Some(made) = crate::windows::ask_command(content.clone(), channel, WAIT)
+        && !made.is_empty()
+    {
+        content = made;
     }
+    let request = serde_json::json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
+    if let Some(Outcome::Replace(json)) = crate::windows::ask_request(request.to_string(), WAIT)
+        && let Some(text) = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|changed| changed["body"]["content"].as_str().map(str::to_owned))
+    {
+        content = text;
+    }
+    (content != original && !content.is_empty()).then_some(content)
 }
 
 /// Stands in for the create-message body's serializer `(body, serializer)`: lends the body the plugins' content for

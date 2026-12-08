@@ -266,6 +266,15 @@ impl Engine {
         }
     }
 
+    /// The answer to a plugin's `net.fetch` number `request`: a status and body, or what went wrong
+    pub fn fetched(&mut self, id: &str, request: u32, status: u16, body: &str, error: &str) {
+        if let Ok(index) = self.index(id)
+            && self.plugins[index].running
+        {
+            self.dispatch(index, "fetched", (request, status, body, error));
+        }
+    }
+
     /// One of the plugin's own buttons was pressed
     pub fn action(&mut self, id: &str, key: &str) {
         if let Ok(index) = self.index(id)
@@ -448,6 +457,17 @@ impl Engine {
         self.plugins.iter().filter(|plugin| plugin.running).flat_map(|plugin| plugin.subscriptions.borrow().commands.clone()).collect()
     }
 
+    /// A message typed as `/name …`: the text the plugin with that command makes of it, if a running one has it.
+    /// `where_json` is `{ channelId, guildId? }`.
+    pub fn command_text(&mut self, text: &str, where_json: &str) -> Option<String> {
+        let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
+        let index = self.wanting(|subscriptions| subscriptions.commands.iter().any(|command| command.name == name)).next()?;
+        match self.dispatch(index, "commandText", (text, where_json))? {
+            Reply::Text(text) => Some(text),
+            Reply::Same | Reply::Drop | Reply::Retype(..) => None,
+        }
+    }
+
     /// The text to send, if the command returns any. The first running plugin with that command answers.
     pub fn run_command(&mut self, name: &str, args_json: &str, where_json: &str) -> Option<String> {
         let index = self.wanting(|subscriptions| subscriptions.commands.iter().any(|command| command.name == name)).next()?;
@@ -608,6 +628,18 @@ impl Engine {
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("copy", Function::new(ctx.clone(), move |text: String| host.copy(&plugin, &text))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("open", Function::new(ctx.clone(), move |url: String| host.open(&plugin, &url))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("fetch", Function::new(ctx.clone(), move |request: u32, json: String| host.fetch(&plugin, request, &json))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("title", Function::new(ctx.clone(), move |title: String| host.title(&plugin, &title))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| host.block_key(&plugin, &key, on))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("override", Function::new(ctx.clone(), move |user: String, fields: String| host.override_user(&plugin, &user, &fields))?)?;

@@ -35,6 +35,11 @@
     // Set while the plugin runs; stop() drops it, and with it every registration
     let hooks = null;
     let stored = null;
+    // Whether this plugin set the window's title, so stopping puts Discord's back
+    let titled = false;
+    // net.fetch promises waiting for their answer, by number
+    let nextFetch = 0;
+    const fetching = new Map();
 
     const valid = (setting, value) => {
         switch (setting.type) {
@@ -193,8 +198,39 @@
                     }
                 })
             }),
+            net: Object.freeze({
+                fetch: (url, init = {}) => new Promise((resolve, reject) => {
+                    running("net.fetch");
+                    const id = ++nextFetch;
+                    fetching.set(id, { resolve, reject });
+                    native.fetch(id, JSON.stringify({
+                        url: String(url),
+                        method: String(init.method ?? "GET"),
+                        headers: Object.entries(init.headers ?? {}).map(([name, value]) => [String(name), String(value)]),
+                        body: init.body === undefined || init.body === null ? null : String(init.body)
+                    }));
+                })
+            }),
             ui: Object.freeze({
                 toast: message => native.toast(String(message)),
+                open: url => native.open(String(url)),
+                setTitle: title => {
+                    running("ui.setTitle");
+                    titled = title !== null && title !== undefined && String(title) !== "";
+                    native.title(titled ? String(title) : "");
+                },
+                blockKey: key => {
+                    const keys = running("ui.blockKey").keys;
+                    const name = String(key).toUpperCase();
+                    if (!native.blockKey(name, true)) throw new TypeError(`${name} isn't a key Endcord can hold back`);
+                    keys.push(name);
+                    return () => {
+                        const at = keys.indexOf(name);
+                        if (at < 0) return;
+                        keys.splice(at, 1);
+                        native.blockKey(name, false);
+                    };
+                },
                 copy: text => native.copy(String(text)),
                 overrideUser: (user, fields) => {
                     const overrides = running("ui.overrideUser").overrides;
@@ -258,7 +294,7 @@
             });
         },
         start(id) {
-            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), overrides: [] };
+            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), overrides: [], keys: [] };
             definition.start(context(id));
         },
         stop() {
@@ -267,8 +303,28 @@
             } finally {
                 for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
                 for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
+                for (const key of hooks?.keys.splice(0) ?? []) native.blockKey(key, false);
+                if (titled) native.title("");
+                for (const waiting of fetching.values()) waiting.reject(new Error("the plugin stopped"));
+                fetching.clear();
                 hooks = null;
             }
+        },
+        fetched(id, status, body, error) {
+            const waiting = fetching.get(id);
+            if (!waiting) return undefined;
+            fetching.delete(id);
+            if (error) {
+                waiting.reject(new Error(error));
+            } else {
+                waiting.resolve(Object.freeze({
+                    status,
+                    ok: status >= 200 && status < 300,
+                    text: async () => body,
+                    json: async () => JSON.parse(body)
+                }));
+            }
+            return undefined;
         },
         action(key) {
             const handler = hooks?.actions.get(key);
@@ -366,6 +422,44 @@
                 }
             }
             return changed ? JSON.stringify(response) : undefined;
+        },
+        // A message typed as "/name what follows": the words go to the command's options in order, the last string
+        // option taking the rest. Returns the text to send instead, or undefined for no such command here.
+        commandText(text, where) {
+            const match = /^\/([\w-]{1,32})(?:\s+([\s\S]*))?$/.exec(text);
+            const command = match && hooks?.commands.get(match[1]);
+            if (!command) return undefined;
+            let rest = (match[2] ?? "").trim();
+            const args = {};
+            const options = command.options ?? [];
+            options.forEach((option, index) => {
+                const last = index === options.length - 1;
+                let word;
+                if (last && option.type === "string") {
+                    word = rest;
+                    rest = "";
+                } else {
+                    const split = /^(\S+)\s*([\s\S]*)$/.exec(rest);
+                    word = split ? split[1] : "";
+                    rest = split ? split[2] : "";
+                }
+                if (word === "") return;
+                if (option.type === "number") {
+                    const number = Number(word);
+                    if (Number.isFinite(number)) args[option.name] = number;
+                } else if (option.type === "boolean") {
+                    args[option.name] = /^(true|yes|on|1)$/i.test(word);
+                } else if (option.type === "user" || option.type === "channel") {
+                    args[option.name] = word.replace(/^<[@#]!?(\d+)>$/, "$1");
+                } else {
+                    args[option.name] = word;
+                }
+            });
+            const missing = options.find(option => option.required && !(option.name in args));
+            if (missing) return undefined;
+            const out = command.execute(args, JSON.parse(where));
+            if (out === undefined || out === null) return undefined;
+            return typeof out === "string" ? out : String(out.content ?? "");
         },
         command(name, args, where) {
             const command = hooks?.commands.get(name);

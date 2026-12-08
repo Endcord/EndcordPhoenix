@@ -103,6 +103,22 @@ pub(crate) fn ask_response(response: String, wait: Duration) -> Option<Outcome> 
     outcome
 }
 
+/// Hands a `net.fetch` answer back to the plugin that asked
+pub(crate) fn fetched(plugin: String, request: u32, answer: crate::net::Answer) {
+    let Some(loader) = LOADER.get() else { return };
+    loader.engine.post(move |engine| match answer {
+        crate::net::Answer::Done { status, body } => engine.fetched(&plugin, request, status, &body, ""),
+        crate::net::Answer::Failed(error) => engine.fetched(&plugin, request, 0, "", &error),
+    });
+}
+
+/// A message typed as `/name …`: what the plugin with that command makes of it, if one has it
+pub(crate) fn ask_command(text: String, channel: u64, wait: Duration) -> Option<String> {
+    let loader = LOADER.get()?;
+    let place = serde_json::json!({ "channelId": channel.to_string() }).to_string();
+    loader.engine.call(wait, move |engine| engine.command_text(&text, &place)).flatten()
+}
+
 /// Runs an event of Endcord's own through the plugins' intercepts and waits for what they made of it, as [`ask_request`]
 pub(crate) fn ask_event(event: &'static str, payload: String, wait: Duration) -> Option<Outcome> {
     let loader = LOADER.get()?;
@@ -374,6 +390,7 @@ fn watch() {
                 }
             }
             settings::set_hide_endcord(config.enabled("hide-endcord"));
+            window::keep_title();
             // The key hook goes on Discord's UI thread once its window is up: F8 for Hide Endcord, and the search box
             if let Some(thread) = window::ui_thread() {
                 native_page::install_key_hook_on(thread);

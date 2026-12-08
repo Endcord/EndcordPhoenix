@@ -27,6 +27,11 @@ struct State {
     copied: Vec<String>,
     /// Overrides in place: (handle, plugin, user, fields)
     overrides: Vec<(u32, String, String, String)>,
+    opened: Vec<String>,
+    title: String,
+    held: Vec<String>,
+    /// net.fetch calls: (plugin, request number, request JSON)
+    fetches: Vec<(String, u32, String)>,
 }
 
 #[derive(Default)]
@@ -63,6 +68,26 @@ impl StandIn {
 
     pub fn api_calls(&self) -> Vec<(String, ApiRequest)> {
         self.state().api_calls.clone()
+    }
+
+    /// Links `ui.open` opened
+    pub fn opened(&self) -> Vec<String> {
+        self.state().opened.clone()
+    }
+
+    /// The window title a plugin set, empty for Discord's
+    pub fn title(&self) -> String {
+        self.state().title.clone()
+    }
+
+    /// Keys held back, one entry per hold
+    pub fn held(&self) -> Vec<String> {
+        self.state().held.clone()
+    }
+
+    /// The `net.fetch` calls made, as (plugin, request number, request JSON); answer them with `Engine::fetched`
+    pub fn fetches(&self) -> Vec<(String, u32, String)> {
+        self.state().fetches.clone()
     }
 
     /// The user overrides in place, as (user, fields JSON)
@@ -136,6 +161,28 @@ impl Host for StandIn {
 
     fn copy(&self, _plugin: &str, text: &str) {
         self.state().copied.push(text.into());
+    }
+
+    fn fetch(&self, plugin: &str, request: u32, json: &str) {
+        self.state().fetches.push((plugin.into(), request, json.into()));
+    }
+
+    fn open(&self, _plugin: &str, url: &str) {
+        self.state().opened.push(url.into());
+    }
+
+    fn title(&self, _plugin: &str, title: &str) {
+        self.state().title = title.into();
+    }
+
+    fn block_key(&self, _plugin: &str, key: &str, on: bool) -> bool {
+        let mut state = self.state();
+        if on {
+            state.held.push(key.into());
+        } else if let Some(at) = state.held.iter().position(|held| held == key) {
+            state.held.remove(at);
+        }
+        true
     }
 
     fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {

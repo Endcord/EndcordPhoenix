@@ -113,9 +113,10 @@ impl EngineThread {
         self.call(self.wait, move |engine| engine.run_command(&name, &args_json, &where_json)).flatten()
     }
 
-    /// Late counts as unchanged
+    /// Late counts as unchanged. READY, megabytes once a session, may take the start budget.
     pub fn gateway(&self, event: String, payload: String) -> Outcome {
-        self.call(self.wait, move |engine| engine.gateway(&event, &payload)).unwrap_or(Outcome::Pass)
+        let wait = if event.starts_with("READY") { self.start_wait } else { self.wait };
+        self.call(wait, move |engine| engine.gateway(&event, &payload)).unwrap_or(Outcome::Pass)
     }
 
     pub fn request(&self, request_json: String) -> Outcome {

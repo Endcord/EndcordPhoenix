@@ -70,3 +70,92 @@ pub fn ui_thread() -> Option<u32> {
     let thread = unsafe { GetWindowThreadProcessId(window, std::ptr::null_mut()) };
     (thread != 0).then_some(thread)
 }
+
+/// Function keys plugins hold back from Discord (`ui.blockKey`): bit n is F(n+1), one count per plugin holding it
+static HELD_KEYS: [std::sync::atomic::AtomicU32; 12] = [const { std::sync::atomic::AtomicU32::new(0) }; 12];
+
+/// `F1` … `F12` as an index
+fn function_key(name: &str) -> Option<usize> {
+    let number: usize = name.strip_prefix('F')?.parse().ok()?;
+    (1..=12).contains(&number).then(|| number - 1)
+}
+
+/// Holds a function key back while `on`, counted per call; false for a key that isn't F1 … F12
+pub fn hold_key(name: &str, on: bool) -> bool {
+    let Some(index) = function_key(name) else { return false };
+    if on {
+        HELD_KEYS[index].fetch_add(1, Ordering::Relaxed);
+    } else {
+        _ = HELD_KEYS[index].try_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_sub(1));
+    }
+    true
+}
+
+/// Whether a key message is for a key held back: the press, its repeat and its release
+pub fn key_held_back(message: &windows_sys::Win32::UI::WindowsAndMessaging::MSG) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F1;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+    if ![WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP].contains(&message.message) {
+        return false;
+    }
+    let key = message.wParam as u16;
+    key >= VK_F1 && key < VK_F1 + 12 && HELD_KEYS[(key - VK_F1) as usize].load(Ordering::Relaxed) > 0
+}
+
+/// The title Discord gave its window, kept while a plugin's title is up
+static ORIGINAL_TITLE: std::sync::Mutex<Option<Vec<u16>>> = std::sync::Mutex::new(None);
+/// The title a plugin asked for, put back if Discord changes it
+static WANTED_TITLE: std::sync::Mutex<Option<Vec<u16>>> = std::sync::Mutex::new(None);
+
+fn window_title(window: HWND) -> Vec<u16> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buffer = [0u16; 512];
+    let length = unsafe { GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32) }.max(0) as usize;
+    buffer[..length].to_vec()
+}
+
+/// Sets Discord's window title; empty gives Discord's back. Runs on a thread of its own: the window's thread answers.
+pub fn set_title(title: &str) {
+    let wanted: Option<Vec<u16>> = (!title.is_empty()).then(|| title.encode_utf16().take(500).collect());
+    *WANTED_TITLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = wanted;
+    _ = std::thread::Builder::new().name("endcord-title".into()).spawn(keep_title);
+}
+
+/// Puts the wanted title up, or Discord's back; the watch thread calls it too, should Discord change it
+pub fn keep_title() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+    let Some(window) = main_window() else { return };
+    let wanted = WANTED_TITLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let mut original = ORIGINAL_TITLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = window_title(window);
+    let target = match &wanted {
+        Some(wanted) => {
+            if original.is_none() {
+                *original = Some(current.clone());
+            }
+            wanted.clone()
+        }
+        None => match original.take() {
+            Some(original) => original,
+            None => return,
+        },
+    };
+    if current != target {
+        let text: Vec<u16> = target.iter().copied().chain(Some(0)).collect();
+        unsafe { SetWindowTextW(window, text.as_ptr()) };
+    }
+}
+
+/// Opens an http(s) address in the default browser; anything else is refused
+pub fn open_link(url: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || url.len() > 2000 || url.chars().any(char::is_control) {
+        return false;
+    }
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, target) = (wide("open"), wide(url));
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    result as usize > 32
+}

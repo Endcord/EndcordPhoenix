@@ -77,6 +77,17 @@ pub trait Host: Send + Sync + 'static {
     fn unpet(&self, _plugin: &str, _pet: u32) {}
     /// Puts text on the clipboard (`ui.copy`)
     fn copy(&self, _plugin: &str, _text: &str) {}
+    /// Starts `net.fetch` number `request` (`{ url, method, headers, body }`); the answer goes to `Engine::fetched`.
+    /// A host that fetches nothing never answers.
+    fn fetch(&self, _plugin: &str, _request: u32, _json: &str) {}
+    /// Opens an http(s) address in the browser (`ui.open`)
+    fn open(&self, _plugin: &str, _url: &str) {}
+    /// Sets the client window's title; empty gives it back (`ui.setTitle`)
+    fn title(&self, _plugin: &str, _title: &str) {}
+    /// Holds back a key (`F1` … `F12`) from the client while `on`; false when the host can't
+    fn block_key(&self, _plugin: &str, _key: &str, _on: bool) -> bool {
+        false
+    }
     /// Lays `fields` (JSON) over every user object with id `user` (or `@me`) the client receives (`ui.overrideUser`).
     /// Returns a handle, 0 when the host can't.
     fn override_user(&self, _plugin: &str, _user: &str, _fields: &str) -> u32 {

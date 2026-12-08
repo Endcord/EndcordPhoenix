@@ -1428,6 +1428,8 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             } else if is_f8(message) && crate::settings::hide_endcord_on() {
                 message.message = windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL;
                 crate::settings::toggle_hidden();
+            } else if crate::window::key_held_back(message) {
+                message.message = windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL;
             }
         }));
     }

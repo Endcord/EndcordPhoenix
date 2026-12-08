@@ -98,6 +98,45 @@ impl Host for PhoenixHost {
         let _ = (plugin, text);
     }
 
+    fn fetch(&self, plugin: &str, request: u32, json: &str) {
+        #[cfg(windows)]
+        {
+            let id = plugin.to_owned();
+            match serde_json::from_str::<crate::net::Request>(json) {
+                Ok(parsed) => crate::net::fetch(parsed, move |answer| crate::windows::fetched(id, request, answer)),
+                Err(error) => crate::windows::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (plugin, request, json);
+    }
+
+    fn open(&self, plugin: &str, url: &str) {
+        #[cfg(windows)]
+        if !crate::window::open_link(url) {
+            self.log.write(plugin, Level::Warn, "ui.open: only http and https links open");
+        }
+        #[cfg(not(windows))]
+        let _ = (plugin, url);
+    }
+
+    fn title(&self, _plugin: &str, title: &str) {
+        #[cfg(windows)]
+        crate::window::set_title(title);
+        #[cfg(not(windows))]
+        let _ = title;
+    }
+
+    fn block_key(&self, _plugin: &str, key: &str, on: bool) -> bool {
+        #[cfg(windows)]
+        return crate::window::hold_key(key, on);
+        #[cfg(not(windows))]
+        {
+            let _ = (key, on);
+            false
+        }
+    }
+
     fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {
         crate::overrides::add(plugin, user, fields)
     }
