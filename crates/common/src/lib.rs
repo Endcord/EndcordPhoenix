@@ -372,6 +372,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "fake-mute",
     "fake-nitro",
     "fake-profile-themes",
+    "global-badges",
     "google-that",
     "hide-endcord",
     "hop-on",

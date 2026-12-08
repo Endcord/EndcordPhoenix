@@ -34,6 +34,8 @@ struct State {
     fetches: Vec<(String, u32, String)>,
     sounds: Vec<String>,
     current_channel: Option<String>,
+    /// Pictures registered: (plugin, url, stand-in)
+    images: Vec<(String, String, String)>,
 }
 
 #[derive(Default)]
@@ -105,6 +107,11 @@ impl StandIn {
     /// The user overrides in place, as (user, fields JSON)
     pub fn overrides(&self) -> Vec<(String, String)> {
         self.state().overrides.iter().map(|(_, _, user, fields)| (user.clone(), fields.clone())).collect()
+    }
+
+    /// The pictures registered with `ui.image`, as (url, stand-in hash)
+    pub fn images(&self) -> Vec<(String, String)> {
+        self.state().images.iter().map(|(_, url, key)| (url.clone(), key.clone())).collect()
     }
 
     /// What `ui.copy` put on the clipboard, oldest first
@@ -204,6 +211,23 @@ impl Host for StandIn {
             state.held.remove(at);
         }
         true
+    }
+
+    fn image(&self, plugin: &str, url: &str) -> Option<String> {
+        if !url.starts_with("https://") {
+            return None;
+        }
+        let mut state = self.state();
+        if let Some((_, _, key)) = state.images.iter().find(|(owner, known, _)| owner == plugin && known == url) {
+            return Some(key.clone());
+        }
+        let key = format!("ecec{:036x}", state.images.len() + 1);
+        state.images.push((plugin.into(), url.into(), key.clone()));
+        Some(key)
+    }
+
+    fn unimage(&self, plugin: &str) {
+        self.state().images.retain(|(owner, ..)| owner != plugin);
     }
 
     fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {

@@ -654,6 +654,12 @@ impl Engine {
         native.set("unoverride", Function::new(ctx.clone(), move |handle: u32| host.unoverride(&plugin, handle))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("image", Function::new(ctx.clone(), move |url: String| host.image(&plugin, &url))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("unimage", Function::new(ctx.clone(), move || host.unimage(&plugin))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("unpet", Function::new(ctx.clone(), move |pet: u32| host.unpet(&plugin, pet))?)?;
 
         ctx.globals().set("__native", native)?;

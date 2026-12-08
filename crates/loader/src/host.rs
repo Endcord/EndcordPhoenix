@@ -158,6 +158,23 @@ impl Host for PhoenixHost {
         crate::overrides::add(plugin, user, fields)
     }
 
+    fn image(&self, plugin: &str, url: &str) -> Option<String> {
+        #[cfg(windows)]
+        return crate::images::add(plugin, url);
+        #[cfg(not(windows))]
+        {
+            _ = (plugin, url);
+            None
+        }
+    }
+
+    fn unimage(&self, plugin: &str) {
+        #[cfg(windows)]
+        crate::images::release(plugin);
+        #[cfg(not(windows))]
+        let _ = plugin;
+    }
+
     fn unoverride(&self, plugin: &str, handle: u32) {
         crate::overrides::remove(plugin, handle);
     }

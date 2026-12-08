@@ -9,7 +9,8 @@
 // Sharing: "Copy share message" puts your profile on the clipboard in Endcord's format (a line people read, the data in
 // a spoiler); paste it in the profiles channel and every Endcord user sees it, Endcord's Electron version included.
 // Profiles posted while Discord is open are read as they arrive and kept; Phoenix doesn't let Endcord read the
-// channel's history yet. Pictures (avatar and banner images) can't be swapped yet: Discord builds those addresses itself.
+// channel's history yet. Pictures (avatar and banner) are links to images on Discord's CDN, as Endcord shares them:
+// Phoenix gets a stand-in hash for each (ui.image) and loads the picture where it would load the real one.
 
 const PROFILES_GUILD_ID = "1543323763695820942";
 const PROFILES_CHANNEL_ID = "1575191153672986694";
@@ -143,7 +144,7 @@ function summary(shared) {
     let badges = shared.customBadgeIds?.length ?? 0;
     for (let flags = (shared.badgeFlags ?? 0) & BADGE_BITS; flags; flags &= flags - 1) badges++;
     if (badges) parts.push(`${badges} badge${badges === 1 ? "" : "s"}`);
-    for (const [key, label] of [["decorationAsset", "Decoration"], ["profileEffectId", "Effect"], ["bio", "Bio"]]) if (shared[key]) parts.push(label);
+    for (const [key, label] of [["avatar", "Avatar"], ["banner", "Banner"], ["decorationAsset", "Decoration"], ["profileEffectId", "Effect"], ["bio", "Bio"]]) if (shared[key]) parts.push(label);
     return parts.join(" · ") || "Endcord profile";
 }
 const hidden = shared => JSON.stringify(shared).replace(/[|`<]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
@@ -173,7 +174,7 @@ const BOOST_OPTIONS = [{ label: "None", value: -1 }, ...BOOST_LEVELS.map(([label
 
 export default definePlugin({
     name: "CustomProfile",
-    description: "Visually customize your Discord profile (username, badges, bio...). Other Endcord users see it too.",
+    description: "Visually customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too.",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "social",
@@ -183,6 +184,8 @@ export default definePlugin({
         showOthers: { type: "boolean", default: true, description: "Show the profiles other Endcord users made with CustomProfile" },
         username: { type: "string", default: "", description: "Username" },
         globalName: { type: "string", default: "", description: "Display name" },
+        avatar: { type: "string", default: "", description: "Profile picture (a link to an image on cdn.discordapp.com)" },
+        banner: { type: "string", default: "", description: "Banner (a link to an image on cdn.discordapp.com)" },
         bio: { type: "string", default: "", description: "About me" },
         pronouns: { type: "string", default: "", description: "Pronouns" },
         oldName: { type: "string", default: "", description: "Old username (shows the old-name badge)" },
@@ -213,6 +216,10 @@ export default definePlugin({
                 const value = String(s[key] ?? "").trim();
                 if (value) data[key] = value;
             }
+            for (const key of ["avatar", "banner"]) {
+                const link = matching(String(s[key] ?? "").trim(), DISCORD_CDN);
+                if (link) data[key] = link;
+            }
             const accent = color(s.accentColor);
             if (accent !== undefined) data.accentColor = accent;
             const accent2 = color(s.accentColor2);
@@ -235,6 +242,11 @@ export default definePlugin({
             const fields = {};
             if (data.username) fields.username = data.username;
             if (data.globalName) fields.global_name = data.globalName;
+            // Pictures by their stand-in hashes: Phoenix builds its address around one, and the picture loads instead
+            const avatar = data.avatar && ctx.ui.image(data.avatar);
+            if (avatar) fields.avatar = avatar;
+            const banner = data.banner && ctx.ui.image(data.banner);
+            if (banner) fields.banner = banner;
             if (data.accentColor !== undefined) fields.accent_color = data.accentColor;
             if (data.badgeFlags) fields.public_flags = data.badgeFlags;
             if (data.decorationAsset) fields.avatar_decoration_data = { asset: data.decorationAsset, sku_id: null };
@@ -302,6 +314,8 @@ export default definePlugin({
             const data = profileFor(userId);
             if (!data) return;
             const profile = { ...(body.user_profile ?? {}) };
+            const banner = data.banner && ctx.ui.image(data.banner);
+            if (banner) profile.banner = banner;
             if (data.bio) profile.bio = data.bio;
             if (data.pronouns) profile.pronouns = data.pronouns;
             if (data.accentColor !== undefined) profile.accent_color = data.accentColor;

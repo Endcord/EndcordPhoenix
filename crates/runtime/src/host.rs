@@ -103,4 +103,11 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Takes an override away again
     fn unoverride(&self, _plugin: &str, _handle: u32) {}
+    /// A stand-in hash for a picture at `url` (https), to put where the client expects an avatar, banner or badge
+    /// icon's hash (`ui.image`); None when the host can't show it
+    fn image(&self, _plugin: &str, _url: &str) -> Option<String> {
+        None
+    }
+    /// Forgets the plugin's pictures (it stopped)
+    fn unimage(&self, _plugin: &str) {}
 }

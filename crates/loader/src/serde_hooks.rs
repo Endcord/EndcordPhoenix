@@ -16,6 +16,11 @@
 //!   the caller of the caller of `deserialize_struct("UserProfile", …)`). Plugins see it through `http.onResponse`, and
 //!   a changed body is what Discord parses.
 //!
+//! - **A picture Phoenix loads.** Not serde, but found and hooked the same way: the entry of the media loader
+//!   (`media/src\loader.rs`) that every avatar, banner and badge icon goes through, the caller of the small wrapper around
+//!   the function that sorts addresses into avatars, banners and `badge-icons`. Its request's address is a `String` at an
+//!   offset read from the code; one holding a plugin's stand-in hash gets the picture's address (see [`crate::images`]).
+//!
 //! Each is found by that shape, cached per build with its first bytes and offsets, and checked against the exception
 //! table before it is hooked. A build where one isn't found just doesn't have that piece.
 
@@ -49,6 +54,8 @@ static SELF_MUTE_OFFSET: AtomicU32 = AtomicU32::new(0);
 static PROFILE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ATTACHMENT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static FILENAME_OFFSET: AtomicU32 = AtomicU32::new(0);
+static MEDIA_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static URL_OFFSET: AtomicU32 = AtomicU32::new(0);
 
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
@@ -77,6 +84,7 @@ pub struct Sites {
     pub voice: Option<Site>,
     pub profile: Option<Site>,
     pub attachment: Option<Site>,
+    pub media: Option<Site>,
 }
 
 fn instructions(image: &Image<'_>, function: &Function) -> Vec<Instruction> {
@@ -208,9 +216,67 @@ fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
     Some(Site { begin: function.begin, end: function.end, offset })
 }
 
+/// In the media loader: the request comes in `r8` and is copied to a register (`mov R,r8`) first thing; its address is
+/// read as `mov rdx,[R+X]` (pointer) and `mov r8,[R+X+8]` (length), so the `String` is at `X - 8`
+fn url_offset(code: &[Instruction]) -> Option<u32> {
+    let request = code.iter().take(24).find_map(|instruction| {
+        (instruction.mnemonic() == Mnemonic::Mov
+            && instruction.op_count() == 2
+            && instruction.op0_kind() == OpKind::Register
+            && instruction.op1_kind() == OpKind::Register
+            && instruction.op1_register() == Register::R8)
+            .then(|| instruction.op0_register())
+    })?;
+    let loads = |instruction: &Instruction, register: Register| {
+        instruction.mnemonic() == Mnemonic::Mov
+            && instruction.op0_kind() == OpKind::Register
+            && instruction.op0_register() == register
+            && instruction.op1_kind() == OpKind::Memory
+            && instruction.memory_base() == request
+            && instruction.memory_index() == Register::None
+    };
+    code.iter().take(64).collect::<Vec<_>>().windows(2).find_map(|pair| {
+        let (pointer, length) = (pair[0], pair[1]);
+        let at = pointer.memory_displacement64();
+        (loads(pointer, Register::RDX) && loads(length, Register::R8) && length.memory_displacement64() == at + 8 && (8..0x400).contains(&at)).then(|| at as u32 - 8)
+    })
+}
+
+/// The media loader's entry, and where its request's address is: the one function of `media/src\loader.rs` that calls
+/// a small wrapper around a function using `"badge-icons"` (the one that sorts addresses into kinds)
+fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
+    let image = index.image();
+    let (xrefs, table) = index.get();
+    let loaders: Vec<Function> = xrefs.functions_in_file(image, table, "media/src\\loader.rs").into_iter().filter(|function| !function.guessed).collect();
+    let mut found: Vec<Function> = Vec::new();
+    for classifier in xrefs.functions_using_str(image, "badge-icons") {
+        for wrapper in xrefs.callers_of(image, classifier.begin) {
+            if wrapper.end - wrapper.begin > 0x40 {
+                continue;
+            }
+            for caller in xrefs.callers_of(image, wrapper.begin) {
+                if caller.end - caller.begin > 0x400 && loaders.contains(&caller) {
+                    found.push(caller);
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    let [loader] = found[..] else { return None };
+    let offset = url_offset(&instructions(image, &loader))?;
+    Some(Site { begin: loader.begin, end: loader.end, offset })
+}
+
 /// Every site this build has
 pub fn derive(index: &LazyIndex<'_, '_>) -> Sites {
-    Sites { message: derive_message(index), voice: derive_voice(index), profile: derive_profile(index), attachment: derive_attachment(index) }
+    Sites {
+        message: derive_message(index),
+        voice: derive_voice(index),
+        profile: derive_profile(index),
+        attachment: derive_attachment(index),
+        media: derive_media(index),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -224,7 +290,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn heads(image: &Image<'_>, sites: &Sites) -> Vec<String> {
-    [sites.message, sites.voice, sites.profile, sites.attachment].iter().map(|site| site.and_then(|site| image.read(site.begin, HEAD)).map(hex).unwrap_or_default()).collect()
+    [sites.message, sites.voice, sites.profile, sites.attachment, sites.media].iter().map(|site| site.and_then(|site| image.read(site.begin, HEAD)).map(hex).unwrap_or_default()).collect()
 }
 
 fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites {
@@ -252,11 +318,12 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let sites = locate(index, fingerprint, paths);
     // (status name, site, detour, where the trampoline goes, where the offset goes)
     type Plan<'a> = (&'a str, Option<Site>, usize, &'a AtomicUsize, Option<&'a AtomicU32>);
-    let plan: [Plan<'_>; 4] = [
+    let plan: [Plan<'_>; 5] = [
         ("client.send_message", sites.message, message_detour as *const () as usize, &MESSAGE_ORIGINAL, Some(&CONTENT_OFFSET)),
         ("gateway.voice_state", sites.voice, voice_detour as *const () as usize, &VOICE_ORIGINAL, Some(&SELF_MUTE_OFFSET)),
         ("http.user_profile", sites.profile, profile_detour as *const () as usize, &PROFILE_ORIGINAL, None),
         ("client.send_attachment", sites.attachment, attachment_detour as *const () as usize, &ATTACHMENT_ORIGINAL, Some(&FILENAME_OFFSET)),
+        ("media.load", sites.media, media_detour as *const () as usize, &MEDIA_ORIGINAL, Some(&URL_OFFSET)),
     ];
     for (name, site, detour, original, offset) in plan {
         let Some(site) = site else {
@@ -462,4 +529,16 @@ unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usi
     }
     drop(name);
     result
+}
+
+/// Stands in for the media loader's entry `(out, loader, request, flag)`: a picture a plugin chose goes in place of the
+/// address Phoenix built around its stand-in hash, before the loader looks it up or fetches it
+unsafe extern "C-unwind" fn media_detour(out: usize, loader: usize, request: usize, flag: usize, a: usize, b: usize) -> usize {
+    let original: Call = unsafe { std::mem::transmute(MEDIA_ORIGINAL.load(Ordering::Relaxed)) };
+    if crate::images::any() && request != 0 {
+        let field = request + URL_OFFSET.load(Ordering::Relaxed) as usize;
+        // SAFETY: the request is the loader's to own for this call; its address is checked before it is touched
+        _ = std::panic::catch_unwind(|| unsafe { crate::images::rewrite_in_place(field) });
+    }
+    unsafe { original(out, loader, request, flag, a, b) }
 }

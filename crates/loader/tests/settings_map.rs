@@ -138,6 +138,7 @@ fn the_serde_sites_are_found_by_their_shapes() {
     println!("{sites:#x?}");
     let (message, voice, profile) = (sites.message.expect("message"), sites.voice.expect("voice"), sites.profile.expect("profile"));
     let attachment = sites.attachment.expect("attachment");
+    let media = sites.media.expect("media");
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
         // Measured by hand on this build: the body's `content` String, `VoiceStateUpdate.self_mute`, and the profile
         // parser `(out, bytes, len)`
@@ -146,8 +147,10 @@ fn the_serde_sites_are_found_by_their_shapes() {
         assert_eq!(profile.begin, 0xf396dbc);
         // An attachment's `filename` String, with `uploaded_filename` right after it
         assert_eq!((attachment.begin, attachment.offset), (0x648b1c0, 0x28));
+        // The media loader's entry, its request's address at +0x18
+        assert_eq!((media.begin, media.offset), (0x67e3a8f, 0x18));
     }
-    for site in [message, voice, profile, attachment] {
+    for site in [message, voice, profile, attachment, media] {
         assert!(endcord_hook::plan(image.read(site.begin, (site.end - site.begin) as usize).unwrap(), 0x1000).is_ok(), "{:#x} can be hooked", site.begin);
     }
 }

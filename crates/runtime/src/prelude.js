@@ -235,6 +235,12 @@
                     };
                 },
                 copy: text => native.copy(String(text)),
+                image: url => {
+                    const hooked = running("ui.image");
+                    const key = native.image(String(url));
+                    if (key) hooked.images = true;
+                    return key ?? null;
+                },
                 overrideUser: (user, fields) => {
                     const overrides = running("ui.overrideUser").overrides;
                     const handle = native.override(String(user), JSON.stringify(fields ?? {}));
@@ -307,6 +313,7 @@
                 for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
                 for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
                 for (const key of hooks?.keys.splice(0) ?? []) native.blockKey(key, false);
+                if (hooks?.images) native.unimage();
                 if (titled) native.title("");
                 for (const waiting of fetching.values()) waiting.reject(new Error("the plugin stopped"));
                 fetching.clear();

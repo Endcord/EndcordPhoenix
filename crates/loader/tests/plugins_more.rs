@@ -268,3 +268,81 @@ fn encrypted_messages_match_endcords_and_read_back() {
     set(&mut engine, "encrypted-message", "encrypt", json!(false));
     assert_eq!(send(&mut engine, "\u{200b}\u{200c}\u{200d}hi").as_deref(), Some("hi"), "but not a mark with nothing encrypted after it");
 }
+
+#[test]
+fn links_pretending_to_be_other_sites_are_pointed_out() {
+    let (mut engine, host) = with(&["suspicious-links"]);
+    let warning = |engine: &mut Engine, content: &str| received(engine, content).map(|out| out[content.len()..].to_owned());
+    assert_eq!(warning(&mut engine, "free nitro https://discord-gift.com/claim").as_deref(), Some("\n-# Suspicious link: discord-gift.com uses the name of discord.com, but it isn't discord.com."));
+    assert_eq!(warning(&mut engine, "https://dlscord.com/x").as_deref(), Some("\n-# Suspicious link: dlscord.com looks like discord.com, but it's a different site."));
+    assert_eq!(warning(&mut engine, "https://xn--dscord-pvf.com").as_deref(), Some("\n-# Suspicious link: xn--dscord-pvf.com is spelled with letters from another alphabet to look like discord.com."));
+    assert_eq!(warning(&mut engine, "https://d\u{456}scord.com").as_deref(), Some("\n-# Suspicious link: d\u{456}scord.com is spelled with letters from another alphabet to look like discord.com."));
+    assert_eq!(warning(&mut engine, "https://discord.com.evil.example/").as_deref(), Some("\n-# Suspicious link: discord.com.evil.example looks like discord.com, but it's a different site."));
+    assert_eq!(warning(&mut engine, "[discord.com](https://evil.example/login)").as_deref(), Some("\n-# Suspicious link: The link says discord.com but goes to evil.example."));
+    assert_eq!(warning(&mut engine, "https://discord.com@evil.example/").as_deref(), Some("\n-# Suspicious link: The link starts with discord.com but goes to evil.example."));
+    for fine in ["https://discord.com/channels/1/2", "https://www.steamgifts.com", "https://discord.ru", "https://finance.example", "no links", "https://github.io/x"] {
+        assert_eq!(received(&mut engine, fine), None, "{fine}");
+    }
+    let two = received(&mut engine, "https://dlscord.com https://paypa1.com https://steamcommunlty.com").unwrap();
+    assert_eq!(two.matches("-# Suspicious link:").count(), 2, "two at most");
+    no_errors(&host);
+}
+
+#[test]
+fn global_badges_show_on_profiles_with_their_pictures() {
+    let (mut engine, host) = with(&["global-badges"]);
+    let fetches = host.fetches();
+    assert_eq!(fetches.len(), 1);
+    let (plugin, request, json) = fetches[0].clone();
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["url"], "https://badges.equicord.org/users");
+    let list = json!({ "users": { "2": [
+        { "tooltip": "Aero Contributor", "badge": "https://badges.example/aero.png", "mod": "aero" },
+        { "tooltip": "Vencord thing", "badge": "https://badges.example/v.png", "mod": "vencord" },
+        { "tooltip": "Reviewer", "badge": "https://badges.example/r.png", "mod": "reviewdb" },
+        { "tooltip": "Plain http", "badge": "http://badges.example/p.png", "mod": "nekocord" }
+    ] } });
+    engine.fetched(&plugin, request, 200, &list.to_string(), "");
+    let out = changed(profile(&mut engine, "2", json!({ "bio": "hi" })));
+    let badges = out["body"]["badges"].as_array().unwrap();
+    let descriptions: Vec<&str> = badges.iter().map(|badge| badge["description"].as_str().unwrap()).collect();
+    assert_eq!(descriptions, ["Aero - Aero Contributor", "ReviewDB - Reviewer"], "Endcord's own mods are left out, and a picture must be https");
+    let images = host.images();
+    assert_eq!(badges[0]["icon"].as_str().unwrap(), images.iter().find(|(url, _)| url == "https://badges.example/aero.png").unwrap().1, "the picture's stand-in");
+    assert_eq!(profile(&mut engine, "3", json!({})), Outcome::Pass, "nobody else has any");
+    set(&mut engine, "global-badges", "showPrefix", json!(false));
+    set(&mut engine, "global-badges", "showSuffix", json!(true));
+    set(&mut engine, "global-badges", "showAero", json!(false));
+    let out = changed(profile(&mut engine, "2", json!({})));
+    assert_eq!(out["body"]["badges"][0]["description"], "Reviewer - ReviewDB");
+    assert_eq!(out["body"]["badges"].as_array().unwrap().len(), 1);
+    engine.action("global-badges", "refetch");
+    assert_eq!(host.fetches().len(), 2);
+    let (plugin, request, _) = host.fetches()[1].clone();
+    engine.fetched(&plugin, request, 200, r#"{"users":{}}"#, "");
+    assert!(host.toasts().iter().any(|(_, text)| text == "Successfully refetched global badges!"));
+    engine.stop("global-badges").unwrap();
+    assert!(host.images().is_empty(), "its pictures go when it stops");
+    no_errors(&host);
+}
+
+#[test]
+fn custom_profile_pictures_come_from_discords_cdn() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    set(&mut engine, "custom-profile", "avatar", json!("https://evil.example/me.png"));
+    assert!(host.images().is_empty(), "only Discord's CDN, as Endcord shares them");
+    let picture = "https://cdn.discordapp.com/attachments/1/2/me.png";
+    set(&mut engine, "custom-profile", "avatar", json!(picture));
+    set(&mut engine, "custom-profile", "banner", json!("https://media.discordapp.net/attachments/1/2/banner.gif"));
+    let images = host.images();
+    let key = &images.iter().find(|(url, _)| url == picture).unwrap().1;
+    let overrides = host.overrides();
+    let (_, mine) = overrides.iter().rev().find(|(user, _)| user == "@me").unwrap();
+    let mine: Value = serde_json::from_str(mine).unwrap();
+    assert_eq!(mine["avatar"].as_str(), Some(key.as_str()));
+    assert!(mine["banner"].as_str().unwrap().starts_with("ecec"));
+    let out = changed(profile(&mut engine, "1", json!({ "bio": "real" })));
+    assert_eq!(out["body"]["user_profile"]["banner"], mine["banner"]);
+    engine.action("custom-profile", "share");
+    assert!(host.copied()[0].contains("Avatar · Banner"), "{:?}", host.copied());
+    assert!(host.copied()[0].contains(picture));
+}

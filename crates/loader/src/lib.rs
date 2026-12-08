@@ -33,6 +33,8 @@ mod pets;
 #[cfg(windows)]
 pub mod serde_hooks;
 #[cfg(windows)]
+pub mod images;
+#[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod sound;
