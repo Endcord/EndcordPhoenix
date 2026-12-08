@@ -98,7 +98,31 @@ fn the_typing_function_is_found_by_its_shape() {
     let function = endcord::typing::derive(&index).unwrap_or_else(|error| panic!("{error}"));
     println!("typing: {:#x}..{:#x}", function.begin, function.end);
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
-        // Measured by hand on this build: the `typing` command's call into `ops	yping.rs`
+        // Measured by hand on this build: the `typing` command's call into `ops\typing.rs`
         assert_eq!((function.begin, function.end), (0x5e96dd0, 0x5e971a8));
+    }
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn your_own_actions_are_found_by_their_shapes() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let index = endcord::scan::LazyIndex::new(&image);
+    let found = endcord::actions::derive(&index);
+    let count = |kind: usize| found.iter().filter(|(k, _)| *k == kind).count();
+    println!("relationships {}, group DMs {}, leaving a server {}", count(0), count(1), count(2));
+    for (kind, function) in &found {
+        println!("  {kind} {:#x}..{:#x}", function.begin, function.end);
+    }
+    assert!(count(0) > 0 && count(1) > 0 && count(2) > 0, "every kind is found");
+    assert!(found.len() <= 160, "no more than the loader hooks");
+    for (_, function) in &found {
+        assert!(
+            endcord_hook::plan(image.read(function.begin, (function.end - function.begin) as usize).unwrap(), 0x1000).is_ok(),
+            "{:#x} can be hooked",
+            function.begin
+        );
     }
 }

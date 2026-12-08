@@ -96,7 +96,7 @@ likely to move. Until then the outgoing plugins (No Track, No Reply Mention) are
 
 **Done (one request):** "typing". Phoenix's `typing` command calls one function in `client/src\ops\typing.rs`, found by
 that shape and cached per build; the loader asks the plugins about `POST /channels/{id}/typing` there and skips the
-function when they block it. Hide Typing is that plugin.
+function when they block it. Silent Typing is that plugin.
 
 ## Phase 4: settings in our own window — retired
 

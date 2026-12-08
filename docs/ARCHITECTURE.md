@@ -83,10 +83,21 @@ HTTP requests go through `http.onRequest` the same way (`false` or `null` blocks
 up yet; see the roadmap. One request is: `POST /channels/:id/typing`, asked about from the function Phoenix's `typing`
 command calls, `crates/loader/src/typing.rs`.)
 
+**Endcord's own events.** Besides Discord's, plugins can listen to `ENDCORD_USER_ACTION`: the loader puts a small stub
+in front of the Phoenix functions that act for you on relationships, group DMs and leaving a server
+(`crates/loader/src/actions.rs`), which notes the action and goes on into the function unchanged. A plugin started
+after READY gets READY again (only its own listeners), so it begins with what Discord has, as Endcord's plugins read
+Discord's stores when they start.
+
+**Timers, notifications and pets.** `setTimeout`/`setInterval` run on the engine thread when due (cleared when the
+plugin stops); `ctx.ui.toast` is a Windows notification (`notify.rs`); `ctx.ui.pet` draws a pet in a see-through window
+of its own over Discord's (`pets.rs`).
+
 ## Threading
 
 `Engine` is single-threaded (QuickJS is). `EngineThread` owns one on a dedicated thread; client threads send calls and
-wait with a timeout. A call that doesn't answer in time counts as "unchanged", so a plugin can never hang the client.
+wait with a timeout, or post a call and don't wait (Endcord's own events), and the thread runs due timers between
+calls. A call that doesn't answer in time counts as "unchanged", so a plugin can never hang the client.
 The `Wants` set is the one piece shared across threads without the engine: it is read on every frame, updated only when
 a plugin subscribes, stops or unloads.
 
@@ -103,9 +114,9 @@ Endcord were not there. A build we do not recognise gets a plain Discord, never 
 
 1. **Done:** runtime, API, sigscan with call-shape locators, the stand-in host, and tests. No client needed.
 2. **Done:** `hook`, `loader`, `launcher`, the gate, the file contract, and the gateway hook.
-   Dropping, replacing and retyping events; 6 built-in plugins (50 until 2026-12-08). Verified against the real Phoenix build.
+   Dropping, replacing and retyping events; 8 built-in plugins (50 until 2026-12-08). Verified against the real Phoenix build.
 3. **Done, then retired:** a separate control-panel window (WebView2). Its job moved into Discord's own settings
    (phase 5), and the window was removed.
 4. **Next:** the HTTP hook (`ctx.discord.request` and request/response rewriting), which brings back the outgoing half
-   (no track, no reply mention) as real plugins. Typing is already routed: Hide Typing blocks it.
+   (no track, no reply mention) as real plugins. Typing is already routed: Silent Typing blocks it.
 5. **Later:** installer integration, and more of the Endcord plugins worth re-implementing.

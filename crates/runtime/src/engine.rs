@@ -207,6 +207,16 @@ fn invoke<R>(context: &Context, f: impl for<'js> FnOnce(&Ctx<'js>, Object<'js>) 
     })
 }
 
+/// A plugin's `setTimeout`/`setInterval` waiting to fire: the prelude keeps the callback under `id`
+struct Timer {
+    plugin: String,
+    id: u32,
+    due: Instant,
+}
+
+/// The most timers waiting at once, all plugins together; past it, `setTimeout` throws
+const MAX_TIMERS: usize = 4096;
+
 pub struct Engine {
     runtime: Runtime,
     host: Arc<dyn Host>,
@@ -214,6 +224,7 @@ pub struct Engine {
     deadline: Rc<Cell<Option<Instant>>>,
     plugins: Vec<Plugin>,
     wants: Arc<Wants>,
+    timers: Rc<RefCell<Vec<Timer>>>,
 }
 
 impl Engine {
@@ -224,7 +235,40 @@ impl Engine {
         let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
         let watch = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
-        Ok(Self { runtime, host, options, deadline, plugins: Vec::new(), wants: Arc::default() })
+        Ok(Self { runtime, host, options, deadline, plugins: Vec::new(), wants: Arc::default(), timers: Rc::default() })
+    }
+
+    /// When the next timer is due, if any waits
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.timers.borrow().iter().map(|timer| timer.due).min()
+    }
+
+    /// Fires every timer that is due, each in its plugin under the hook budget
+    pub fn run_timers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<Timer> = {
+            let mut timers = self.timers.borrow_mut();
+            let (due, waiting): (Vec<Timer>, Vec<Timer>) = timers.drain(..).partition(|timer| timer.due <= now);
+            *timers = waiting;
+            due
+        };
+        for timer in due {
+            if let Ok(index) = self.index(&timer.plugin)
+                && self.plugins[index].running
+            {
+                self.dispatch(index, "timer", (timer.id,));
+            }
+        }
+    }
+
+    /// Hands one plugin an event only its own listeners see: READY again for a plugin started after it came
+    pub fn replay(&mut self, id: &str, event: &str, payload: &str) {
+        if let Ok(index) = self.index(id)
+            && self.plugins[index].running
+            && self.plugins[index].subscriptions.borrow().on.contains(event)
+        {
+            self.dispatch(index, "observe", (event, payload));
+        }
     }
 
     /// Shared with the engine: it stays current as plugins subscribe, stop and unload
@@ -307,6 +351,7 @@ impl Engine {
         let plugin = &mut self.plugins[index];
         plugin.running = false;
         *plugin.subscriptions.borrow_mut() = Subscriptions::default();
+        self.timers.borrow_mut().retain(|timer| timer.plugin != id);
         self.refresh_wants();
         stopped.map_err(|message| self.plugin_error(id, "stop", message))
     }
@@ -507,6 +552,32 @@ impl Engine {
 
         let watched = subscriptions.clone();
         native.set("uncommand", Function::new(ctx.clone(), move |name: String| watched.borrow_mut().commands.retain(|command| command.name != name))?)?;
+
+        let (timers, plugin) = (self.timers.clone(), id.to_owned());
+        native.set(
+            "timer",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, timer: u32, delay: f64| -> rquickjs::Result<()> {
+                let mut timers = timers.borrow_mut();
+                if timers.len() >= MAX_TIMERS {
+                    return Err(Exception::throw_range(&ctx, "too many timers are waiting"));
+                }
+                let delay = if delay.is_finite() { delay.clamp(0.0, 1e9) } else { 0.0 };
+                timers.push(Timer { plugin: plugin.clone(), id: timer, due: Instant::now() + Duration::from_secs_f64(delay / 1000.0) });
+                Ok(())
+            })?,
+        )?;
+
+        let (timers, plugin) = (self.timers.clone(), id.to_owned());
+        native.set(
+            "untimer",
+            Function::new(ctx.clone(), move |timer: u32| timers.borrow_mut().retain(|waiting| waiting.plugin != plugin || waiting.id != timer))?,
+        )?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("pet", Function::new(ctx.clone(), move |json: String| host.pet(&plugin, &json))?)?;
+
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("unpet", Function::new(ctx.clone(), move |pet: u32| host.unpet(&plugin, pet))?)?;
 
         ctx.globals().set("__native", native)?;
         Ok(())

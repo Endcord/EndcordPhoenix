@@ -150,49 +150,63 @@ impl Default for Config {
     }
 }
 
-/// Where the Endcord Settings group goes among the groups of Discord's settings sidebar (General, Billing, Experience,
-/// Games & Apps, then the unheaded group with Developer and Log Out)
+/// Where the Endcord Settings group goes among the groups of Discord's settings sidebar (General, Billing with Nitro,
+/// Experience, Games & Apps, then the unheaded group with Developer and Log Out). The choices are Endcord's own; on
+/// Phoenix "Below Activity Settings" and "At the very bottom" land in the same place, since nothing sits between them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsLocation {
     /// Before every group
     Top,
     #[default]
-    AboveBilling,
-    AboveExperience,
-    AboveGames,
+    #[serde(alias = "aboveBilling")]
+    AboveNitro,
+    #[serde(alias = "aboveExperience")]
+    BelowNitro,
+    #[serde(alias = "aboveGames")]
+    AboveActivity,
+    BelowActivity,
     /// After the other groups, before the last one (Developer, Log Out)
     Bottom,
 }
 
 impl SettingsLocation {
-    pub const ALL: [SettingsLocation; 5] =
-        [SettingsLocation::Top, SettingsLocation::AboveBilling, SettingsLocation::AboveExperience, SettingsLocation::AboveGames, SettingsLocation::Bottom];
+    pub const ALL: [SettingsLocation; 6] = [
+        SettingsLocation::Top,
+        SettingsLocation::AboveNitro,
+        SettingsLocation::BelowNitro,
+        SettingsLocation::AboveActivity,
+        SettingsLocation::BelowActivity,
+        SettingsLocation::Bottom,
+    ];
 
     /// As the choice reads
     pub fn label(self) -> &'static str {
         match self {
-            SettingsLocation::Top => "Top",
-            SettingsLocation::AboveBilling => "Above Billing",
-            SettingsLocation::AboveExperience => "Above Experience",
-            SettingsLocation::AboveGames => "Above Games & Apps",
-            SettingsLocation::Bottom => "Bottom",
+            SettingsLocation::Top => "At the very top",
+            SettingsLocation::AboveNitro => "Above the Nitro section",
+            SettingsLocation::BelowNitro => "Below the Nitro section",
+            SettingsLocation::AboveActivity => "Above Activity Settings",
+            SettingsLocation::BelowActivity => "Below Activity Settings",
+            SettingsLocation::Bottom => "At the very bottom",
         }
     }
 
-    /// The Discord section ids that mark the group ours goes before; empty means the first group, and a group that
-    /// isn't found means the end
-    pub fn before(self) -> &'static [u8] {
+    /// The Discord section ids that mark the group ours goes next to, and whether it goes after that group rather than
+    /// before it. No ids means the first place; a group that isn't found means the end.
+    pub fn anchor(self) -> (&'static [u8], bool) {
+        // Nitro, Billing
+        const NITRO: &[u8] = &[0x19, 0x1d];
+        // Registered Games, Connected Apps: Phoenix's Games & Apps, where Activity Settings went
+        const ACTIVITY: &[u8] = &[0x13, 0x12];
         match self {
-            SettingsLocation::Top => &[],
-            // Nitro, Billing
-            SettingsLocation::AboveBilling => &[0x19, 0x1d],
-            // Appearance, Accessibility
-            SettingsLocation::AboveExperience => &[0x0a, 0x0c],
-            // Registered Games, Connected Apps
-            SettingsLocation::AboveGames => &[0x13, 0x12],
+            SettingsLocation::Top => (&[], false),
+            SettingsLocation::AboveNitro => (NITRO, false),
+            SettingsLocation::BelowNitro => (NITRO, true),
+            SettingsLocation::AboveActivity => (ACTIVITY, false),
+            SettingsLocation::BelowActivity => (ACTIVITY, true),
             // Developer, Log Out
-            SettingsLocation::Bottom => &[0x10, 0x18],
+            SettingsLocation::Bottom => (&[0x10, 0x18], false),
         }
     }
 }
@@ -226,10 +240,17 @@ impl Config {
         Ok(true)
     }
 
-    /// Adds built-ins that appeared after this config was written, all off. Returns whether anything was added; the
-    /// launcher calls this on every start so a new release's plugins show up without touching the ones already on.
+    /// Adds built-ins that appeared after this config was written, all off, and carries a renamed built-in's switch
+    /// over to its new id. Returns whether anything changed; the launcher calls this on every start so a new release's
+    /// plugins show up without touching the ones already on.
     pub fn sync_builtins(&mut self) -> bool {
         let mut changed = false;
+        for (old, new) in RENAMED {
+            if let Some(on) = self.plugins.remove(*old) {
+                self.plugins.entry((*new).to_owned()).or_insert(on);
+                changed = true;
+            }
+        }
         for builtin in BUILTIN {
             if !self.plugins.contains_key(builtin.id) {
                 self.plugins.insert(builtin.id.to_owned(), false);
@@ -331,7 +352,11 @@ macro_rules! builtin {
 }
 
 /// The plugins every install has. A user plugin with the same id replaces one.
-pub const BUILTIN: &[Builtin] = builtin!["clear-urls", "hide-typing", "message-logger", "relationship-notifier", "streamer-shield", "suspicious-links",];
+pub const BUILTIN: &[Builtin] =
+    builtin!["clear-urls", "hide-endcord", "message-logger", "oneko", "relationship-notifier", "silent-typing", "streamer-shield", "suspicious-links",];
+
+/// Built-ins that went by another id in an earlier release: (old, new)
+pub const RENAMED: &[(&str, &str)] = &[("hide-typing", "silent-typing")];
 
 /// Every plugin the loader should know: the built-ins, then `plugins\*.js` (a user file replaces a built-in of the same
 /// id). Unreadable files and invalid ids are skipped.
@@ -370,13 +395,26 @@ mod tests {
         let paths = scratch("config");
         assert_eq!(Config::load(&paths), Config::default());
         let mut config = Config::default();
-        config.plugins.insert("hide-typing".into(), true);
+        config.plugins.insert("silent-typing".into(), true);
         config.save(&paths).unwrap();
-        assert!(Config::load(&paths).enabled("hide-typing"));
+        assert!(Config::load(&paths).enabled("silent-typing"));
         assert!(!Config::load(&paths).enabled("message-logger"));
         fs::write(paths.config(), b"{ not json").unwrap();
         assert_eq!(Config::load(&paths), Config::default());
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn settings_locations_read_endcords_names_and_the_old_ones() {
+        let read = |name: &str| serde_json::from_str::<SettingsLocation>(&format!("\"{name}\"")).unwrap();
+        assert_eq!(read("aboveNitro"), SettingsLocation::AboveNitro);
+        assert_eq!(read("belowActivity"), SettingsLocation::BelowActivity);
+        assert_eq!(read("aboveBilling"), SettingsLocation::AboveNitro, "saved by the first version");
+        assert_eq!(read("aboveExperience"), SettingsLocation::BelowNitro, "Experience follows Billing");
+        assert_eq!(read("aboveGames"), SettingsLocation::AboveActivity);
+        assert_eq!(serde_json::to_string(&SettingsLocation::BelowNitro).unwrap(), "\"belowNitro\"");
+        assert_eq!(SettingsLocation::default().label(), "Above the Nitro section");
+        assert_eq!(SettingsLocation::BelowNitro.anchor(), (SettingsLocation::AboveNitro.anchor().0, true), "below is after the same group");
     }
 
     #[test]
@@ -386,9 +424,19 @@ mod tests {
         let seeded = Config::load(&paths);
         assert_eq!(seeded.plugins.len(), BUILTIN.len());
         assert!(seeded.plugins.values().all(|&on| !on), "every built-in starts off");
-        assert!(seeded.plugins.contains_key("hide-typing"));
+        assert!(seeded.plugins.contains_key("silent-typing"));
         assert!(!Config::seed_if_missing(&paths).unwrap(), "never overwrites an existing config");
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_renamed_builtin_keeps_its_switch() {
+        let mut config = Config::default();
+        config.plugins.insert("hide-typing".into(), true);
+        assert!(config.sync_builtins());
+        assert!(config.enabled("silent-typing") && !config.plugins.contains_key("hide-typing"), "Hide Typing is Silent Typing now");
+        assert!(config.plugins.contains_key("oneko") && !config.enabled("oneko"), "new built-ins come in off");
+        assert!(!config.sync_builtins(), "nothing more to do");
     }
 
     #[test]
@@ -405,12 +453,12 @@ mod tests {
         let paths = scratch("sources");
         fs::create_dir_all(paths.plugins()).unwrap();
         fs::write(paths.plugins().join("mine.js"), "// mine").unwrap();
-        fs::write(paths.plugins().join("hide-typing.js"), "// replaced").unwrap();
+        fs::write(paths.plugins().join("silent-typing.js"), "// replaced").unwrap();
         fs::write(paths.plugins().join("Bad Name.js"), "// skipped").unwrap();
         let sources = plugin_sources(&paths);
         let find = |id: &str| sources.iter().find(|(found, _, _)| found == id).cloned();
         assert_eq!(find("mine"), Some(("mine".into(), "// mine".into(), false)));
-        assert_eq!(find("hide-typing").unwrap().1, "// replaced");
+        assert_eq!(find("silent-typing").unwrap().1, "// replaced");
         assert!(find("message-logger").unwrap().2);
         assert_eq!(sources.len(), BUILTIN.len() + 1);
         _ = fs::remove_dir_all(&paths.root);

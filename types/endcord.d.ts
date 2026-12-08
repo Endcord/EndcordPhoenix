@@ -3,6 +3,11 @@
 
 declare global {
     function definePlugin<S extends SettingsSchema = {}>(plugin: PluginDefinition<S>): PluginDefinition<S>;
+    /** While the plugin runs; stopping it clears every timer it set */
+    function setTimeout<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): number;
+    function setInterval<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): number;
+    function clearTimeout(id: number): void;
+    function clearInterval(id: number): void;
 }
 
 export interface Author {
@@ -102,6 +107,12 @@ export interface GatewayEvents {
     PRESENCE_UPDATE: { user: Pick<User, "id">; guild_id?: string; status: string; activities: unknown[] };
     RELATIONSHIP_ADD: { id: string; type: number; user: User };
     RELATIONSHIP_REMOVE: { id: string; type: number };
+    /**
+     * Endcord's own event, not Discord's: you did something in Discord yourself. `relationships`: added, removed,
+     * blocked, accepted or ignored someone; `group_dms`: left or changed a group, closed a DM; `leave_guild`: left a
+     * server (told once Phoenix says you left, which can be just after the server's GUILD_DELETE). `at` is in ms.
+     */
+    ENDCORD_USER_ACTION: { kind: "relationships" | "group_dms" | "leave_guild"; at: number };
 }
 
 /** What an intercept hands back to send the event on as a different one; make it with `gateway.retype` */
@@ -179,6 +190,29 @@ export interface DiscordApi {
     request(request: { method?: string; path: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
 }
 
+/** A pet drawn on a 16-pixel grid: one letter per colour, "." see-through, facing right */
+export interface PixelPet {
+    kind: "pixel";
+    /** What other pets follow it by */
+    id: string;
+    palette: Record<string, string>;
+    frames: Record<"run1" | "run2" | "sit" | "sleep1" | "sleep2", string[]>;
+    /** Ids of the pets it follows, the first one showing wins; the pointer when none is */
+    follows: string[];
+    /** Page pixels a tick (ten ticks a second) */
+    speed: number;
+    /** Ticks of sitting before it falls asleep */
+    sleepAfter: number;
+}
+
+/** oneko.js's cat (id `oneko`), from its sprite sheet */
+export interface OnekoPet {
+    kind: "oneko";
+}
+
 export interface Ui {
+    /** A Windows notification titled with the plugin's name; it is written to the log too */
     toast(text: string): void;
+    /** A pet that walks over Discord's window while the plugin runs */
+    pet(spec: PixelPet | OnekoPet): Dispose;
 }

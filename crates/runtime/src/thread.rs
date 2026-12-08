@@ -1,9 +1,9 @@
 //! Runs an `Engine` on its own thread so the client's threads only ever wait a bounded time.
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::engine::{CommandInfo, Engine, Error, Options, Outcome, PluginInfo, Wants};
 use crate::host::Host;
@@ -36,8 +36,26 @@ impl EngineThread {
                     }
                 };
                 _ = ready.send(Ok(engine.wants()));
-                for job in queue {
-                    job(&mut engine);
+                // Jobs as they come, and the plugins' timers when they are due
+                loop {
+                    let job = match engine.next_timer() {
+                        Some(due) => match queue.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                            Ok(job) => Some(job),
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match queue.recv() {
+                            Ok(job) => Some(job),
+                            Err(_) => break,
+                        },
+                    };
+                    match job {
+                        Some(job) => job(&mut engine),
+                        None => engine.run_timers(),
+                    }
+                    if engine.next_timer().is_some_and(|due| due <= Instant::now()) {
+                        engine.run_timers();
+                    }
                 }
             })
             .map_err(|error| Error::Engine(error.to_string()))?;
@@ -48,6 +66,11 @@ impl EngineThread {
     /// What the running plugins listen to; ask this before handing the engine anything
     pub fn wants(&self) -> &Wants {
         &self.wants
+    }
+
+    /// Runs `f` on the engine without waiting for it
+    pub fn post(&self, f: impl FnOnce(&mut Engine) + Send + 'static) {
+        _ = self.jobs.send(Box::new(f));
     }
 
     /// Runs `f` on the engine; None if it hasn't answered within `timeout` (it still runs later)

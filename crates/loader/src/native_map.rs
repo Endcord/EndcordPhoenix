@@ -122,8 +122,13 @@ pub const ICON_ID: usize = 0x38;
 /// Icons by their number in Discord's icon set, the icon names in alphabetical order: Settings (a gear) and XSmall
 pub const ICON_SETTINGS: u16 = 0x0223;
 pub const ICON_CLOSE: u16 = 0x02bb;
-/// MagnifyingGlass, for the search box
+/// MagnifyingGlass
 pub const ICON_SEARCH: u16 = 0x0184;
+/// ChevronSmallDown and ChevronSmallUp, at the end of a drop-down's field (closed, open), and CheckmarkSmall by a picked
+/// choice
+pub const ICON_CHEVRON_DOWN: u16 = 0x0075;
+pub const ICON_CHEVRON_UP: u16 = 0x0078;
+pub const ICON_CHECK: u16 = 0x006f;
 
 /// The Interactivity's hitbox behaviour: 1 is BlockMouse (Discord's floating layers set it), so what is under it gets no
 /// clicks

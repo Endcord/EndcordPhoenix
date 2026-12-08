@@ -21,6 +21,9 @@ struct State {
     api_calls: Vec<(String, ApiRequest)>,
     answers: HashMap<(String, String), ApiResponse>,
     me: Option<String>,
+    /// Pets showing: (number, plugin, spec)
+    pets: Vec<(u32, String, String)>,
+    next_pet: u32,
 }
 
 #[derive(Default)]
@@ -57,6 +60,11 @@ impl StandIn {
 
     pub fn api_calls(&self) -> Vec<(String, ApiRequest)> {
         self.state().api_calls.clone()
+    }
+
+    /// The pets showing, as (plugin, spec JSON)
+    pub fn pets(&self) -> Vec<(String, String)> {
+        self.state().pets.iter().map(|(_, plugin, spec)| (plugin.clone(), spec.clone())).collect()
     }
 
     /// Who `discord.me()` says is signed in
@@ -99,5 +107,17 @@ impl Host for StandIn {
 
     fn me(&self) -> Option<String> {
         self.state().me.clone()
+    }
+
+    fn pet(&self, plugin: &str, spec: &str) -> u32 {
+        let mut state = self.state();
+        state.next_pet += 1;
+        let pet = state.next_pet;
+        state.pets.push((pet, plugin.into(), spec.into()));
+        pet
+    }
+
+    fn unpet(&self, plugin: &str, pet: u32) {
+        self.state().pets.retain(|(number, owner, _)| *number != pet || owner != plugin);
     }
 }

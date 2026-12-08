@@ -19,11 +19,20 @@ pub mod settings_map;
 mod gate;
 
 #[cfg(windows)]
+pub mod actions;
+pub mod gif;
+#[cfg(windows)]
 mod native_page;
+#[cfg(windows)]
+mod notify;
+#[cfg(windows)]
+mod pets;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 pub mod typing;
+#[cfg(windows)]
+mod window;
 
 #[cfg(windows)]
 mod windows;

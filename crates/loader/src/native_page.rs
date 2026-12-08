@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
 use endcord_common::page::{
-    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Effect, Grid, Header, Item, Key, Page, Popup, Search, Section, Tone, View,
+    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Dropdown, Effect, Grid, Header, Item, Key, Page, Popup, Search, Section, Tone, View,
 };
 use endcord_sigscan::Image;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -33,9 +33,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE
 use crate::log::Log;
 use crate::native_map::{
     self, ANY_SIZE, BLOCK_MOUSE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV,
-    CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE,
-    SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG,
-    TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
+    CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE,
+    ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG,
+    TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
 };
 use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_target, patch_code, relaunch};
 use crate::settings_map::SettingsMap;
@@ -57,7 +57,8 @@ static BUILDERS: OnceLock<Builders> = OnceLock::new();
 static PATHS: OnceLock<Paths> = OnceLock::new();
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 /// What the pages show beyond the files (the plugin filter, the plugin whose settings are open, the search box)
-static VIEW: Mutex<View> = Mutex::new(View { filter: page::Filter::All, settings: None, query: String::new(), searching: false });
+static VIEW: Mutex<View> =
+    Mutex::new(View { filter: page::Filter::All, settings: None, query: String::new(), searching: false, dropdown: None, tags: Vec::new() });
 /// `VIEW.searching`, readable without the lock: whether keys go into the search box
 static SEARCHING: AtomicBool = AtomicBool::new(false);
 /// The message hook that takes keys for the search box, once it is in (an HHOOK)
@@ -88,6 +89,8 @@ const DIMMED: f32 = 0.35;
 /// The popup's width, and how far under the top of its card's row it starts (under the cards' title line)
 const POPUP_WIDTH: f32 = 440.0;
 const POPUP_TOP: f32 = 44.0;
+/// A drop-down's width at the end of a row, as Endcord's own settings draw it
+const DROPDOWN_WIDTH: f32 = 285.0;
 
 /// How a card is drawn
 #[derive(Default)]
@@ -483,6 +486,7 @@ impl Ui<'_> {
             for block in &page.blocks {
                 let mut element = match block {
                     Block::Section(section) => self.section(section),
+                    Block::Search { search, dropdowns } => self.search_block(search, dropdowns),
                     Block::Grid(grid) => self.grid(grid),
                     Block::Actions { title, buttons } => self.actions(title, buttons),
                 };
@@ -492,7 +496,7 @@ impl Ui<'_> {
         }
     }
 
-    /// The card at the top: title, the lines under it and the buttons on the right, then the filters
+    /// The card at the top: title, the lines under it and the buttons on the right, then the counts
     unsafe fn header(&mut self, header: &Header) -> Element {
         unsafe {
             let mut top = self.row(16.0, true);
@@ -512,9 +516,6 @@ impl Ui<'_> {
                 self.push(&mut top, buttons);
             }
             let mut children = vec![self.finish(&mut top)];
-            if let Some(search) = &header.search {
-                children.push(self.search(search));
-            }
             if !header.filters.is_empty() {
                 children.push(self.buttons(&header.filters, true));
             }
@@ -741,8 +742,148 @@ impl Ui<'_> {
                     self.push(&mut column, buttons);
                     Some(self.finish(&mut column))
                 }
+                Item::Dropdown { label, description, dropdown } => {
+                    // Label and description on the left, the field at the end; open, the choices under the field
+                    let mut top = self.row(16.0, true);
+                    let mut titles = self.column(2.0);
+                    share(self.style(&mut titles));
+                    self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
+                    if !description.is_empty() {
+                        self.push(&mut titles, self.text(TEXT_SMALL, description, Tone::Muted));
+                    }
+                    let titles = self.finish(&mut titles);
+                    self.push(&mut top, titles);
+                    let field = self.dropdown_field(dropdown);
+                    let field = self.fixed(DROPDOWN_WIDTH, field);
+                    self.push(&mut top, field);
+                    let top = self.finish(&mut top);
+                    if !dropdown.open {
+                        return Some(top);
+                    }
+                    let mut column = self.column(6.0);
+                    self.push(&mut column, top);
+                    let mut under = self.row(16.0, false);
+                    let mut spacer = self.div();
+                    share(self.style(&mut spacer));
+                    let spacer = self.finish(&mut spacer);
+                    self.push(&mut under, spacer);
+                    let menu = self.dropdown_menu(dropdown);
+                    let menu = self.fixed(DROPDOWN_WIDTH, menu);
+                    self.push(&mut under, menu);
+                    let under = self.finish(&mut under);
+                    self.push(&mut column, under);
+                    Some(self.finish(&mut column))
+                }
                 Item::Note(text) => Some(self.text(TEXT_SMALL, text, Tone::Muted)),
             }
+        }
+    }
+
+    /// The search box across the page, then its drop-downs side by side, each an equal share; open, a drop-down's
+    /// choices show under its own field. Not in a card: it lies on the page like Endcord's own plugin search.
+    unsafe fn search_block(&mut self, search: &Search, dropdowns: &[Dropdown]) -> Element {
+        unsafe {
+            let mut column = self.column(8.0);
+            let field = self.search(search);
+            self.push(&mut column, field);
+            if !dropdowns.is_empty() {
+                let mut fields = self.row(8.0, false);
+                for dropdown in dropdowns {
+                    let field = self.dropdown_field(dropdown);
+                    let field = self.shared(field);
+                    self.push(&mut fields, field);
+                }
+                let fields = self.finish(&mut fields);
+                self.push(&mut column, fields);
+            }
+            if dropdowns.iter().any(|dropdown| dropdown.open) {
+                let mut menus = self.row(8.0, false);
+                for dropdown in dropdowns {
+                    let cell = if dropdown.open {
+                        let menu = self.dropdown_menu(dropdown);
+                        self.shared(menu)
+                    } else {
+                        let mut spacer = self.div();
+                        share(self.style(&mut spacer));
+                        self.finish(&mut spacer)
+                    };
+                    self.push(&mut menus, cell);
+                }
+                let menus = self.finish(&mut menus);
+                self.push(&mut column, menus);
+            }
+            self.finish(&mut column)
+        }
+    }
+
+    /// `element` in a box `width` wide that keeps its width
+    unsafe fn fixed(&self, width: f32, element: Element) -> Element {
+        unsafe {
+            let mut wrapper = self.row(0.0, false);
+            let style = self.style(&mut wrapper);
+            set(style, style::SIZE, pixels(width));
+            set(style, style::FLEX_SHRINK, some(0.0));
+            self.push(&mut wrapper, element);
+            self.finish(&mut wrapper)
+        }
+    }
+
+    /// `element` in a box taking an equal share of its row
+    unsafe fn shared(&self, element: Element) -> Element {
+        unsafe {
+            let mut wrapper = self.row(0.0, false);
+            share(self.style(&mut wrapper));
+            self.push(&mut wrapper, element);
+            self.finish(&mut wrapper)
+        }
+    }
+
+    /// A drop-down's field: what is picked (or its faint placeholder) and a chevron at the end, a click opening or
+    /// closing its choices. It fills the box it is put in.
+    unsafe fn dropdown_field(&mut self, dropdown: &Dropdown) -> Element {
+        unsafe {
+            let mut text = self.column(0.0);
+            share(self.style(&mut text));
+            let tone = if dropdown.placeholder { Tone::Muted } else { Tone::Plain };
+            self.push(&mut text, self.text(TEXT_LABEL, &dropdown.text, tone));
+            let text = self.finish(&mut text);
+            let chevron = self.icon(if dropdown.open { ICON_CHEVRON_UP } else { ICON_CHEVRON_DOWN });
+            match self.field_clickable(&dropdown.text, vec![text, chevron], dropdown.open) {
+                Some(field) => field,
+                None => self.empty(),
+            }
+        }
+    }
+
+    /// A drop-down's choices in a rounded list, the picked ones washed in the brand colour with a check at their end
+    unsafe fn dropdown_menu(&mut self, dropdown: &Dropdown) -> Element {
+        unsafe {
+            let mut list = self.column(2.0);
+            let style = self.style(&mut list);
+            share(style);
+            pad(style, 4.0);
+            field_look(style, false);
+            for option in &dropdown.options {
+                let mut text = self.column(0.0);
+                share(self.style(&mut text));
+                self.push(&mut text, self.text(TEXT_SMALL_STRONG, &option.label, Tone::Plain));
+                let mut children = vec![self.finish(&mut text)];
+                if option.primary {
+                    children.push(self.icon(ICON_CHECK));
+                }
+                if let Some(choice) = self.choice(&option.label, children, option.primary) {
+                    self.push(&mut list, choice);
+                }
+            }
+            self.finish(&mut list)
+        }
+    }
+
+    /// An empty element, for a control that couldn't be made
+    unsafe fn empty(&self) -> Element {
+        unsafe {
+            let mut div = self.div();
+            self.finish(&mut div)
         }
     }
 
@@ -938,6 +1079,44 @@ impl Ui<'_> {
     /// A Clickable, Discord's bare clickable area, holding `children` in a row; `grow` lets it take the room left in its
     /// row. The next control is its click.
     unsafe fn clickable(&mut self, label: &str, children: Vec<Element>, grow: bool, padding: f32) -> Option<Element> {
+        unsafe { self.clickable_with(label, children, grow, |style| pad(style, padding)) }
+    }
+
+    /// A drop-down's field: a Clickable with the look of a field, `[top, right, bottom, left]` padding
+    unsafe fn field_clickable(&mut self, label: &str, children: Vec<Element>, active: bool) -> Option<Element> {
+        unsafe {
+            self.clickable_with(label, children, true, |style| {
+                for (side, value) in [9.0, 10.0, 9.0, 12.0].into_iter().enumerate() {
+                    set(style, style::PADDING + side * 8, pixels(value));
+                }
+                field_look(style, active);
+            })
+        }
+    }
+
+    /// One of a drop-down's choices: a Clickable across the list, washed in the brand colour when `picked`
+    unsafe fn choice(&mut self, label: &str, children: Vec<Element>, picked: bool) -> Option<Element> {
+        unsafe {
+            self.clickable_with(label, children, true, |style| {
+                for (side, value) in [7.0, 8.0, 7.0, 10.0].into_iter().enumerate() {
+                    set(style, style::PADDING + side * 8, pixels(value));
+                }
+                for corner in 0..4 {
+                    set(style, style::CORNER_RADII + corner * 8, pixels(4.0));
+                }
+                if picked {
+                    let [h, s, l] = BRAND;
+                    set(style, style::BACKGROUND, 0u64);
+                    set(style, style::BACKGROUND + 8, [h, s, l, 0.16f32]);
+                    std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+                }
+            })
+        }
+    }
+
+    /// A Clickable holding `children` in a row, centred across it, 8 px apart; `look` styles it further (its padding at
+    /// least). The next control is its click.
+    unsafe fn clickable_with(&mut self, label: &str, children: Vec<Element>, grow: bool, look: impl FnOnce(*mut u8)) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
         unsafe {
@@ -950,12 +1129,12 @@ impl Ui<'_> {
             set(style, style::ALIGN_ITEMS, style::CENTER);
             set(style, style::GAP, pixels(8.0));
             set(style, style::GAP + 8, pixels(8.0));
-            pad(style, padding);
             if grow {
                 share(style);
             } else {
                 set(style, style::FLEX_SHRINK, some(0.0));
             }
+            look(style);
             for mut child in children {
                 (self.b.push_child)(div, child.ptr());
             }
@@ -976,31 +1155,19 @@ impl Ui<'_> {
         }
     }
 
-    /// The search box: a rounded field with a magnifying glass and what it holds (or a faint placeholder), a caret while
-    /// keys go into it, and a cross that empties it. A click on the field sends keys to it.
+    /// The search box: a rounded field with what it holds (or a faint placeholder), a caret while keys go into it, and
+    /// a cross that empties it. A click on the field sends keys to it.
     unsafe fn search(&mut self, search: &Search) -> Element {
         unsafe {
             let mut field = self.row(4.0, true);
             let style = self.style(&mut field);
-            set(style, style::PADDING, pixels(4.0));
+            set(style, style::PADDING, pixels(5.0));
             set(style, style::PADDING + 8, pixels(6.0));
-            set(style, style::PADDING + 16, pixels(4.0));
-            set(style, style::PADDING + 24, pixels(6.0));
-            for corner in 0..4 {
-                set(style, style::CORNER_RADII + corner * 8, pixels(8.0));
-            }
-            set(style, style::BACKGROUND, 0u64);
-            set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.22]);
-            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
-            for side in 0..4 {
-                set(style, style::BORDER_WIDTHS + side * 8, pixels(1.0));
-            }
-            let [h, s, l] = BRAND;
-            let border = if search.active { [h, s, l, 0.9f32] } else { [0.0f32, 0.0, 1.0, 0.06] };
-            set(style, style::BORDER_COLOR, 1u32);
-            set(style, style::BORDER_COLOR + 4, border);
+            set(style, style::PADDING + 16, pixels(5.0));
+            set(style, style::PADDING + 24, pixels(8.0));
+            field_look(style, search.active);
 
-            let mut inside = vec![self.icon(ICON_SEARCH)];
+            let mut inside = Vec::new();
             if !search.query.is_empty() {
                 inside.push(self.text(TEXT_LABEL, &search.query, Tone::Plain));
             }
@@ -1110,7 +1277,30 @@ fn control_action(control: usize) -> Option<Action> {
     let index = open_entry()?;
     let cache = CACHE.try_lock().ok()?;
     let cached = cache.as_ref().filter(|cached| cached.entry == index)?;
-    cached.page.control(control).map(|found| found.action().clone())
+    cached.page.control(control).map(|found| found.action())
+}
+
+/// The look of a field (the search box, a drop-down's field and its list): darker than the page, rounded, a thin
+/// border, in the brand colour while it is in use
+///
+/// # Safety
+/// As [`set`].
+unsafe fn field_look(style: *mut u8, active: bool) {
+    unsafe {
+        for corner in 0..4 {
+            set(style, style::CORNER_RADII + corner * 8, pixels(8.0));
+        }
+        set(style, style::BACKGROUND, 0u64);
+        set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.22]);
+        std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+        for side in 0..4 {
+            set(style, style::BORDER_WIDTHS + side * 8, pixels(1.0));
+        }
+        let [h, s, l] = BRAND;
+        let border = if active { [h, s, l, 0.9f32] } else { [0.0f32, 0.0, 1.0, 0.08] };
+        set(style, style::BORDER_COLOR, 1u32);
+        set(style, style::BORDER_COLOR + 4, border);
+    }
 }
 
 /// Carries out a control and asks the settings view to draw again
@@ -1131,7 +1321,7 @@ fn run(control: usize, on: bool, app: usize) {
             log_info("settings page: reloading every plugin");
         }
         Ok(Some((_, Ok(Some(Effect::CheckUpdates))))) => crate::settings::check_updates(),
-        Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook(),
+        Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook_on(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }),
         Ok(Some((_, Ok(Some(Effect::Login))))) => crate::settings::apply_login(),
         Ok(Some((_, Ok(Some(Effect::Location(location)))))) => crate::settings::move_group(location),
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
@@ -1157,6 +1347,7 @@ fn estimated_height(popup: &Popup) -> f32 {
             Item::Switch { description, .. } if description.is_empty() => 36.0,
             Item::Switch { .. } | Item::Button { .. } => 56.0,
             Item::Choices { choices, .. } => 64.0 + 40.0 * (choices.len().saturating_sub(1) / 3) as f32,
+            Item::Dropdown { dropdown, .. } => 48.0 + if dropdown.open { 8.0 + 34.0 * dropdown.options.len() as f32 } else { 0.0 },
             Item::Note(text) => 20.0 * (1 + text.chars().count() / 60) as f32,
         }
     };
@@ -1164,31 +1355,51 @@ fn estimated_height(popup: &Popup) -> f32 {
     2.0 * CARD_PADDING + 56.0 + items
 }
 
-/// Puts the message hook in that takes keys for the search box while it is in use. It watches the messages of this
-/// thread only (Discord's UI thread, where a click on the box arrives), and only acts while keys go to the box.
-fn install_key_hook() {
-    if KEY_HOOK.load(Ordering::Relaxed) != 0 {
+/// Puts in, once, the message hook on Discord's UI thread `thread` (where its window and a click on the search box
+/// are): it takes keys for the search box while that is in use, and F8 for Hide Endcord. A thread of this process can be
+/// hooked from any thread of it.
+pub(crate) fn install_key_hook_on(thread: u32) {
+    // 1 while being put in, so two callers never put in two
+    if KEY_HOOK.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed).is_err() {
         return;
     }
-    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(key_hook), std::ptr::null_mut(), thread) };
     if hook.is_null() {
+        KEY_HOOK.store(0, Ordering::Relaxed);
         stop_search(false);
-        log_warn("settings page: the search box can't take keys (no message hook)");
+        log_warn("settings page: no message hook on Discord's UI thread, so the search box and F8 take no keys");
         return;
     }
     KEY_HOOK.store(hook as usize, Ordering::Relaxed);
-    log_info("settings page: the search box takes keys");
+    log_info("settings page: the key hook is in (search box, F8)");
 }
 
 /// Every message Discord's UI thread takes from its queue. While keys go to the search box, a key press becomes a key
 /// for the box instead of reaching Discord, and a mouse click anywhere ends it (a click on the box starts it again).
+/// Otherwise F8 alone shows or hides Endcord's group while Hide Endcord is on, and Discord doesn't see it.
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 && SEARCHING.load(Ordering::Relaxed) {
+    if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let message = unsafe { &mut *(lparam as *mut MSG) };
-        _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take_message(message)));
+        _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::settings::keep_visibility();
+            if SEARCHING.load(Ordering::Relaxed) {
+                take_message(message);
+            } else if is_f8(message) && crate::settings::hide_endcord_on() {
+                message.message = windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL;
+                crate::settings::toggle_hidden();
+            }
+        }));
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// F8 pressed with no Ctrl, Alt, Shift or Windows key held
+fn is_f8(message: &MSG) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F8, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    message.message == WM_KEYDOWN
+        && message.wParam as u16 == VK_F8
+        && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|&key| unsafe { GetKeyState(i32::from(key)) } >= 0)
 }
 
 /// Handles one message for the search box; a message it uses becomes `WM_NULL`, so Discord sees nothing

@@ -68,4 +68,11 @@ pub trait Host: Send + Sync + 'static {
     fn me(&self) -> Option<String> {
         None
     }
+    /// Shows a pet that walks over the client's window (`ui.pet`): its spec as JSON. Returns its number, or 0 when the
+    /// host draws none.
+    fn pet(&self, _plugin: &str, _spec: &str) -> u32 {
+        0
+    }
+    /// Takes away the pet `pet` made
+    fn unpet(&self, _plugin: &str, _pet: u32) {}
 }

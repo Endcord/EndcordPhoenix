@@ -1,5 +1,7 @@
-//! The engine's view of Phoenix: plugin files under Endcord's folder, the log, and who is signed in.
+//! The engine's view of Phoenix: plugin files under Endcord's folder, the log, who is signed in, notifications and
+//! pets.
 
+use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, RwLock};
 
@@ -12,11 +14,18 @@ pub struct PhoenixHost {
     paths: Paths,
     log: Arc<Log>,
     me: RwLock<Option<String>>,
+    /// Each plugin's name, for its notifications' title
+    names: RwLock<HashMap<String, String>>,
 }
 
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
-        Self { paths, log, me: RwLock::default() }
+        Self { paths, log, me: RwLock::default(), names: RwLock::default() }
+    }
+
+    /// The plugins' names, as they call themselves
+    pub fn set_names(&self, names: impl IntoIterator<Item = (String, String)>) {
+        *self.names.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = names.into_iter().collect();
     }
 
     /// From READY
@@ -48,8 +57,12 @@ impl Host for PhoenixHost {
     }
 
     fn toast(&self, plugin: &str, text: &str) {
-        // No in-client UI yet (roadmap phase 5): the toast is logged, and the Endcord app shows the log
         self.log.write(plugin, Level::Info, &format!("toast: {text}"));
+        #[cfg(windows)]
+        {
+            let title = self.names.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(plugin).cloned().unwrap_or_else(|| plugin.to_owned());
+            crate::notify::show(&title, text);
+        }
     }
 
     fn api(&self, _plugin: &str, _request: &ApiRequest) -> Result<ApiResponse, String> {
@@ -58,5 +71,28 @@ impl Host for PhoenixHost {
 
     fn me(&self) -> Option<String> {
         self.me.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn pet(&self, plugin: &str, spec: &str) -> u32 {
+        #[cfg(windows)]
+        {
+            let pet = crate::pets::add(spec);
+            if pet == 0 {
+                self.log.write(plugin, Level::Warn, "ui.pet: that isn't a pet Endcord can draw");
+            }
+            pet
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (plugin, spec);
+            0
+        }
+    }
+
+    fn unpet(&self, _plugin: &str, pet: u32) {
+        #[cfg(windows)]
+        crate::pets::remove(pet);
+        #[cfg(not(windows))]
+        let _ = pet;
     }
 }

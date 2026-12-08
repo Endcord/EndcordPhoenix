@@ -31,6 +31,8 @@ struct Known {
 pub struct Plugins {
     paths: Paths,
     known: BTreeMap<String, Known>,
+    /// Plugins started since `take_started` was last asked
+    started: Vec<String>,
 }
 
 fn hash(text: &str) -> u64 {
@@ -45,7 +47,7 @@ fn values(text: Option<&str>) -> Map<String, Value> {
 
 impl Plugins {
     pub fn new(paths: Paths) -> Self {
-        Self { paths, known: BTreeMap::new() }
+        Self { paths, known: BTreeMap::new(), started: Vec::new() }
     }
 
     /// Brings the engine in line with the folder. Returns whether anything changed.
@@ -114,6 +116,7 @@ impl Plugins {
                     Ok(()) => {
                         known.running = true;
                         known.error = None;
+                        self.started.push(id.clone());
                         log.info(&format!("{id} started"));
                     }
                     Err(error) => {
@@ -152,6 +155,16 @@ impl Plugins {
     }
 
     /// Makes the next [`Plugins::sync`] load every plugin again from its file, and start again the ones that are on
+    /// The plugins started since this was last asked
+    pub fn take_started(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.started)
+    }
+
+    /// Each plugin's name as it calls itself
+    pub fn names(&self) -> Vec<(String, String)> {
+        self.known.iter().map(|(id, known)| (id.clone(), known.name.clone())).collect()
+    }
+
     pub fn forget(&mut self) {
         for known in self.known.values_mut() {
             known.hash = 0;

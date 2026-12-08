@@ -1,5 +1,5 @@
 //! The one outgoing request Endcord can stop so far: "I'm typing". Plugins block it the way they would block any
-//! request, with `ctx.http.onRequest({ method: "POST", path: "/channels/:id/typing" }, () => false)`; Hide Typing does.
+//! request, with `ctx.http.onRequest({ method: "POST", path: "/channels/:id/typing" }, () => false)`; Silent Typing does.
 //!
 //! Phoenix's composer runs the `typing` command (`commands/src\tables\typing.rs`, arguments `channel_id`, `text` and
 //! `restored_draft`), which calls one function in `client/src\ops\typing.rs`: `(client, channel_id, text ptr, text len,

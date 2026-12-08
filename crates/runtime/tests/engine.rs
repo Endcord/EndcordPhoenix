@@ -352,3 +352,69 @@ fn me_is_whoever_the_host_says_is_signed_in() {
     let lines: Vec<String> = host.logs().into_iter().map(|line| line.message).collect();
     assert_eq!(lines, ["null", r#"{"id":"42","username":"rootpoi"}"#]);
 }
+
+#[test]
+fn timers_fire_when_due_repeat_and_go_away_on_stop() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "t",
+        r#"
+        let ticks = 0;
+        setTimeout((a, b) => ctx.storage.set("once", a + b), 0, 1, 2);
+        const cancelled = setTimeout(() => ctx.storage.set("cancelled", true), 0);
+        clearTimeout(cancelled);
+        const every = setInterval(() => { ticks++; ctx.storage.set("ticks", ticks); if (ticks === 3) clearInterval(every); }, 10);
+        setTimeout(() => ctx.storage.set("late", true), 60000);
+        "#,
+    );
+    assert!(engine.next_timer().is_some());
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && host.stored("t", Area::Data).is_none_or(|data| !data.contains("\"ticks\":3")) {
+        std::thread::sleep(Duration::from_millis(5));
+        engine.run_timers();
+    }
+    let data: Value = serde_json::from_str(&host.stored("t", Area::Data).unwrap()).unwrap();
+    assert_eq!((data["once"].clone(), data["ticks"].clone(), data.get("cancelled")), (json!(3), json!(3), None));
+    std::thread::sleep(Duration::from_millis(30));
+    engine.run_timers();
+    assert_eq!(serde_json::from_str::<Value>(&host.stored("t", Area::Data).unwrap()).unwrap()["ticks"], json!(3), "a cleared interval stops");
+    assert!(engine.next_timer().is_some(), "the late one still waits");
+    engine.stop("t").unwrap();
+    assert_eq!(engine.next_timer(), None, "stopping drops the plugin's timers");
+    assert!(errors(&host, "t").is_empty(), "{:?}", errors(&host, "t"));
+}
+
+#[test]
+fn the_thread_runs_timers_by_itself() {
+    let host = StandIn::new();
+    let thread = EngineThread::spawn(host.clone(), Options::default()).unwrap();
+    thread.load("t".into(), plugin(r#"setTimeout(() => ctx.storage.set("fired", true), 20);"#)).unwrap();
+    thread.start("t".into()).unwrap();
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && host.stored("t", Area::Data).is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(host.stored("t", Area::Data).as_deref(), Some(r#"{"fired":true}"#));
+}
+
+#[test]
+fn pets_show_through_the_host_and_go_with_the_plugin() {
+    let (mut engine, host) = engine();
+    running(&mut engine, "p", r#"ctx.ui.pet({ id: "a" }); const second = ctx.ui.pet({ id: "b" }); second(); second();"#);
+    let pets = host.pets();
+    assert_eq!(pets, vec![("p".to_owned(), r#"{"id":"a"}"#.to_owned())], "disposed once, the second is gone");
+    engine.stop("p").unwrap();
+    assert!(host.pets().is_empty(), "stopping takes the rest away");
+}
+
+#[test]
+fn replay_reaches_only_that_plugins_listeners() {
+    let (mut engine, host) = engine();
+    running(&mut engine, "late", r#"ctx.gateway.on("READY", ready => ctx.storage.set("me", ready.user.id));"#);
+    running(&mut engine, "other", r#"ctx.gateway.on("READY", () => ctx.storage.set("saw", true));"#);
+    engine.replay("late", "READY", r#"{"user":{"id":"1"}}"#);
+    engine.replay("missing", "READY", "{}");
+    assert_eq!(host.stored("late", Area::Data).as_deref(), Some(r#"{"me":"1"}"#));
+    assert_eq!(host.stored("other", Area::Data), None);
+}

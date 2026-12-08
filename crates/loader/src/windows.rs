@@ -23,6 +23,7 @@ use crate::plugins::Plugins as PluginFolder;
 use crate::scan;
 use crate::settings;
 use crate::typing;
+use crate::{actions, native_page, pets, window};
 
 /// Everything the hook and the watcher share, set once by init
 struct Loader {
@@ -52,6 +53,19 @@ pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
     let loader = LOADER.get()?;
     let folder = loader.folder.try_lock().ok()?;
     Some(folder.catalog())
+}
+
+/// READY's payload as it last came, handed to a plugin started after it
+static LAST_READY: Mutex<Option<Arc<str>>> = Mutex::new(None);
+
+/// Hands the plugins an event of Endcord's own (not from Discord's gateway), without waiting for them; only when a
+/// plugin listens to it
+pub(crate) fn tell_plugins(event: &'static str, payload: String) {
+    let Some(loader) = LOADER.get() else { return };
+    if !loader.engine.wants().event(event) {
+        return;
+    }
+    loader.engine.post(move |engine| _ = engine.gateway(event, &payload));
 }
 
 /// Set by the settings page; the watch thread loads every plugin again on its next tick
@@ -210,6 +224,9 @@ fn init() -> Result<(), ()> {
     };
     let mut folder = PluginFolder::new(paths.clone());
     folder.sync(&engine, &log);
+    // These start before READY and see it as it comes
+    folder.take_started();
+    host.set_names(folder.names());
     status.plugins = folder.statuses();
 
     let mut hooks = Vec::new();
@@ -257,6 +274,9 @@ fn init() -> Result<(), ()> {
     }
     // SAFETY: as above.
     unsafe { typing::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
+    // SAFETY: as above.
+    unsafe { actions::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
+    pets::set_cache(paths.cache());
 
     status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };
     if hooks.is_empty() {
@@ -283,13 +303,29 @@ fn watch() {
         std::thread::sleep(Duration::from_secs(1));
         ticks += 1;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            DEBUG_LOG.store(Config::load(&loader.paths).debug_log, Ordering::Relaxed);
+            let config = Config::load(&loader.paths);
+            DEBUG_LOG.store(config.debug_log, Ordering::Relaxed);
             let mut folder = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if RELOAD.swap(false, Ordering::Relaxed) {
                 folder.forget();
                 loader.log.info("reloading every plugin, as the settings page asked");
             }
             let changed = folder.sync(&loader.engine, &loader.log);
+            if changed {
+                loader.host.set_names(folder.names());
+            }
+            // A plugin started after READY gets it, as if it had been running then
+            let ready = LAST_READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            for id in folder.take_started() {
+                if let Some(ready) = ready.clone() {
+                    loader.engine.post(move |engine| engine.replay(&id, "READY", &ready));
+                }
+            }
+            settings::set_hide_endcord(config.enabled("hide-endcord"));
+            // The key hook goes on Discord's UI thread once its window is up: F8 for Hide Endcord, and the search box
+            if let Some(thread) = window::ui_thread() {
+                native_page::install_key_hook_on(thread);
+            }
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let counters = loader.stats.snapshot();
             let counters_changed = counters != status.counters;
@@ -359,10 +395,11 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
             ));
         }
         let bytes = bytes?;
-        if matches!(gateway::peek(bytes), gateway::Peek::Event("READY"))
-            && let Some(user) = gateway::ready_user(bytes)
-        {
-            loader.host.sign_in(user);
+        if matches!(gateway::peek(bytes), gateway::Peek::Event("READY")) {
+            if let Some(user) = gateway::ready_user(bytes) {
+                loader.host.sign_in(user);
+            }
+            *LAST_READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = gateway::ready_payload(bytes).map(Arc::from);
         }
         gateway::rewrite(bytes, &loader.engine, &loader.stats)
     }))

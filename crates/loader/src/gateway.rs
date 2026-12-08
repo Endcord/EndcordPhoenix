@@ -96,6 +96,16 @@ pub fn build(event: &str, sequence: Option<u64>, op: u64, payload: &str) -> Vec<
     format!(r#"{{"t":{event},"s":{sequence},"op":{op},"d":{payload}}}"#).into_bytes()
 }
 
+/// READY's payload, whole, so a plugin started later can be handed it
+pub fn ready_payload(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Whole<'a> {
+        #[serde(borrow)]
+        d: &'a RawValue,
+    }
+    serde_json::from_slice::<Whole<'_>>(bytes).ok().map(|frame| frame.d.get().to_owned())
+}
+
 /// The signed-in user's JSON, if this frame is READY. Scans the whole payload once; READY comes once per session.
 pub fn ready_user(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<ReadyFrame<'_>>(bytes).ok().map(|frame| frame.d.user.get().to_owned())

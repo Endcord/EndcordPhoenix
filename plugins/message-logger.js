@@ -19,7 +19,7 @@ export default definePlugin({
     authors: [{ name: "Endcord" }],
     version: "2.0.0",
     category: "messages",
-    tags: ["popular"],
+    tags: ["popular", "Chat", "Utility"],
     settings: {
         logDeletes: { type: "boolean", default: true, description: "Keep deleted messages" },
         deleteStyle: {
@@ -33,13 +33,18 @@ export default definePlugin({
         },
         logEdits: { type: "boolean", default: true, description: "Show what edited messages said before" },
         ignoreBots: { type: "boolean", default: false, description: "Ignore bots" },
-        ignoreSelf: { type: "boolean", default: false, description: "Ignore your own messages" }
+        ignoreSelf: { type: "boolean", default: false, description: "Ignore your own messages" },
+        ignoreUsers: { type: "string", default: "", description: "Comma-separated list of user IDs to ignore" },
+        ignoreChannels: { type: "string", default: "", description: "Comma-separated list of channel IDs to ignore" },
+        ignoreGuilds: { type: "string", default: "", description: "Comma-separated list of guild IDs to ignore" }
     },
     start(ctx) {
         // id -> the message as Discord last sent it, never with our marks in it
         const messages = new Map();
         // id -> what it said before, oldest first
         const versions = new Map();
+        // thread id -> the channel it is in, so ignoring a channel ignores its threads too
+        const parents = new Map();
         let me = null;
 
         const remember = message => {
@@ -55,11 +60,18 @@ export default definePlugin({
             me ??= ctx.discord.me();
             return Boolean(me && message?.author?.id === me.id);
         };
+        // The lists are read as Endcord reads them: an id anywhere in the text counts
+        const listed = (list, id) => Boolean(id) && list.includes(id);
         const ignored = message => {
             if (!message?.author) return true;
             if ((message.flags ?? 0) & EPHEMERAL) return true;
             if (ctx.settings.ignoreBots && message.author.bot) return true;
-            return ctx.settings.ignoreSelf && mine(message);
+            if (ctx.settings.ignoreSelf && mine(message)) return true;
+            const { ignoreUsers, ignoreChannels, ignoreGuilds } = ctx.settings;
+            return listed(ignoreUsers, message.author.id)
+                || listed(ignoreChannels, message.channel_id)
+                || listed(ignoreChannels, parents.get(message.channel_id))
+                || listed(ignoreGuilds, message.guild_id);
         };
 
         const oneLine = text => (text ?? "").split("\n").map(line => line.trim()).filter(Boolean).join(" ").slice(0, 400);
@@ -89,6 +101,13 @@ export default definePlugin({
         };
 
         ctx.gateway.on("MESSAGE_CREATE", remember);
+        const thread = channel => {
+            if (channel?.id && channel.parent_id) parents.set(channel.id, channel.parent_id);
+        };
+        ctx.gateway.on("GUILD_CREATE", guild => (guild.threads ?? []).forEach(thread));
+        ctx.gateway.on("THREAD_CREATE", thread);
+        ctx.gateway.on("THREAD_UPDATE", thread);
+        ctx.gateway.on("THREAD_LIST_SYNC", sync => (sync.threads ?? []).forEach(thread));
 
         ctx.gateway.intercept("MESSAGE_UPDATE", update => {
             const before = messages.get(update.id);

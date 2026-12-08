@@ -129,7 +129,14 @@ struct GroupTables {
     copy: usize,
     count: usize,
     ours: [u8; GROUP_STRIDE as usize],
+    /// The sidebar loop's bound (an instruction's immediate): `count + 1` groups while ours shows, `count` while hidden
+    bound_at: usize,
 }
+
+/// Hide Endcord (F8) has taken the group out of the sidebar
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Whether the Hide Endcord plugin is on, kept current by the watch thread
+static HIDE_ENDCORD: AtomicBool = AtomicBool::new(false);
 
 pub fn enabled() -> bool {
     std::env::var_os(SIDEBAR_VARIABLE).is_none_or(|value| value != "0") || std::env::var_os(CRASH_VARIABLE).is_some()
@@ -640,7 +647,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
-    let tables = GroupTables { original: table, copy: new_table, count: groups, ours };
+    let tables = GroupTables { original: table, copy: new_table, count: groups, ours, bound_at };
     let place = unsafe { tables.fill(location) };
 
     // Raise the loop bound by one group, and repoint every table load at the new table.
@@ -665,12 +672,13 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
 }
 
 impl GroupTables {
-    /// Where our group goes for `location`: before the first group listing one of its ids, last when none does
+    /// Where our group goes for `location`: next to the first group listing one of its ids (before it, or after it for
+    /// a "below" place), last when none does
     ///
     /// # Safety
     /// `original` is Discord's live group table of `count` groups.
     unsafe fn place(&self, location: SettingsLocation) -> usize {
-        let wanted = location.before();
+        let (wanted, below) = location.anchor();
         if wanted.is_empty() {
             return 0;
         }
@@ -683,7 +691,7 @@ impl GroupTables {
                     && unsafe { readable(run, len) }
                     && unsafe { std::slice::from_raw_parts(run as *const u8, len) }.iter().any(|id| wanted.contains(id))
             })
-            .unwrap_or(self.count)
+            .map_or(self.count, |group| if below { group + 1 } else { group })
     }
 
     /// Writes the copy: Discord's groups with ours at `location`. Returns where ours went.
@@ -707,12 +715,83 @@ impl GroupTables {
     }
 }
 
+impl GroupTables {
+    /// Takes our group out: Discord's own groups, and the loop's bound back to their count. The bound goes first, so
+    /// the walk never reaches a slot being rewritten.
+    ///
+    /// # Safety
+    /// On Discord's UI thread, between frames.
+    unsafe fn hide(&self) -> bool {
+        let stride = GROUP_STRIDE as usize;
+        if unsafe { patch_code(self.bound_at, &((self.count * stride) as u32).to_le_bytes()) }.is_err() {
+            return false;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(self.original as *const u8, self.copy as *mut u8, self.count * stride) };
+        true
+    }
+
+    /// Puts our group back at `location`; the table first, then the bound
+    ///
+    /// # Safety
+    /// As [`Self::hide`].
+    unsafe fn show(&self, location: SettingsLocation) -> bool {
+        unsafe { self.fill(location) };
+        unsafe { patch_code(self.bound_at, &(((self.count + 1) * GROUP_STRIDE as usize) as u32).to_le_bytes()) }.is_ok()
+    }
+}
+
 /// Moves the Endcord Settings group to `location`. Runs on Discord's UI thread (a button on our page), between frames,
-/// so the sidebar is never read halfway through; it shows the new place when it draws next.
+/// so the sidebar is never read halfway through; it shows the new place when it draws next. While Hide Endcord keeps
+/// it out, the place is only kept for when it comes back.
 pub(crate) fn move_group(location: SettingsLocation) {
     let Some(tables) = GROUPS.get() else { return };
+    if HIDDEN.load(Ordering::Relaxed) {
+        return;
+    }
     let place = unsafe { tables.fill(location) };
     log_info(&format!("settings: Endcord Settings group moved to {location:?} (group {place})"));
+}
+
+/// The watch thread's word on whether Hide Endcord is on
+pub(crate) fn set_hide_endcord(on: bool) {
+    HIDE_ENDCORD.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn hide_endcord_on() -> bool {
+    HIDE_ENDCORD.load(Ordering::Relaxed)
+}
+
+/// F8 with Hide Endcord on: the Endcord Settings group leaves the sidebar, or comes back. On Discord's UI thread (the
+/// key hook), between frames.
+pub(crate) fn toggle_hidden() {
+    if !hide_endcord_on() {
+        return;
+    }
+    set_hidden(!HIDDEN.load(Ordering::Relaxed));
+}
+
+/// Brings the group back once Hide Endcord is turned off while it is hidden, as the plugin does when it stops. On
+/// Discord's UI thread (the key hook sees every message there).
+pub(crate) fn keep_visibility() {
+    if HIDDEN.load(Ordering::Relaxed) && !hide_endcord_on() {
+        set_hidden(false);
+    }
+}
+
+fn set_hidden(hidden: bool) {
+    let Some(tables) = GROUPS.get() else { return };
+    let done = if hidden {
+        unsafe { tables.hide() }
+    } else {
+        let location = PATHS.get().map(|paths| Config::load(paths).settings_location).unwrap_or_default();
+        unsafe { tables.show(location) }
+    };
+    if done {
+        HIDDEN.store(hidden, Ordering::Relaxed);
+        log_info(if hidden { "settings: Endcord hidden (F8 brings it back)" } else { "settings: Endcord shown again" });
+    } else {
+        log_warn("settings: the sidebar's bound couldn't be changed, so Endcord's group stays as it was");
+    }
 }
 
 /// Where Windows keeps what starts when the user signs in, and our entry's name there

@@ -180,8 +180,8 @@ fn every_builtin_loads_with_a_name_and_settings() {
 }
 
 #[test]
-fn the_catalog_has_six_plugins_and_three_popular() {
-    assert_eq!(BUILTIN.len(), 6);
+fn the_catalog_has_eight_plugins_and_five_popular() {
+    assert_eq!(BUILTIN.len(), 8);
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     let mut popular = 0;
     for builtin in BUILTIN {
@@ -189,7 +189,7 @@ fn the_catalog_has_six_plugins_and_three_popular() {
         assert!(!info.category.is_empty(), "{} has a category", builtin.id);
         popular += usize::from(info.tags.iter().any(|tag| tag == "popular"));
     }
-    assert_eq!(popular, 3);
+    assert_eq!(popular, 5, "Endcord's popular ones that Phoenix can run");
 }
 
 /// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, a button
@@ -354,20 +354,128 @@ fn message_logger_keeps_what_it_knows_from_a_bulk_delete() {
 }
 
 #[test]
-fn hide_typing_stops_your_typing_from_being_sent() {
-    let (mut engine, _) = engine_with("hide-typing");
+fn silent_typing_stops_your_typing_from_being_sent_while_it_is_enabled() {
+    let (mut engine, _) = engine_with("silent-typing");
     assert!(engine.wants().requests(), "it listens to requests");
     let typing = json!({ "method": "POST", "path": "/channels/123/typing", "query": {}, "body": null });
     assert_eq!(engine.request(&typing.to_string()), Outcome::Drop);
     let send = json!({ "method": "POST", "path": "/channels/123/messages", "query": {}, "body": { "content": "hi" } });
     assert_eq!(engine.request(&send.to_string()), Outcome::Pass, "messages still go");
-
+    set(&mut engine, "silent-typing", "isEnabled", json!(false));
+    assert_eq!(engine.request(&typing.to_string()), Outcome::Pass, "toggled off, typing shows again");
     let others = json!({ "channel_id": "1", "guild_id": "2", "user_id": "3", "timestamp": 1 });
-    assert_eq!(gateway(&mut engine, "TYPING_START", others.clone()), Outcome::Pass, "others typing shows unless asked");
-    set(&mut engine, "hide-typing", "hideOthers", json!(true));
-    assert_eq!(gateway(&mut engine, "TYPING_START", others.clone()), Outcome::Drop);
-    set(&mut engine, "hide-typing", "hideOthers", json!(false));
-    assert_eq!(gateway(&mut engine, "TYPING_START", others), Outcome::Pass);
+    assert_eq!(gateway(&mut engine, "TYPING_START", others), Outcome::Pass, "others typing always shows, as in Endcord");
+}
+
+fn ready(guilds: Value, groups: Value, relationships: Value) -> Value {
+    json!({
+        "user": { "id": "1", "username": "me" },
+        "users": [{ "id": "2", "username": "friend", "discriminator": "0" }, { "id": "3", "username": "asker", "discriminator": "0" }],
+        "guilds": guilds, "private_channels": groups, "relationships": relationships
+    })
+}
+
+#[test]
+fn relationship_notifier_tells_what_others_did_and_not_what_you_did() {
+    let (mut engine, host) = engine_with("relationship-notifier");
+    let guilds = json!([{ "id": "200", "properties": { "name": "Guild" } }, { "id": "201", "name": "Other" }]);
+    let groups = json!([{ "id": "400", "type": 3, "name": "", "recipient_ids": ["2", "3"] }, { "id": "401", "type": 1, "recipient_ids": ["2"] }]);
+    let relationships = json!([{ "id": "2", "type": 1, "user_id": "2" }, { "id": "3", "type": 3, "user_id": "3" }]);
+    gateway(&mut engine, "READY", ready(guilds, groups, relationships));
+    assert!(host.toasts().is_empty(), "a first start has nothing to compare with");
+
+    gateway(&mut engine, "RELATIONSHIP_REMOVE", json!({ "id": "2", "type": 1 }));
+    gateway(&mut engine, "RELATIONSHIP_REMOVE", json!({ "id": "3", "type": 3 }));
+    gateway(&mut engine, "CHANNEL_DELETE", json!({ "id": "400", "type": 3 }));
+    let toasts: Vec<String> = host.toasts().into_iter().map(|(_, text)| text).collect();
+    assert_eq!(toasts, ["friend removed you as a friend.", "A friend request from asker has been removed.", "You were removed from the group friend, asker."]);
+
+    // What you do yourself: the loader says so first
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    gateway(&mut engine, "RELATIONSHIP_ADD", json!({ "id": "2", "type": 1, "user": { "id": "2", "username": "friend", "discriminator": "0" } }));
+    gateway(&mut engine, "ENDCORD_USER_ACTION", json!({ "kind": "relationships", "at": now() }));
+    gateway(&mut engine, "RELATIONSHIP_REMOVE", json!({ "id": "2", "type": 1 }));
+    gateway(&mut engine, "CHANNEL_CREATE", json!({ "id": "402", "type": 3, "name": "Pals", "recipients": [] }));
+    gateway(&mut engine, "ENDCORD_USER_ACTION", json!({ "kind": "group_dms", "at": now() }));
+    gateway(&mut engine, "CHANNEL_DELETE", json!({ "id": "402", "type": 3 }));
+    assert_eq!(host.toasts().len(), 3, "nothing new: you removed them");
+
+    // A server waits a moment for "You have left the server"
+    gateway(&mut engine, "GUILD_DELETE", json!({ "id": "201", "unavailable": true }));
+    gateway(&mut engine, "GUILD_DELETE", json!({ "id": "200" }));
+    gateway(&mut engine, "GUILD_DELETE", json!({ "id": "201" }));
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    engine.run_timers();
+    let toasts: Vec<String> = host.toasts().into_iter().map(|(_, text)| text).collect();
+    assert_eq!(toasts[3..], ["You were removed from the server Guild."], "a server that is down isn't left");
+    assert!(host.logs().iter().all(|line| line.level != Level::Error), "{:?}", host.logs());
+}
+
+#[test]
+fn relationship_notifier_tells_what_was_lost_while_discord_was_closed() {
+    let host = StandIn::new();
+    let source = BUILTIN.iter().find(|builtin| builtin.id == "relationship-notifier").unwrap().source;
+    {
+        let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+        engine.load("relationship-notifier", source).unwrap();
+        engine.start("relationship-notifier").unwrap();
+        let groups = json!([{ "id": "400", "type": 3, "name": "Team", "recipient_ids": ["2"] }]);
+        let relationships = json!([{ "id": "2", "type": 1, "user_id": "2" }, { "id": "3", "type": 3, "user_id": "3" }]);
+        gateway(&mut engine, "READY", ready(json!([{ "id": "200", "name": "Guild" }, { "id": "201", "name": "Down" }]), groups, relationships));
+    }
+    // The next start: Discord closed, the friend and the request gone, the group and a server too; one server is down
+    let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+    engine.load("relationship-notifier", source).unwrap();
+    engine.start("relationship-notifier").unwrap();
+    let next = json!({
+        "user": { "id": "1", "username": "me" }, "users": [],
+        "guilds": [{ "id": "201", "unavailable": true }], "private_channels": [], "relationships": []
+    });
+    gateway(&mut engine, "READY", next);
+    let mut toasts: Vec<String> = host.toasts().into_iter().map(|(_, text)| text).collect();
+    toasts.sort();
+    assert_eq!(
+        toasts,
+        [
+            "Friend request from asker has been revoked.",
+            "You are no longer friends with friend.",
+            "You are no longer in the group Team.",
+            "You are no longer in the server Guild."
+        ],
+        "names kept from the last session"
+    );
+}
+
+#[test]
+fn oneko_shows_the_panda_and_the_others_when_asked() {
+    let (mut engine, host) = engine_with("oneko");
+    let ids = |host: &StandIn| -> Vec<String> {
+        host.pets()
+            .iter()
+            .map(|(_, spec)| {
+                let spec: Value = serde_json::from_str(spec).unwrap();
+                spec["id"].as_str().map_or_else(|| spec["kind"].as_str().unwrap().to_owned(), str::to_owned)
+            })
+            .collect()
+    };
+    assert_eq!(ids(&host), ["ec-oneko-panda"], "only the panda by default");
+    let (_, panda) = &host.pets()[0];
+    let panda: Value = serde_json::from_str(panda).unwrap();
+    assert_eq!(panda["frames"]["sit"].as_array().unwrap().len(), 16, "drawn on a 16-pixel grid");
+    assert_eq!((panda["follows"].clone(), panda["speed"].clone(), panda["sleepAfter"].clone()), (json!(["ec-oneko-puppy", "oneko"]), json!(9), json!(50)));
+    set(&mut engine, "oneko", "cat", json!(true));
+    set(&mut engine, "oneko", "puppy", json!(true));
+    assert_eq!(ids(&host), ["ec-oneko-panda", "oneko", "ec-oneko-puppy"]);
+    set(&mut engine, "oneko", "panda", json!(false));
+    assert_eq!(ids(&host), ["oneko", "ec-oneko-puppy"]);
+    engine.stop("oneko").unwrap();
+    assert!(host.pets().is_empty(), "stopping takes every pet away");
+}
+
+#[test]
+fn hide_endcord_is_a_plugin_to_turn_on() {
+    let (_, host) = engine_with("hide-endcord");
+    assert!(host.logs().iter().all(|line| line.level != Level::Error));
 }
 
 #[test]

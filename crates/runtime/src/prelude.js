@@ -85,6 +85,25 @@
         return add(map.get(key), item);
     }
 
+    // setTimeout and setInterval, while the plugin runs: the callbacks stay here, the engine says when one is due
+    let nextTimer = 0;
+    const later = (callback, delay, args, repeat) => {
+        const timers = running(repeat ? "setInterval" : "setTimeout").timers;
+        if (typeof callback !== "function") throw new TypeError("a timer needs a function");
+        const wait = Math.max(0, Number(delay) || 0);
+        const id = ++nextTimer;
+        native.timer(id, repeat ? Math.max(wait, 10) : wait);
+        timers.set(id, { callback, args, every: repeat ? Math.max(wait, 10) : null });
+        return id;
+    };
+    const cancel = id => {
+        if (hooks?.timers.delete(id)) native.untimer(id);
+    };
+    globalThis.setTimeout = (callback, delay, ...args) => later(callback, delay, args, false);
+    globalThis.setInterval = (callback, delay, ...args) => later(callback, delay, args, true);
+    globalThis.clearTimeout = cancel;
+    globalThis.clearInterval = cancel;
+
     const store = () => (stored ??= JSON.parse(native.read("data") ?? "{}"));
     const save = () => native.write("data", JSON.stringify(stored));
 
@@ -168,7 +187,19 @@
                 })
             }),
             ui: Object.freeze({
-                toast: message => native.toast(String(message))
+                toast: message => native.toast(String(message)),
+                pet: spec => {
+                    const pets = running("ui.pet").pets;
+                    const id = native.pet(JSON.stringify(spec));
+                    if (!id) return () => {};
+                    pets.push(id);
+                    return () => {
+                        const at = pets.indexOf(id);
+                        if (at < 0) return;
+                        pets.splice(at, 1);
+                        native.unpet(id);
+                    };
+                }
             })
         });
     }
@@ -199,15 +230,28 @@
             });
         },
         start(id) {
-            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [] };
+            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [] };
             definition.start(context(id));
         },
         stop() {
             try {
                 definition.stop?.();
             } finally {
+                for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
                 hooks = null;
             }
+        },
+        timer(id) {
+            const timer = hooks?.timers.get(id);
+            if (!timer) return undefined;
+            if (timer.every === null) hooks.timers.delete(id);
+            else native.timer(id, timer.every);
+            try {
+                timer.callback(...timer.args);
+            } catch (error) {
+                report(timer.every === null ? "setTimeout" : "setInterval", error);
+            }
+            return undefined;
         },
         intercept(type, payload) {
             const handlers = hooks?.intercept.get(type);

@@ -3,9 +3,9 @@
 Endcord for Discord's native desktop client (Rust + GPUI, codename Phoenix). Original code under
 GPL-3.0-or-later: fork it, and keep your fork open.
 
-**Status: usable.** The loader, the gateway hook, Endcord's pages in Discord's own settings, and 6 built-in plugins
+**Status: usable.** The loader, the gateway hook, Endcord's pages in Discord's own settings, and 8 built-in plugins
 work against the real Phoenix build. Of Discord's outgoing requests only "typing" goes through the plugins so far
-(Hide Typing); a general HTTP hook is the main piece still missing. How it
+(Silent Typing); a general HTTP hook is the main piece still missing. How it
 fits together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), what the client turned out to be and what happens next
 in [docs/ROADMAP.md](docs/ROADMAP.md), and every plugin is listed in [docs/PLUGINS.md](docs/PLUGINS.md).
 
@@ -21,7 +21,7 @@ at a time. Endcord keeps running on the web client.
 | `crates/loader` | The `endcord.dll` loaded into Discord: finds its code, hooks the gateway, runs the engine, draws Endcord's settings pages |
 | `crates/launcher` | Starts Discord with the loader, and installs updates first. `endcord-launch` is the CLI |
 | `crates/common` | The files the loader and the launcher share: config, status, updates, the built-in plugins, and what Endcord's pages in Discord show |
-| `plugins/` | The 6 built-in plugins, as plain JS |
+| `plugins/` | The 8 built-in plugins, as plain JS |
 | `manifests/phoenix.json` | The locators the loader resolves in a build |
 | `types/endcord.d.ts` | The plugin API |
 
@@ -29,7 +29,7 @@ at a time. Endcord keeps running on the web client.
 
 ```js
 export default definePlugin({
-    name: "Hide Typing",
+    name: "Quiet Typing",
     description: "Nobody shows as typing",
     authors: [{ name: "rootpoi" }],
     start(ctx) {
@@ -39,7 +39,7 @@ export default definePlugin({
 ```
 
 Plugins never see your token: events and requests reach them without headers, and `ctx.discord.request` is signed
-outside JavaScript. The built-ins need gateway events and local storage, and Hide Typing the typing request, the one
+outside JavaScript. The built-ins need gateway events and local storage, and Silent Typing the typing request, the one
 request routed to the plugins so far.
 
 ## Build and run
