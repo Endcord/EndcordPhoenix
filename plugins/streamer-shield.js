@@ -7,7 +7,7 @@ export default definePlugin({
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
     category: "privacy",
-    tags: [],
+    tags: ["Privacy", "Utility"],
     settings: {
         dms: { type: "boolean", default: true, description: "Hide direct messages while streaming" },
         servers: { type: "boolean", default: false, description: "Hide server messages while streaming" },

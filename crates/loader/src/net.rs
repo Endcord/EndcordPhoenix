@@ -232,4 +232,17 @@ mod tests {
         println!("{status} {length}");
         assert!(status == 200 && length > 1000 && oneko);
     }
+
+    #[test]
+    #[ignore = "uses the network"]
+    fn fetches_right_away_or_times_out() {
+        let url = "https://raw.githubusercontent.com/adryd325/oneko.js/c4ee66353b11a44e4a5b7e914a81f8d33111555e/oneko.js";
+        let request = || Request { url: url.into(), method: "GET".into(), headers: Vec::new(), body: None };
+        match fetch_now(request(), Duration::from_secs(10)) {
+            Answer::Done { status, body } => assert!(status == 200 && body.contains("oneko")),
+            Answer::Failed(error) => panic!("{error}"),
+        }
+        assert!(matches!(fetch_now(request(), Duration::from_millis(1)), Answer::Failed(error) if error == "timed out"));
+        assert!(matches!(fetch_now(Request { url: "http://example.com".into(), ..request() }, Duration::from_secs(1)), Answer::Failed(_)));
+    }
 }

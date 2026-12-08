@@ -240,7 +240,8 @@ fn url_offset(code: &[Instruction]) -> Option<u32> {
     code.iter().take(64).collect::<Vec<_>>().windows(2).find_map(|pair| {
         let (pointer, length) = (pair[0], pair[1]);
         let at = pointer.memory_displacement64();
-        (loads(pointer, Register::RDX) && loads(length, Register::R8) && length.memory_displacement64() == at + 8 && (8..0x400).contains(&at)).then(|| at as u32 - 8)
+        (loads(pointer, Register::RDX) && loads(length, Register::R8) && length.memory_displacement64() == at + 8 && (8..0x400).contains(&at))
+            .then(|| at as u32 - 8)
     })
 }
 
@@ -292,7 +293,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn heads(image: &Image<'_>, sites: &Sites) -> Vec<String> {
-    [sites.message, sites.voice, sites.profile, sites.attachment, sites.media].iter().map(|site| site.and_then(|site| image.read(site.begin, HEAD)).map(hex).unwrap_or_default()).collect()
+    [sites.message, sites.voice, sites.profile, sites.attachment, sites.media]
+        .iter()
+        .map(|site| site.and_then(|site| image.read(site.begin, HEAD)).map(hex).unwrap_or_default())
+        .collect()
 }
 
 fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites {

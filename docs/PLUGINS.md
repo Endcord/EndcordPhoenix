@@ -1,91 +1,149 @@
 # Plugin catalogue
 
-The 8 built-in plugins, written for Endcord Phoenix and embedded in `endcord.dll`. They work on the gateway events,
-local storage, timers, notifications and pets the engine has, Silent Typing on the one request routed through the
-plugins so far (`POST /channels/:id/typing`, see below), and Relationship Notifier on Endcord's own
-`ENDCORD_USER_ACTION` event. None needs a token or a patched client. Settings are per plugin and live in
-`settings/<id>.json`; data a plugin keeps is in `storage/`.
+The 60 built-in plugins, Endcord's (Electron) plugins rewritten for Endcord Phoenix and embedded in
+`endcord.dll`. Each keeps the logic, settings and texts of Endcord's version (`Endcord-main2`), with the changes Phoenix
+needs listed below. None needs a token or a patched client. Settings are per plugin and live in `settings/<id>.json`;
+data a plugin keeps is in `storage/`. They are turned on in Discord: User Settings → Plugins.
 
-`popular` marks Endcord's popular plugins that Phoenix can run. They are turned on in Discord: User Settings → Plugins,
-where the tag filter lists the other tags (Endcord's own: Chat, Privacy, Utility…).
+`popular` marks Endcord's popular plugins that Phoenix can run.
 
-| Plugin | Id | What it does | Tags |
+| Plugin | Id | What it does (Endcord's description) | Tags |
 |---|---|---|---|
-| Clear URLs | `clear-urls` | Removes tracking parameters from links in messages you see, including link previews. |  |
-| Hide Endcord | `hide-endcord` | F8 hides Endcord's settings group, F8 again brings it back; plugins keep working. | popular |
-| Message Logger | `message-logger` | Keeps deleted messages on screen, marked "(deleted)" (or crossed out), and shows what edited messages said before, each earlier version above the text marked "(edited)". | popular, Chat, Utility |
-| oneko | `oneko` | The Endcord panda follows your mouse over Discord's window; a cat (oneko.js) and a puppy can join it. | popular, Fun, Appearance |
-| Relationship Notifier | `relationship-notifier` | Notifies you when a friend removes you, a friend request is taken back, or you are removed from a server or a group, also for what happened while Discord was closed. | popular, Friends, Notifications |
-| Silent Typing | `silent-typing` | Others don't see that you are typing. | popular, Chat, Privacy |
-| Streamer Shield | `streamer-shield` | Hides incoming messages while you are screen sharing, so a private DM cannot appear on stream. |  |
-| Suspicious Links | `suspicious-links` | Marks or blocks links that use punycode, raw IP addresses, shorteners, or a lookalike Discord domain. |  |
+| AnonymiseFileNames | `anonymise-file-names` | Anonymise uploaded file names | Privacy, Utility |
+| AntiSnitch | `anti-snitch` | Alerts you with a sound and toast whenever selected users start typing in your current channel. | Privacy, Utility |
+| AtSomeone | `at-someone` | Mention a random member of the channel | Chat, Fun |
+| AutoVaporwave | `auto-vaporwave` | Turn every message you send into fullwidth text automatically. | Fun, Chat |
+| BlockKeywords | `block-keywords` | Blocks messages containing specific user-defined keywords, as if the user sending them was blocked. | Appearance, Customisation, Privacy |
+| BlurNSFW | `blur-nsfw` | Blur attachments in NSFW channels until hovered | Privacy, Appearance |
+| BoldText | `bold-text` | /bold turns your message into unicode bold (works where markdown can't). | Commands, Fun |
+| BypassStatus | `bypass-status` | Still get notifications from specific sources when in do not disturb mode. | Notifications, Utility |
+| Calculator | `calculator` | /calc does quick maths right in the chat box. | Commands, Utility |
+| ClapText | `clap-text` | Adds /clap to 👏 put 👏 claps 👏 between 👏 your 👏 words. | Commands, Fun |
+| ClearURLs | `clear-urls` | Automatically removes tracking elements from URLs you send | Privacy, Utility |
+| ColorText | `color-text` | /color writes your message in color, using the colored code blocks Discord can show. | Chat, Commands, Fun |
+| CustomProfile | `custom-profile` | Visually customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too. | popular, Customisation, Appearance |
+| EmbeddedURLs | `embedded-urls` | Turns plain social links into embeddable URLs so posts and videos are fully viewable in Discord instead of forcing users to open the external site. | Chat, Utility |
+| EncryptedMessage | `encrypted-message` | Encrypts your messages with 400 unique techniques (0–399). Only those who know the key can decrypt. | Privacy, Chat |
+| FakeMute | `fake-mute` | Appear muted to others in voice channels while keeping your microphone active. Toggle from the plugin's settings. | popular, Voice, Utility |
+| FakeNitro | `fake-nitro` | Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality | popular, Emotes, Customisation |
+| FakeProfileThemes | `fake-profile-themes` | Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding | Appearance, Customisation |
+| GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance |
+| GoogleThat | `google-that` | Adds a command to send a internet search link | Commands, Utility |
+| Hide Endcord | `hide-endcord` | Press F8 to hide or bring back everything Endcord shows: buttons, icons, menu entries, badges and settings. Plugins keep working. | popular |
+| HopOn | `hop-on` | Hop on! Opens a configurable URL when a message matches a custom regex in the current channel. | Fun |
+| ID Translater | `id-translater` | Automatically translates Discord IDs to clickable @ mentions or # references | Chat, Utility |
+| iLoveSpam | `i-love-spam` | Do not hide messages from 'likely spammers' | Utility, Chat |
+| KeywordNotify | `keyword-notify` | Sends a notification if a given message matches certain keywords or regexes | Notifications, Chat |
+| LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k. | Commands, Fun |
+| Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before. | popular, Chat, Utility |
+| MessageNotifier | `message-notifier` | Get toasts for when chosen users send a message | Chat, Notifications |
+| NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat |
+| NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications |
+| NoF1 | `no-f1` | Disables F1 help bind. | Utility |
+| NoProfileThemes | `no-profile-themes` | Completely removes Nitro profile themes from everyone but yourself | Appearance |
+| NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat |
+| oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings | popular, Fun, Appearance |
+| OnePingPerDM | `one-ping-per-dm` | If unread messages are sent by a user in DMs multiple times, you'll only receive one audio ping. Read the messages to reset the limit | Notifications, Customisation |
+| Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you. | popular, Friends, Notifications |
+| ReplyPingControl | `reply-ping-control` | Control whether to always or never get pinged on message replies, with whitelist and blacklist features | Chat, Notifications |
+| ReverseText | `reverse-text` | /reverse flips your message backwards. | Commands, Fun |
+| SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat |
+| SendTimestamps | `send-timestamps` | Sends timestamps that show in everyone's own time zone, from a button in the chat box or by typing a shortcut. | Chat, Commands |
+| ShipCalc | `ship-calc` | /ship rates the love between two people. | Commands, Fun |
+| ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customisation |
+| Signature | `signature` | Automated fingerprint/end text | Appearance, Chat |
+| SilenceUsers | `silence-users` | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | Notifications |
+| Silent Typing | `silent-typing` | Hide that you are typing | popular, Chat, Privacy |
+| SilentEdit | `silent-edit` | Hides the '(edited)' label on your own edited messages. The message stays: nothing is deleted or resent. | Chat, Utility |
+| SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter. | Commands, Fun |
+| Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆. | Commands, Fun |
+| Streamer Shield | `streamer-shield` | Hides incoming messages while you are screen sharing, so a private DM cannot appear on stream. | Privacy, Utility |
+| SuspiciousLinks | `suspicious-links` | Warns you under a message when a link in it only pretends to be a site like Discord or Steam: look-alike names, letters from other alphabets and links that hide where they go. Nothing is looked up online. | Privacy, Chat |
+| TextReplace | `text-replace` | Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Endcord's Server | Chat, Customisation, Utility |
+| Title | `title` | Replaces the window title prefix | Customisation |
+| ToneIndicators | `tone-indicators` | Show tooltips for tone indicators like /srs, /gen, etc. in sent messages. | Chat, Utility |
+| Translate | `translate` | Translate messages with Google Translate, DeepL or Kagi. | Chat, Utility |
+| Unindent | `unindent` | Trims leading indentation from codeblocks | Chat, Utility |
+| VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat. | Commands, Fun |
+| WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications |
+| WhosWatching | `whos-watching` | See who is watching your stream | Activity |
+| WriteUpperCase | `write-upper-case` | Changes the first Letter of each Sentence in Message Inputs to Uppercase | Appearance, Customisation, Chat |
+| ZeroWidthSanitizer | `zero-width-sanitizer` | Removes invisible zero-width characters from messages to prevent fingerprinting and tracking | Privacy, Chat, Utility |
 
-## Endcord's popular plugins on Phoenix
+## What plugins can reach on Phoenix
 
-Endcord's popular list is CustomProfile, PerformanceMode, MessageLogger, HideEndcord, FakeNitro, SmoothType, ViewIcons,
-ThemeLibrary, SpotifyLyricsStatus, oneko, PlatformIndicators, RelationshipNotifier, SilentTyping and FakeMute. Five
-work the way Endcord's do and are here. The others are made of what Phoenix doesn't have:
+Phoenix is native (Rust, GPUI): there is no DOM, no React, no webpack stores, so Endcord's patches and components have no
+counterpart. A plugin works through what the loader hooks:
 
-- **Drawn into Discord's own views:** PlatformIndicators (icons by names), ViewIcons (menu entries, clickable avatars),
-  SmoothType (the text box's caret), CustomProfile (profile fields drawn from Endcord's server). Phoenix draws those
-  views itself; Endcord can add its own pages and windows, not parts of Discord's.
-- **Discord's web stores and stylesheets:** PerformanceMode (Reduced Motion through `AccessibilityStore`, overrides,
-  CSS), ThemeLibrary (CSS themes).
-- **Outgoing requests and the voice engine:** FakeNitro rewrites the messages you send, SpotifyLyricsStatus sets your
-  status, FakeMute keeps the microphone open behind a mute. Of the requests, only "typing" reaches plugins so far, and
-  the voice engine isn't reached at all.
+- **Gateway events** Discord receives (`gateway.on`, `gateway.intercept` to change, drop or retype them).
+- **Messages you send** (`http.onRequest` on `POST /channels/:id/messages`, the content), text commands
+  (`commands.register`, "/name words"), and **file names** (`gateway.onSend("ATTACHMENT")`).
+- **Your voice state** (`gateway.onSend("VOICE_STATE_UPDATE")`), **typing** (Silent Typing) and **profiles** you open
+  (`http.onResponse` on `GET /users/:id/profile`).
+- **Users' fields** (`ui.overrideUser`) and **pictures** (`ui.image`: a stand-in hash Phoenix builds its avatar, banner
+  or badge address around; the media loader's entry swaps in the picture).
+- **Outside Discord:** Windows notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
+  (`ui.open`), the window title (`ui.setTitle`), F-keys held back (`ui.blockKey`), pets, HTTPS requests (`net.fetch`,
+  `net.fetchSync`) and the plugin's own buttons in its settings (`actions`).
 
-## Silent Typing
+What changes, plugin by plugin, is where Endcord draws into Discord's views: a menu entry, a button, a tooltip, a box
+under a message. On Phoenix that part becomes a setting, a settings button, a notification, or a small `-#` line in the
+message itself.
 
-It blocks `POST /channels/:id/typing` with `ctx.http.onRequest(…, () => false)` while "Toggle functionality" is on. The
-loader asks the plugins about that request from the function Phoenix's `typing` command calls in
-`client/src\ops\typing.rs` (found by that shape, cached per build), and skips the function when they block it: nothing
-is sent and no typing state is kept. The answer for a channel is reused for two seconds, and Discord's UI waits at most
-100 ms for it. It replaces Hide Typing; a config that had Hide Typing on has Silent Typing on.
+## Changes from Endcord's versions
 
-## Message Logger
+- **AnonymiseFileNames:** every file is renamed while the switch is on (no per-file button in Phoenix's upload bar).
+  The name changed is the one in the message Phoenix sends, which is the name everyone sees.
+- **AntiSnitch:** alerts about the people you list. Endcord's version ships its own list of thousands of accounts; that
+  list isn't copied.
+- **BlurNSFW:** files in age-restricted channels arrive marked as spoilers, so Phoenix hides them until clicked (not a
+  blur until hovered; the blur amount has no counterpart).
+- **BypassStatus, MessageNotifier, KeywordNotify, WhosWatching, WebcamStartNotifier:** Windows notifications. The lists
+  Endcord fills from right-click menus are settings (comma-separated ids). WhosWatching's list is also copied by its
+  button.
+- **CustomProfile:** pictures are links to images on Discord's CDN, as Endcord shares them.
+- **EncryptedMessage:** the chat-bar lock is the "Encrypt what I send" switch and the technique a number; an encrypted
+  message you receive shows its text under it (Endcord decrypts it from the message menu). The ciphertext matches
+  Endcord's byte for byte, so both versions read each other.
+- **FakeProfileThemes:** the colours are typed as `#rrggbb`; "Copy 3y3" is a settings button.
+- **GlobalBadges:** badges show in profiles; there is no "see all" window.
+- **HopOn, MessageNotifier, AntiSnitch:** "the channel you're in" is the channel you last typed in.
+- **NoDMWhileStreaming:** DMs arrive silent while you stream and a notification counts them afterwards; Phoenix's DM list
+  isn't changed.
+- **NoF1:** F1 is held back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
+- **SendTimestamps:** "/timestamp 2026-12-24 18:00 R" stands in for the picker button.
+- **ShowMeYourName:** server messages only (it changes each message's server nickname, so the member list shows it too).
+- **SuspiciousLinks, ToneIndicators:** written into the message as it arrives (a `-#` line, or "/j (Joking)").
+- **TextReplace:** rules are lines "find => replace (=> only if includes)", split by " ;; ", or Endcord's rule list as
+  JSON.
+- **Title:** sets the whole window title.
+- **Translate:** Google Translate only (DeepL and Kagi want credentials in request headers, which plugins can't send).
+  Auto-Translate makes the send wait for the translation (up to about 3 s); "Translate last message" shows the last
+  message in your channel translated, in a notification and on the clipboard.
+- **Messages Discord loads from history** (scrolling up, opening a channel) come through a request whose answer isn't
+  hooked, so the plugins that change messages as they arrive reach live messages only.
 
-Built on the logic of Endcord's Message Logger, within what a native client allows: Discord draws the messages, so the
-marks are part of the text, as Discord's small grey `-#` lines.
+## Not ported, and why
 
-- **Deleted:** the message stays with "(deleted)" under it, or crossed out line by line (a message with a code block
-  isn't crossed out). Attachments and embeds stay. A bulk delete keeps the messages it knows; a lone one is marked.
-- **Edited:** each earlier version, one line each, above the text, marked "(edited)"; up to 10. An update that carries
-  the same text keeps them showing.
-- **Left alone:** messages it never saw arrive, messages only you can see, bots and your own messages when asked, users,
-  channels (and their threads) and servers in the ignore lists, and always your own edits (Discord would put the marks
-  into the edit box). The lists are comma-separated ids, read as Endcord reads them, and set in
-  `settings\message-logger.json`.
-- The last 200 deleted messages are kept in its storage, with their earlier versions.
-
-## Relationship Notifier
-
-Endcord's logic: it keeps, per account, the servers and groups you are in and your friends and incoming requests, and
-compares them as events arrive and at the next READY ("You are no longer in the server …" for what was lost while
-Discord was closed; a server that is down doesn't count). A removal you did yourself isn't told: the loader sends
-`ENDCORD_USER_ACTION` when you act on someone, a group or a server (see `crates/loader/src/actions.rs`), where
-Endcord's version marks the id it is about to remove. A removal within 5 seconds of your own action counts as yours. A
-server's removal waits 3 seconds before it is told, since Phoenix says "You have left the server" once leaving is done.
-Notifications are Windows notifications titled "Relationship Notifier". Names come from what Discord sent; they are
-kept with the friends list, since Phoenix can't look a user up later. Endcord's "notice at the top of the screen" has
-no place in Phoenix.
-
-## oneko
-
-The panda (on by default), the puppy and the cat, each a small window over Discord's that the mouse goes through. They
-move as Endcord's do, ten times a second, only while the pointer is over Discord, and hide while Discord is minimised
-or in the tray. The panda and the puppy are Endcord's pixel art; the cat is oneko.js's sprite sheet, fetched once from
-the commit Endcord uses (through Windows' `curl.exe`) and kept in `cache\oneko.gif`. See `crates/loader/src/pets.rs`.
-
-## Hide Endcord
-
-While it is on, F8 (alone) on Discord's window takes the Endcord Settings group out of the settings list, and F8 again
-puts it back where "Where to put the Endcord settings section" says. Discord doesn't see that press. Turning the plugin
-off brings the group back.
+- **FakeDM** puts made-up messages into a DM. On Phoenix that means injecting gateway events Discord never sent; that
+  research was stopped, so FakeDM isn't included.
+- **ValidUser** looks unknown mentioned users up through Discord's API as your account. `discord.request` isn't
+  available on Phoenix (Endcord doesn't reach Phoenix's HTTP client), `net.fetch` never carries your credentials, and
+  Phoenix can't be asked to look a user up.
+- **TypingIndicator** draws a typing mark next to channels and DMs in the sidebar, which Phoenix draws itself; there is
+  no place to put it.
+- **PlatformIndicators, ViewIcons, SmoothType** draw into Discord's own views (names, avatars, menus, the text box).
+- **PerformanceMode, ThemeLibrary** work on Discord's web stores and stylesheets, which Phoenix doesn't have.
+- **FakeDeafen** makes others believe you can't hear them while you can; it isn't included.
+- **NoNitroUpsell** works through Discord's premium-type override; it isn't included.
+- Anything else of Endcord's that is a button, panel, menu or style inside Discord's views (most of its 486 plugins).
 
 ## Tests
 
-`crates/loader/tests/builtins.rs` loads and starts every built-in against `StandIn`, then runs a busy session — READY,
-guild, channel, message, reaction, typing, presence, member, role, ban, invite, voice, relationship, call and delete
-events — and fails if any plugin logs an error. The individual behaviour tests cover message logging, edits, typing,
-relationship notifications (yours and others', and the offline check), the pets and URL cleaning.
+- `crates/loader/tests/builtins.rs` loads and starts every built-in against `StandIn`, then runs a busy session of
+  gateway events, and fails if any plugin logs an error; it also checks the catalogue and every plugin's settings page.
+- `crates/loader/tests/plugins_incoming.rs`, `plugins_messages.rs` and `plugins_more.rs` test each plugin's behaviour
+  with payloads shaped like Discord's: filters, pings, notifications, commands, outgoing text, profiles, pictures, file
+  names, translation and encryption (against vectors made by Endcord's own EncryptedMessage).
+- `crates/loader/tests/settings_map.rs` (ignored by default; run with `--ignored`) checks on the installed build that
+  every hooked function is found by its shape: the message, voice state, profile, attachment and media loader sites.

@@ -19,7 +19,7 @@ export interface Author {
 export type SettingDefinition =
     | { type: "boolean"; default: boolean; description: string }
     | { type: "number"; default: number; description: string; min?: number; max?: number }
-    | { type: "select"; default: string; description: string; options: { label: string; value: string }[] }
+    | { type: "select"; default: string | number | boolean; description: string; options: { label: string; value: string | number | boolean }[] }
     /** `secret` hides the value in the settings page */
     | { type: "string"; default: string; description: string; secret?: boolean };
 
@@ -27,7 +27,7 @@ export type SettingsSchema = Record<string, SettingDefinition>;
 
 export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]: S[K]["default"] };
 
-export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility";
+export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility" | "appearance";
 
 export interface PluginDefinition<S extends SettingsSchema = {}> {
     name: string;
@@ -41,6 +41,8 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     /** Shown before someone turns this on, when the plugin can surprise them */
     warning?: string;
     settings?: S;
+    /** Buttons in the plugin's settings; a press calls the handler given to `ctx.ui.onAction(key, …)` */
+    actions?: Record<string, { label: string; description?: string }>;
     /** Everything registered through `ctx` is removed again when the plugin stops */
     start(ctx: PluginContext<S>): void;
     stop?(): void;
@@ -60,6 +62,24 @@ export interface PluginContext<S extends SettingsSchema = {}> {
     readonly commands: Commands;
     readonly discord: DiscordApi;
     readonly ui: Ui;
+    readonly net: Net;
+}
+
+export interface FetchInit {
+    method?: "GET" | "POST" | "HEAD";
+    /** Any but Authorization and Cookie */
+    headers?: Record<string, string>;
+    body?: string;
+}
+
+/** HTTPS only, through Windows' WinHTTP, with no cookies or credentials of Discord's; answers up to 8 MB */
+export interface Net {
+    fetch(url: string, init?: FetchInit): Promise<{ status: number; ok: boolean; text(): Promise<string>; json(): Promise<any> }>;
+    /**
+     * The answer before it returns, within 2.5 s (throws on a timeout or failure): for a request handler, which can't
+     * wait for a promise. Register that handler with `{ slow: true }` so the client waits for it.
+     */
+    fetchSync(url: string, init?: FetchInit): { status: number; ok: boolean; text(): string; json(): any };
 }
 
 export interface Log {
@@ -138,10 +158,19 @@ export interface Gateway {
      */
     retype<K extends keyof GatewayEvents>(type: K, payload: GatewayEvents[K]): Retyped;
     retype(type: string, payload: unknown): Retyped;
+    /**
+     * What the client is about to send, as `@send:TYPE`: `VOICE_STATE_UPDATE` (`{ self_mute, self_deaf, self_video }`;
+     * a changed `self_mute` goes out) and `ATTACHMENT` (`{ filename, uploaded_filename }`; a changed `filename` is the
+     * name the file is posted under). Return a changed payload, or nothing.
+     */
+    onSend(type: "VOICE_STATE_UPDATE" | "ATTACHMENT" | string, handler: (payload: any) => any): Dispose;
 }
 
-/** "/channels/:id/messages", "/guilds/*", a RegExp, or one of those with a method */
-export type Route = string | RegExp | { method?: string; path: string | RegExp };
+/**
+ * "/channels/:id/messages", "/guilds/*", a RegExp, or one of those with a method. `slow: true` on a request route: the
+ * handler fetches something first (`net.fetchSync`), so the client waits up to 3 s for it instead of 250 ms.
+ */
+export type Route = string | RegExp | { method?: string; path: string | RegExp; slow?: boolean };
 
 /** Paths are without the /api/vN prefix. Headers are never shown to plugins. */
 export interface RequestView {
@@ -175,7 +204,10 @@ export interface Command {
     name: string;
     description: string;
     options?: CommandOption[];
-    /** Text returned is sent as the message; nothing returned sends nothing */
+    /**
+     * Typed as "/name words": the words fill the options in order, the last string option takes the rest. Text returned
+     * is sent as the message; nothing returned sends the text as typed.
+     */
     execute(args: Record<string, unknown>, where: { channelId: string; guildId?: string }): string | { content: string } | void;
 }
 
@@ -186,7 +218,9 @@ export interface Commands {
 export interface DiscordApi {
     /** The signed-in user, or null before the client has one (it arrives with READY) */
     me(): User | null;
-    /** Sent as the signed-in user. The token is added outside JavaScript; plugins never see it. */
+    /** The channel you last typed in: Endcord's best idea of the one you are looking at */
+    currentChannel(): string | null;
+    /** Sent as the signed-in user. Not available on Phoenix yet: the promise is rejected. */
     request(request: { method?: string; path: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
 }
 
@@ -215,4 +249,23 @@ export interface Ui {
     toast(text: string): void;
     /** A pet that walks over Discord's window while the plugin runs */
     pet(spec: PixelPet | OnekoPet): Dispose;
+    /** Puts text on the clipboard */
+    copy(text: string): void;
+    /** Opens an https link, or an app's own link (never a file, a script or a shell location) */
+    open(url: string): void;
+    /** Plays the sound at an https address, volume 0 to 100 */
+    playSound(url: string, volume?: number): void;
+    /** Sets Discord's window title while the plugin runs; "" gives Discord's back */
+    setTitle(title: string): void;
+    /** Holds F1 … F12 back from Discord's window while the plugin runs; throws for another key */
+    blockKey(key: string): Dispose;
+    /** Lays fields over every user object with this id ("@me" for you) Discord receives, and over profiles */
+    overrideUser(user: string, fields: Record<string, unknown>): Dispose;
+    /**
+     * A stand-in hash for a picture at an https address: put it where Discord expects an avatar, banner or badge icon
+     * hash, and the picture loads there. Null for an address that can't be one. Forgotten when the plugin stops.
+     */
+    image(url: string): string | null;
+    /** Called when the plugin's settings button `key` (from `actions`) is pressed */
+    onAction(key: string, handler: () => void): Dispose;
 }

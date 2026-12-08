@@ -154,7 +154,10 @@ fn colours_hidden_in_a_bio_become_its_theme() {
     assert_eq!(out["body"]["premium_type"], 2);
     assert_eq!(profile(&mut engine, "2", json!({ "bio": format!("x{hidden}"), "theme_colors": [5, 6] })), Outcome::Pass, "Nitro colours first");
     set(&mut engine, "fake-profile-themes", "nitroFirst", json!(false));
-    assert_eq!(changed(profile(&mut engine, "2", json!({ "bio": format!("x{hidden}"), "theme_colors": [5, 6] })))["body"]["user_profile"]["theme_colors"], json!([0xff0000, 0x00ff00]));
+    assert_eq!(
+        changed(profile(&mut engine, "2", json!({ "bio": format!("x{hidden}"), "theme_colors": [5, 6] })))["body"]["user_profile"]["theme_colors"],
+        json!([0xff0000, 0x00ff00])
+    );
     no_errors(&host);
 }
 
@@ -177,9 +180,7 @@ fn tone_indicators_are_spelled_out() {
 fn usernames_show_next_to_nicknames() {
     let (mut engine, host) = with(&["show-me-your-name"]);
     event(&mut engine, "READY", json!({ "relationships": [{ "id": "3", "type": 1, "nickname": "Buddy" }] }));
-    let post = |author: Value, nick: Option<&str>| {
-        json!({ "id": "9", "channel_id": "100", "guild_id": "200", "content": "hi", "author": author, "member": { "nick": nick, "roles": [] } })
-    };
+    let post = |author: Value, nick: Option<&str>| json!({ "id": "9", "channel_id": "100", "guild_id": "200", "content": "hi", "author": author, "member": { "nick": nick, "roles": [] } });
     let friend = json!({ "id": "2", "username": "friend", "global_name": "Friend" });
     let nick = |outcome: Outcome| changed(outcome)["member"]["nick"].as_str().unwrap().to_owned();
     assert_eq!(nick(event(&mut engine, "MESSAGE_CREATE", post(friend.clone(), Some("Nicky")))), "friend Nicky");
@@ -273,14 +274,37 @@ fn encrypted_messages_match_endcords_and_read_back() {
 fn links_pretending_to_be_other_sites_are_pointed_out() {
     let (mut engine, host) = with(&["suspicious-links"]);
     let warning = |engine: &mut Engine, content: &str| received(engine, content).map(|out| out[content.len()..].to_owned());
-    assert_eq!(warning(&mut engine, "free nitro https://discord-gift.com/claim").as_deref(), Some("\n-# Suspicious link: discord-gift.com uses the name of discord.com, but it isn't discord.com."));
-    assert_eq!(warning(&mut engine, "https://dlscord.com/x").as_deref(), Some("\n-# Suspicious link: dlscord.com looks like discord.com, but it's a different site."));
-    assert_eq!(warning(&mut engine, "https://xn--dscord-pvf.com").as_deref(), Some("\n-# Suspicious link: xn--dscord-pvf.com is spelled with letters from another alphabet to look like discord.com."));
-    assert_eq!(warning(&mut engine, "https://d\u{456}scord.com").as_deref(), Some("\n-# Suspicious link: d\u{456}scord.com is spelled with letters from another alphabet to look like discord.com."));
-    assert_eq!(warning(&mut engine, "https://discord.com.evil.example/").as_deref(), Some("\n-# Suspicious link: discord.com.evil.example looks like discord.com, but it's a different site."));
-    assert_eq!(warning(&mut engine, "[discord.com](https://evil.example/login)").as_deref(), Some("\n-# Suspicious link: The link says discord.com but goes to evil.example."));
-    assert_eq!(warning(&mut engine, "https://discord.com@evil.example/").as_deref(), Some("\n-# Suspicious link: The link starts with discord.com but goes to evil.example."));
-    for fine in ["https://discord.com/channels/1/2", "https://www.steamgifts.com", "https://discord.ru", "https://finance.example", "no links", "https://github.io/x"] {
+    assert_eq!(
+        warning(&mut engine, "free nitro https://discord-gift.com/claim").as_deref(),
+        Some("\n-# Suspicious link: discord-gift.com uses the name of discord.com, but it isn't discord.com.")
+    );
+    assert_eq!(
+        warning(&mut engine, "https://dlscord.com/x").as_deref(),
+        Some("\n-# Suspicious link: dlscord.com looks like discord.com, but it's a different site.")
+    );
+    assert_eq!(
+        warning(&mut engine, "https://xn--dscord-pvf.com").as_deref(),
+        Some("\n-# Suspicious link: xn--dscord-pvf.com is spelled with letters from another alphabet to look like discord.com.")
+    );
+    assert_eq!(
+        warning(&mut engine, "https://d\u{456}scord.com").as_deref(),
+        Some("\n-# Suspicious link: d\u{456}scord.com is spelled with letters from another alphabet to look like discord.com.")
+    );
+    assert_eq!(
+        warning(&mut engine, "https://discord.com.evil.example/").as_deref(),
+        Some("\n-# Suspicious link: discord.com.evil.example looks like discord.com, but it's a different site.")
+    );
+    assert_eq!(
+        warning(&mut engine, "[discord.com](https://evil.example/login)").as_deref(),
+        Some("\n-# Suspicious link: The link says discord.com but goes to evil.example.")
+    );
+    assert_eq!(
+        warning(&mut engine, "https://discord.com@evil.example/").as_deref(),
+        Some("\n-# Suspicious link: The link starts with discord.com but goes to evil.example.")
+    );
+    for fine in
+        ["https://discord.com/channels/1/2", "https://www.steamgifts.com", "https://discord.ru", "https://finance.example", "no links", "https://github.io/x"]
+    {
         assert_eq!(received(&mut engine, fine), None, "{fine}");
     }
     let two = received(&mut engine, "https://dlscord.com https://paypa1.com https://steamcommunlty.com").unwrap();
@@ -307,7 +331,11 @@ fn global_badges_show_on_profiles_with_their_pictures() {
     let descriptions: Vec<&str> = badges.iter().map(|badge| badge["description"].as_str().unwrap()).collect();
     assert_eq!(descriptions, ["Aero - Aero Contributor", "ReviewDB - Reviewer"], "Endcord's own mods are left out, and a picture must be https");
     let images = host.images();
-    assert_eq!(badges[0]["icon"].as_str().unwrap(), images.iter().find(|(url, _)| url == "https://badges.example/aero.png").unwrap().1, "the picture's stand-in");
+    assert_eq!(
+        badges[0]["icon"].as_str().unwrap(),
+        images.iter().find(|(url, _)| url == "https://badges.example/aero.png").unwrap().1,
+        "the picture's stand-in"
+    );
     assert_eq!(profile(&mut engine, "3", json!({})), Outcome::Pass, "nobody else has any");
     set(&mut engine, "global-badges", "showPrefix", json!(false));
     set(&mut engine, "global-badges", "showSuffix", json!(true));

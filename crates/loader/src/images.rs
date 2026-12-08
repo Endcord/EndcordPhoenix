@@ -84,11 +84,15 @@ pub fn release(plugin: &str) {
 /// The picture an address Phoenix built stands for, if it holds a stand-in
 pub fn target(url: &[u8]) -> Option<String> {
     let mark = MARK.as_bytes();
-    let start = url.windows(mark.len()).position(|window| window == mark)?;
-    let run = url[start..].iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
-    let key = std::str::from_utf8(&url[start..start + run]).ok()?;
     let pictures = PICTURES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    pictures.as_ref()?.get(key).map(|picture| picture.url.clone())
+    let map = pictures.as_ref()?;
+    // A stand-in starts where a hex run does; a real hash can hold the mark too, so each place it shows is tried
+    let starts = (0..url.len().saturating_sub(mark.len() - 1)).filter(|&at| url[at..].starts_with(mark) && (at == 0 || !url[at - 1].is_ascii_hexdigit()));
+    starts.into_iter().find_map(|start| {
+        let run = url[start..].iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
+        let key = std::str::from_utf8(&url[start..start + run]).ok()?;
+        map.get(key).map(|picture| picture.url.clone())
+    })
 }
 
 /// Writes the picture's address over the `String` at `field` (capacity, pointer, length) when it holds a stand-in and
@@ -162,6 +166,11 @@ mod tests {
         let mut field: [usize; 3] = [again.capacity(), again.as_mut_ptr() as usize, again.len()];
         assert!(!unsafe { rewrite_in_place(field.as_mut_ptr() as usize) });
         assert!(target(again.as_slice()).is_none());
+        // After a real hash that happens to hold the mark
+        let key = add("test-rewrite", picture).unwrap();
+        let built = format!("https://cdn.discordapp.com/guilds/1/users/2/avatars/ecec0123/{key}.png");
+        assert_eq!(target(built.as_bytes()).as_deref(), Some(picture));
+        release("test-rewrite");
         _ = (&mut other, &mut again);
     }
 

@@ -131,7 +131,11 @@ fn bare_ids_become_mentions() {
     let (mut engine, host) = with("id-translater");
     let (user, channel, role) = ("123456789012345678", "223456789012345678", "323456789012345678");
     event(&mut engine, "READY", json!({ "user": { "id": "1" }, "users": [{ "id": user, "username": "someone" }], "guilds": [], "private_channels": [] }));
-    event(&mut engine, "GUILD_CREATE", json!({ "id": "200", "channels": [{ "id": channel, "name": "c" }, { "id": "100", "name": "general" }], "roles": [{ "id": role }], "members": [] }));
+    event(
+        &mut engine,
+        "GUILD_CREATE",
+        json!({ "id": "200", "channels": [{ "id": channel, "name": "c" }, { "id": "100", "name": "general" }], "roles": [{ "id": role }], "members": [] }),
+    );
     let text = format!("ask {user} in {channel} or ping {role}, not 423456789012345678 or https://x.com/{user}");
     let out = changed(event(&mut engine, "MESSAGE_CREATE", message("100", Some("200"), friend(), &text)));
     assert_eq!(out["content"], format!("ask <@{user}> in <#{channel}> or ping <@&{role}>, not 423456789012345678 or https://x.com/{user}"));

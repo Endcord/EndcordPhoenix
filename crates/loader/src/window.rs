@@ -157,7 +157,8 @@ pub fn open_link(url: &str) -> bool {
         && scheme.len() > 1
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
         && !scheme.starts_with("ms-")
-        && !["file", "javascript", "vbscript", "data", "shell", "search-ms", "search", "res", "about", "mk", "its", "mhtml", "hcp", "help", "jar"].contains(&scheme);
+        && !["file", "javascript", "vbscript", "data", "shell", "search-ms", "search", "res", "about", "mk", "its", "mhtml", "hcp", "help", "jar"]
+            .contains(&scheme);
     if !app_link || url.len() > 2000 || url.chars().any(char::is_control) {
         return false;
     }

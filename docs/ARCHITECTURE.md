@@ -79,9 +79,20 @@ is kept either way, so resuming the session still works. A replaced or retyped f
 own bytes, borrowed for the one call: Discord's buffers and allocator are never touched.
 
 HTTP requests go through `http.onRequest` the same way (`false` or `null` blocks the request); answers go through
-`http.onResponse`. Paths are without the `/api/vN` prefix: `/channels/123/messages`. (A general HTTP hook is not wired
-up yet; see the roadmap. One request is: `POST /channels/:id/typing`, asked about from the function Phoenix's `typing`
-command calls, `crates/loader/src/typing.rs`.)
+`http.onResponse`. Paths are without the `/api/vN` prefix: `/channels/123/messages`. A general HTTP hook is not wired
+up yet (see the roadmap); what is, each found by its shape and cached per build:
+
+- `POST /channels/:id/typing`, asked about from the function Phoenix's `typing` command calls (`typing.rs`).
+- `POST /channels/:id/messages`, the content: the create-message body's `Serialize` impl, lent the plugins' text for
+  the call; text commands ("/name words") are answered first (`serde_hooks.rs`). A route with `{ slow: true }` makes
+  the client wait up to 3 s instead of 250 ms, for a handler that fetches something with `net.fetchSync`.
+- `@send:VOICE_STATE_UPDATE` (`self_mute`) and `@send:ATTACHMENT` (`filename`) through `gateway.onSend`, from the
+  `Serialize` impls of the voice state update and of a message attachment.
+- `GET /users/:id/profile`, the answer, from the function that parses a profile's body; users' overrides
+  (`ui.overrideUser`, `overrides.rs`) go in first, as on the gateway.
+- Pictures: `ui.image(url)` gives a stand-in hash (hex, `ecec…`, as long as the address); Phoenix builds its avatar,
+  banner or badge address around it, and the media loader's entry (`media/src\loader.rs`) gets the picture's address
+  written over it in the same buffer (`images.rs`). Nothing is allocated on Discord's heap.
 
 **Endcord's own events.** Besides Discord's, plugins can listen to `ENDCORD_USER_ACTION`: the loader puts a small stub
 in front of the Phoenix functions that act for you on relationships, group DMs and leaving a server

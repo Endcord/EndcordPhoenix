@@ -27,7 +27,6 @@ export default definePlugin({
     category: "messages",
     tags: ["Chat", "Utility"],
     settings: {
-        service: { type: "select", default: "google", description: "Translation provider", options: [{ label: "Google Translate", value: "google" }] },
         receivedInput: { type: "string", default: "auto", description: "Language incoming messages are translated from" },
         receivedOutput: { type: "string", default: "en", description: "Language incoming messages are translated to" },
         sentInput: { type: "string", default: "auto", description: "Language your messages are translated from" },
