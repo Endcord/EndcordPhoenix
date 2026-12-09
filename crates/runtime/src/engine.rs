@@ -557,7 +557,7 @@ impl Engine {
         let released =
             self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("release")?.call::<_, ()>(())));
         if let Err(message) = released {
-            self.host.log(id, Level::Error, &format!("what it registered couldn't all be released: {message}"));
+            self.log_error(id, &format!("what it registered couldn't all be released: {message}"));
         }
         drop(vm);
         *self.plugins[index].subscriptions.borrow_mut() = Subscriptions::default();
@@ -584,7 +584,7 @@ impl Engine {
                 self.timed(id, &vm, self.options.budget, call)
             }
         };
-        set.map_err(|message| Error::Plugin { plugin: id.into(), message })
+        set.map_err(|message| Error::Plugin { plugin: id.into(), message: self.redact(id, message) })
     }
 
     /// Runs a gateway event through every intercept, then every listener. A retype ends the intercepts, like a drop,
@@ -697,7 +697,7 @@ impl Engine {
             Ok(reply) => Some(reply),
             Err(message) => {
                 let error = self.plugin_error(&plugin.info.id, name, message);
-                self.host.log(&plugin.info.id, Level::Error, &error.to_string());
+                self.log_error(&plugin.info.id, &error.to_string());
                 None
             }
         }
@@ -705,7 +705,29 @@ impl Engine {
 
     fn plugin_error(&self, id: &str, during: &str, message: String) -> Error {
         let budget = if matches!(during, "load" | "start" | "stop" | "setting") { self.options.start_budget } else { self.options.budget };
-        Error::Plugin { plugin: id.into(), message: self.explain(during, budget, message) }
+        Error::Plugin { plugin: id.into(), message: self.redact(id, self.explain(during, budget, message)) }
+    }
+
+    /// An error line for the plugin, its secret settings cut out
+    fn log_error(&self, id: &str, message: &str) {
+        self.host.log(id, Level::Error, &self.redact(id, message.to_owned()));
+    }
+
+    /// `text` without the values of the plugin's secret settings, which a thrown error can carry like any string
+    fn redact(&self, id: &str, text: String) -> String {
+        let Some(plugin) = self.plugins.iter().find(|plugin| plugin.info.id == id) else { return text };
+        let Some(schema) = plugin.info.settings.as_object() else { return text };
+        let saved: serde_json::Value =
+            self.host.read(id, Area::Settings).and_then(|json| serde_json::from_str(json.trim_start_matches('\u{feff}')).ok()).unwrap_or_default();
+        let mut out = text;
+        for (key, setting) in schema.iter().filter(|(_, setting)| setting.get("secret") == Some(&serde_json::Value::Bool(true))) {
+            for value in [saved.get(key), setting.get("default")].into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                if value.len() >= 4 {
+                    out = out.replace(value, "••••••");
+                }
+            }
+        }
+        out
     }
 
     fn explain(&self, during: &str, budget: Duration, message: String) -> String {
@@ -731,7 +753,7 @@ impl Engine {
             vm.deadline.set(Some(began + allowed));
             if let Err(error) = vm.runtime.execute_pending_job() {
                 let message = error.0.with(|ctx| Err::<(), _>(rquickjs::Error::Exception).catch(&ctx).err().map(|caught| caught.to_string()));
-                self.host.log(id, Level::Error, &self.explain("a promise job", allowed, message.unwrap_or_default()));
+                self.log_error(id, &self.explain("a promise job", allowed, message.unwrap_or_default()));
             }
         }
         vm.deadline.set(None);

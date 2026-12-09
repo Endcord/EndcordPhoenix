@@ -94,6 +94,19 @@ fn storage_has_a_ceiling() {
 }
 
 #[test]
+fn a_secret_in_a_thrown_error_never_reaches_the_log_either() {
+    let (mut engine, host) = engine();
+    let module = r#"export default definePlugin({ name: "T", description: "t", authors: [],
+        settings: { key: { type: "string", default: "sk-test-1234", description: "API key", secret: true } },
+        start(ctx) { setTimeout(() => { throw new Error("bad key " + ctx.settings.key); }, 0); throw new Error("rejected " + ctx.settings.key); } });"#;
+    engine.load("p", module).unwrap();
+    let error = engine.start("p").unwrap_err().to_string();
+    assert!(error.contains("rejected") && !error.contains("sk-test-1234"), "{error}");
+    let lines: Vec<String> = host.logs().into_iter().map(|line| format!("{line:?}")).collect();
+    assert!(lines.iter().all(|line| !line.contains("sk-test-1234")), "{lines:?}");
+}
+
+#[test]
 fn reads_the_definition() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({
