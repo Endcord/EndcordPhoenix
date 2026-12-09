@@ -173,6 +173,8 @@ pub struct Config {
     pub crash_probe: bool,
     /// Saved sets of plugins to switch between: name to the plugin ids that are on in it
     pub plugin_profiles: BTreeMap<String, Vec<String>>,
+    /// A version gone back from, never offered again (a newer one is)
+    pub skip_version: Option<String>,
 }
 
 impl Default for Config {
@@ -189,6 +191,7 @@ impl Default for Config {
             debug_log: false,
             crash_probe: false,
             plugin_profiles: BTreeMap::new(),
+            skip_version: None,
         }
     }
 }

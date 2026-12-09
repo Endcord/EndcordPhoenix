@@ -211,6 +211,9 @@ pub struct Check {
     pub files: Vec<Asset>,
     #[serde(default)]
     pub sums: Option<Asset>,
+    /// The newest release, left alone because it was gone back from
+    #[serde(default)]
+    pub skipped: Option<String>,
     /// Unix milliseconds
     pub checked_at: u64,
     pub problem: Option<String>,
@@ -226,6 +229,7 @@ pub fn compare(current: &str, release: &Release, checked_at: u64) -> Check {
         archive: release.windows_archive().cloned(),
         files: release.files(),
         sums: release.sums().cloned(),
+        skipped: None,
         checked_at,
         problem: None,
     };

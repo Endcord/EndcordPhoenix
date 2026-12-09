@@ -39,7 +39,16 @@ pub fn check(paths: &Paths) -> Check {
             .and_then(|body| serde_json::from_slice::<Release>(&body).map_err(|error| format!("GitHub's answer didn't parse: {error}")))
     };
     let check = match result {
-        Ok(release) => update::compare(current, &release, now_millis()),
+        Ok(release) => {
+            let mut check = update::compare(current, &release, now_millis());
+            let latest = check.latest.as_deref().map(|tag| tag.trim_start_matches('v'));
+            if check.available && latest.is_some() && config.skip_version.as_deref().map(|skip| skip.trim_start_matches('v')) == latest {
+                check.available = false;
+                check.problem = None;
+                check.skipped = check.latest.clone();
+            }
+            check
+        }
         Err(problem) => Check {
             current: current.to_owned(),
             latest: None,
@@ -49,6 +58,7 @@ pub fn check(paths: &Paths) -> Check {
             archive: None,
             files: Vec::new(),
             sums: None,
+            skipped: None,
             checked_at: now_millis(),
             problem: Some(if problem.contains("404") { format!("{repository} has no published release yet") } else { problem }),
         },

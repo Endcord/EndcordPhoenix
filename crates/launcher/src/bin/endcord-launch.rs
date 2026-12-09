@@ -2,7 +2,8 @@
 //! `--plain` starts it without Endcord, `--no-update` skips the update check, `--minimized` is for Start with Windows,
 //! `--dry-run` loads Endcord into a Discord that never runs, and `--exe`, `--dll` and `--home` take paths.
 //! `--check-update` only downloads a newer release, for the Updater page's button. `--reset-guard` turns back on what
-//! the crash guard turned off, on every Discord build.
+//! the crash guard turned off, on every Discord build. `--rollback` puts back the version the last update replaced and
+//! never installs the one it went back from again.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,7 +16,7 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args().skip(1);
     let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only, mut minimized) = (false, false, false, false, false, false);
-    let mut reset_guard = false;
+    let (mut reset_guard, mut roll_back) = (false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
             "--check-update" => check_only = true,
             "--minimized" => minimized = true,
             "--reset-guard" => reset_guard = true,
+            "--rollback" => roll_back = true,
             // Absolute, since Discord runs from its own folder
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
@@ -106,13 +108,26 @@ fn main() -> ExitCode {
         && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
         && installed_copy(&install)
     {
-        if !no_update {
-            look_for_update(&paths);
-        }
-        match endcord_common::update::apply_staged(&paths, &install, env!("CARGO_PKG_VERSION")) {
-            Ok(Some(version)) => println!("updated Endcord to {version}"),
-            Ok(None) => {}
-            Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
+        if roll_back {
+            match endcord_common::update::roll_back(&paths, &install) {
+                Ok(Some(version)) => {
+                    let mut config = Config::load(&paths);
+                    config.skip_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+                    _ = config.save(&paths);
+                    println!("went back to Endcord {version}; {} won't be installed again", env!("CARGO_PKG_VERSION"));
+                }
+                Ok(None) => println!("there's no earlier version to go back to"),
+                Err(error) => eprintln!("couldn't go back: {error}"),
+            }
+        } else {
+            if !no_update {
+                look_for_update(&paths);
+            }
+            match endcord_common::update::apply_staged(&paths, &install, env!("CARGO_PKG_VERSION")) {
+                Ok(Some(version)) => println!("updated Endcord to {version}"),
+                Ok(None) => {}
+                Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
+            }
         }
     }
     let Some(dll) = dll.or_else(bundled_dll) else {

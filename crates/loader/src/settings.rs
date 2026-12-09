@@ -588,6 +588,21 @@ pub(crate) fn check_updates() {
     });
 }
 
+/// Goes back to the version the last update replaced: the launcher puts its files back and restarts Discord on it
+pub(crate) fn roll_back() {
+    if RELAUNCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mut args: Vec<std::ffi::OsString> = vec!["--rollback".into(), "--restart".into()];
+    if let Ok(discord) = std::env::current_exe() {
+        args.push("--exe".into());
+        args.push(discord.into());
+    }
+    if !spawn_launcher(args, "going back to the previous version") {
+        RELAUNCHING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Starts the `endcord-launch.exe` beside the DLL with `args` and `--home`, windowless and outside Discord's process group
 /// and job, so it outlives the Discord it may close
 fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {

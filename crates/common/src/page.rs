@@ -272,6 +272,8 @@ pub enum Action {
     InstallFromLink,
     /// Put back the snapshot taken at this time
     RestoreSnapshot(u64),
+    /// Go back to the version the last update replaced, and restart Discord on it
+    RollBack,
     /// Save the plugins that are on now as a new profile
     SaveProfile,
     /// Turn on exactly the plugins of this profile
@@ -351,6 +353,8 @@ pub enum Effect {
     Dropper,
     /// Download the plugin whose https link is on the clipboard into the plugins folder
     InstallFromLink,
+    /// Run `endcord-launch --rollback --restart`
+    RollBack,
     /// A plugin's unsaved changes were written. Once it has them, send it `then` (one of its buttons) or `saved`.
     Saved {
         plugin: String,
@@ -1856,6 +1860,16 @@ fn updater(paths: &Paths, version: &str) -> Page {
     if let Some(staged) = update::staged(paths).filter(|staged| update::is_newer(&staged.version, version)) {
         updates.note(format!("v{} installs when Discord restarts", staged.version));
     }
+    if let Some(skipped) = update::load_check(paths).and_then(|check| check.skipped) {
+        updates.note(format!("{skipped} is skipped since you went back from it. A newer release installs as usual."));
+    }
+    if let Some(previous) = update::previous(paths) {
+        updates.button(
+            format!("Go back to v{}", previous.version),
+            "If this version broke something. Discord restarts on it.",
+            button("Go back", Action::RollBack),
+        );
+    }
     Page { header, blocks: vec![Block::Section(updates)] }
 }
 
@@ -2001,6 +2015,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             config.save(paths).map(|()| None)
         }
         Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
+        Action::RollBack if on => Ok(Some(Effect::RollBack)),
         Action::UseProfile(name) if on => {
             _ = crate::snapshot::take(paths, "profile", now_millis());
             let mut config = Config::load(paths);
@@ -2126,6 +2141,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::TurnBackOn
         | Action::InstallFromLink
         | Action::RestoreSnapshot(_)
+        | Action::RollBack
         | Action::SaveProfile
         | Action::UseProfile(_)
         | Action::ForgetProfile(_)
@@ -2856,6 +2872,26 @@ mod tests {
     }
 
     #[test]
+    fn the_updater_offers_to_go_back_after_an_update() {
+        let paths = scratch("go-back");
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("endcord.dll"), b"old").unwrap();
+        let has_go_back = |paths: &Paths| {
+            build(paths, "updates", &Catalog::new(), "0.2.0", &View::default())
+                .controls()
+                .iter()
+                .any(|control| matches!(control, Control::Button(Action::RollBack)))
+        };
+        assert!(!has_go_back(&paths));
+        update::stage(&paths, &[("endcord.dll".into(), b"new".to_vec())], "0.2.0", 1).unwrap();
+        update::apply_staged(&paths, &install, "0.1.0").unwrap();
+        assert!(has_go_back(&paths));
+        assert_eq!(act(&paths, &Action::RollBack, true, &mut View::default()).unwrap(), Some(Effect::RollBack));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn a_profile_brings_back_exactly_its_plugins() {
         let paths = scratch("profiles");
         let mut view = View::default();
@@ -3369,6 +3405,7 @@ mod tests {
             archive: None,
             files: Vec::new(),
             sums: None,
+            skipped: None,
             checked_at: now_millis(),
             problem: None,
         };
