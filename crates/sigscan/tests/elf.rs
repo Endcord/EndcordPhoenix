@@ -32,6 +32,14 @@ fn check_functions(image: &Image<'_>) {
 }
 
 #[test]
+fn a_read_too_long_for_any_section_is_none_not_a_panic() {
+    let bytes = x86().file();
+    let image = Image::parse(&bytes, Layout::File).unwrap();
+    assert_eq!(image.read(TEXT, usize::MAX), None);
+    assert_eq!(image.read(TEXT + 1, usize::MAX - 1), None);
+}
+
+#[test]
 fn a_pie_reads_from_its_section_headers() {
     let bytes = x86().file();
     let image = Image::parse(&bytes, Layout::File).unwrap();

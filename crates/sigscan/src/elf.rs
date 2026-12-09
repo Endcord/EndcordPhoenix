@@ -88,6 +88,10 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
             };
             let data = data.ok_or(Error::Truncated("segment data"))?;
             let characteristics = characteristics(segment.flags & PF_X != 0, segment.flags & PF_W != 0);
+            // A section that would run past 4 GiB of RVAs makes every `rva + offset` overflow, so it's left out
+            if u32::try_from(data.len()).ok().and_then(|len| at.checked_add(len)).is_none() {
+                continue;
+            }
             sections.push(Section { name: format!("segment {index}"), rva: at, data, characteristics });
         }
     }
@@ -181,6 +185,10 @@ fn section_headers(bytes: &[u8], shoff: u64, base: u64) -> Result<Vec<Section<'_
         };
         let name = names.and_then(|names| names.get(name..)).and_then(|names| names.split(|&byte| byte == 0).next()).unwrap_or_default();
         let characteristics = characteristics(flags & SHF_EXECINSTR != 0, flags & SHF_WRITE != 0);
+        // A section that would run past 4 GiB of RVAs makes every `rva + offset` overflow, so it's left out
+        if u32::try_from(data.len()).ok().and_then(|len| rva.checked_add(len)).is_none() {
+            continue;
+        }
         sections.push(Section { name: String::from_utf8_lossy(name).into_owned(), rva, data, characteristics });
     }
     Ok(sections)

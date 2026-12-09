@@ -246,7 +246,7 @@ impl<'a> Image<'a> {
     pub fn read(&self, rva: u32, length: usize) -> Option<&'a [u8]> {
         let section = self.sections.iter().find(|section| section.contains(rva))?;
         let at = (rva - section.rva) as usize;
-        section.data.get(at..at + length)
+        section.data.get(at..at.checked_add(length)?)
     }
 
     /// The bytes from `rva` to the end of its section

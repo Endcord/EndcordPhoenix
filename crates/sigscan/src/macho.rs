@@ -131,6 +131,10 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         let data = data.ok_or(Error::Truncated("section data"))?;
         let name = format!("{},{}", name(&header[16..32]), name(&header[..16]));
         let code = flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
+        // A section that would run past 4 GiB of RVAs makes every `rva + offset` overflow, so it's left out
+        if u32::try_from(data.len()).ok().and_then(|len| at.checked_add(len)).is_none() {
+            continue;
+        }
         sections.push(Section { name, rva: at, data, characteristics: characteristics(code, segments[segment].protection & VM_PROT_WRITE != 0) });
     }
 
