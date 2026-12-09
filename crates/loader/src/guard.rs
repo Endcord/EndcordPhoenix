@@ -457,8 +457,8 @@ mod tests {
 
     use super::*;
 
-    /// Entry points and exception handlers, which belong to no feature
-    const OUTSIDE: [&str; 5] = ["endcord_init", "DllMain", "crash_probe", "visit", "constructor"];
+    /// Entry points, the exit handler and exception handlers, which belong to no feature
+    const OUTSIDE: [&str; 6] = ["endcord_init", "DllMain", "crash_probe", "visit", "constructor", "normal_exit"];
 
     /// The name a line defines as an `extern "…" fn`, not a function pointer type
     fn extern_fn(line: &str) -> Option<&str> {
