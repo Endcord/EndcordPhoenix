@@ -106,9 +106,12 @@ a Mach-O with chained fixups. No real Discord build for these platforms has been
   trampoline and `com.apple.security.cs.disable-executable-page-protection` to patch signed code.
 - AArch64: `hook::aarch64` plans the 16-byte `LDR X16, #8; BR X16; address` patch and relocates the four instructions it
   covers (B, BL, B.cond, CBZ, CBNZ, TBZ, TBNZ, ADR, ADRP and literal loads rewritten to absolute forms through X16 or
-  X17), tested on hand-encoded code. No backend installs it: that still needs an instruction cache flush, MAP_JIT and
-  `pthread_jit_write_protect_np` on Apple silicon, and a way past code signing on iOS. `Hook::install` returns
-  `Error::Unsupported` there.
+  X17), tested on hand-encoded code. The same `unix.rs` installs it: the trampoline can be anywhere since every jump is
+  absolute, the instruction cache is flushed after each write (`sys_icache_invalidate` on Apple, `DC CVAU`/`IC IVAU`
+  on Linux), and the page size comes from the system, since Apple silicon uses 16 KiB pages and ARM Linux may use 16
+  or 64. A hardened Discord would still need MAP_JIT and `pthread_jit_write_protect_np` for the trampoline, and iOS
+  allows no new executable memory at all, so an install fails there with `Error::Memory`.
+- Windows on ARM: `Hook::install` returns `Error::Unsupported`.
 
-The unix backend type-checks for Linux and macOS but has only run in CI, where `tests/install.rs` hooks a hand-written
-function on Linux x86-64.
+The unix backend type-checks for every target above but has only run in CI: `tests/install.rs` hooks a hand-written
+function on Linux x86-64, and `tests/install_aarch64.rs` one on the Apple silicon macOS runner.
