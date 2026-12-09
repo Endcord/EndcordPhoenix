@@ -42,6 +42,19 @@ pub fn spawn(preload: &Preload) -> Result<Child, Error> {
     command.spawn().map_err(|error| Error::Start(error.to_string()))
 }
 
+/// Processes running `exe`, found through `/proc` on Linux. Elsewhere there's no cheap way to ask, so none are found.
+pub fn running(exe: &Path) -> Vec<u32> {
+    let Ok(wanted) = exe.canonicalize() else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            (std::fs::read_link(entry.path().join("exe")).ok()? == wanted).then_some(pid)
+        })
+        .collect()
+}
+
 /// The status the loader in `child` writes, once it has. None when Discord exits first or `timeout` passes.
 pub fn wait_for_status(paths: &Paths, child: &mut Child, timeout: Duration) -> Option<Status> {
     let deadline = Instant::now() + timeout;
@@ -55,4 +68,13 @@ pub fn wait_for_status(paths: &Paths, child: &mut Child, timeout: Duration) -> O
         std::thread::sleep(Duration::from_millis(100));
     }
     None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn this_process_is_found_running_its_executable() {
+        let pids = super::running(&std::env::current_exe().unwrap());
+        assert!(pids.contains(&std::process::id()), "{pids:?}");
+    }
 }

@@ -174,7 +174,7 @@ fn main() -> ExitCode {
 #[cfg(unix)]
 fn main() -> ExitCode {
     use endcord_common::{Config, LOADER_FILE, Paths, REPORT_ONLY};
-    use endcord_launcher::{HARDENED_RUNTIME, Preload, bundled_dll, spawn, wait_for_status};
+    use endcord_launcher::{HARDENED_RUNTIME, Preload, bundled_dll, running, spawn, wait_for_status};
 
     let mut args = std::env::args().skip(1);
     let mut plain = false;
@@ -210,6 +210,12 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         };
+    }
+    // A second Discord would hand over to the first and quit, so Endcord would never be in it
+    let others = running(&exe);
+    if !others.is_empty() {
+        eprintln!("Discord Phoenix is already running (pid {others:?}); close it first");
+        return ExitCode::from(1);
     }
     let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
     match Config::seed_if_missing(&paths) {

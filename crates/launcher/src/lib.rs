@@ -15,7 +15,7 @@ pub mod updater;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{HARDENED_RUNTIME, Preload, spawn, wait_for_status};
+pub use unix::{HARDENED_RUNTIME, Preload, running, spawn, wait_for_status};
 #[cfg(windows)]
 pub use windows::{launch, minimize_when_shown, running, stop};
 
