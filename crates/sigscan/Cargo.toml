@@ -15,3 +15,8 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
+
+# Every unsafe block says why it holds
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
