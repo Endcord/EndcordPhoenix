@@ -166,10 +166,12 @@ static LOCATION: Location = Location { file: b"endcord/native_page.rs".as_ptr(),
 
 /// The box an `Rc<dyn Fn>` points at: counts, then the value (the control's index). Each switch and button callback
 /// gets one of ours, never freed because its counts start high, with a vtable calling [`on_switch`] or [`on_button`].
+/// Discord's clones and drops write the counts through a shared pointer, so they are atomics: same layout as `usize`,
+/// and writable behind `&`.
 #[repr(C)]
 struct RcBox {
-    strong: usize,
-    weak: usize,
+    strong: AtomicUsize,
+    weak: AtomicUsize,
     control: usize,
 }
 
@@ -198,6 +200,9 @@ type New = unsafe extern "win64" fn(*mut u8) -> *mut u8;
 type ButtonNew = unsafe extern "win64" fn(*mut u8, *const u8, usize, *mut u8) -> *mut u8;
 type ThemeOf = unsafe extern "win64" fn(*mut u8) -> *const u8;
 
+/// Discord's gpui builders. [`prepare`] only fills this in once each address holds the exact code measured
+/// (`native_map::holds`), so the signature its type spells out and the sizes and offsets in `native_map` are the ones
+/// it uses. They are UI code: call them on Discord's UI thread, inside a render or an event it dispatches.
 struct Builders {
     div: Div,
     flex: Step,
@@ -299,43 +304,47 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
     }
     let (call_site, mapper) = map.selected_call.ok_or("the sidebar's selection call wasn't found on this build")?;
     let base = image.image_base as usize;
-    let at = |index: usize| base + rvas[index] as usize;
-    // SAFETY: each address was just checked to start the function measured, whose signature the type spells out.
+    let at = |name: &str| match native_map::BUILDERS.iter().position(|builder| builder.name == name) {
+        Some(index) => Ok(base + rvas[index] as usize),
+        None => Err(format!("no builder named {name}")),
+    };
+    // SAFETY: each address is the builder of that name, just checked to hold the code measured, whose signature the
+    // type spells out.
     let builders = unsafe {
         Builders {
-            div: std::mem::transmute::<usize, Div>(at(0)),
-            flex: std::mem::transmute::<usize, Step>(at(1)),
-            flex_col: std::mem::transmute::<usize, Step>(at(2)),
-            gap: std::mem::transmute::<usize, Gap>(at(3)),
-            push_child: std::mem::transmute::<usize, Push>(at(4)),
-            div_into_any: std::mem::transmute::<usize, IntoAny>(at(5)),
-            shared_string: std::mem::transmute::<usize, MakeString>(at(6)),
-            text_new: std::mem::transmute::<usize, TextNew>(at(7)),
-            text_into_any: std::mem::transmute::<usize, IntoAny>(at(8)),
-            switch_new: std::mem::transmute::<usize, SwitchNew>(at(9)),
-            switch_label: std::mem::transmute::<usize, WithText>(at(10)),
-            switch_description: std::mem::transmute::<usize, WithText>(at(11)),
-            switch_into_any: std::mem::transmute::<usize, IntoAny>(at(12)),
-            app_notify: std::mem::transmute::<usize, Notify>(at(13)),
-            style_of: std::mem::transmute::<usize, StyleOf>(at(14)),
-            card_new: std::mem::transmute::<usize, New>(at(15)),
-            card_push: std::mem::transmute::<usize, Push>(at(16)),
-            card_into_any: std::mem::transmute::<usize, IntoAny>(at(17)),
-            divider_new: std::mem::transmute::<usize, New>(at(18)),
-            divider_into_any: std::mem::transmute::<usize, IntoAny>(at(19)),
-            button_new: std::mem::transmute::<usize, ButtonNew>(at(20)),
-            button_prepare: std::mem::transmute::<usize, Step>(at(21)),
-            button_into_any: std::mem::transmute::<usize, IntoAny>(at(22)),
-            clickable_new: std::mem::transmute::<usize, ButtonNew>(at(23)),
-            clickable_into_any: std::mem::transmute::<usize, IntoAny>(at(24)),
-            icon_into_any: std::mem::transmute::<usize, IntoAny>(at(25)),
-            theme_of: std::mem::transmute::<usize, ThemeOf>(at(26)),
-            interactivity_of: std::mem::transmute::<usize, StyleOf>(at(27)),
+            div: std::mem::transmute::<usize, Div>(at("div")?),
+            flex: std::mem::transmute::<usize, Step>(at("flex")?),
+            flex_col: std::mem::transmute::<usize, Step>(at("flex_col")?),
+            gap: std::mem::transmute::<usize, Gap>(at("gap")?),
+            push_child: std::mem::transmute::<usize, Push>(at("push_child")?),
+            div_into_any: std::mem::transmute::<usize, IntoAny>(at("div_into_any")?),
+            shared_string: std::mem::transmute::<usize, MakeString>(at("shared_string")?),
+            text_new: std::mem::transmute::<usize, TextNew>(at("text_new")?),
+            text_into_any: std::mem::transmute::<usize, IntoAny>(at("text_into_any")?),
+            switch_new: std::mem::transmute::<usize, SwitchNew>(at("switch_new")?),
+            switch_label: std::mem::transmute::<usize, WithText>(at("switch_label")?),
+            switch_description: std::mem::transmute::<usize, WithText>(at("switch_description")?),
+            switch_into_any: std::mem::transmute::<usize, IntoAny>(at("switch_into_any")?),
+            app_notify: std::mem::transmute::<usize, Notify>(at("app_notify")?),
+            style_of: std::mem::transmute::<usize, StyleOf>(at("style_of")?),
+            card_new: std::mem::transmute::<usize, New>(at("card_new")?),
+            card_push: std::mem::transmute::<usize, Push>(at("card_push")?),
+            card_into_any: std::mem::transmute::<usize, IntoAny>(at("card_into_any")?),
+            divider_new: std::mem::transmute::<usize, New>(at("divider_new")?),
+            divider_into_any: std::mem::transmute::<usize, IntoAny>(at("divider_into_any")?),
+            button_new: std::mem::transmute::<usize, ButtonNew>(at("button_new")?),
+            button_prepare: std::mem::transmute::<usize, Step>(at("button_prepare")?),
+            button_into_any: std::mem::transmute::<usize, IntoAny>(at("button_into_any")?),
+            clickable_new: std::mem::transmute::<usize, ButtonNew>(at("clickable_new")?),
+            clickable_into_any: std::mem::transmute::<usize, IntoAny>(at("clickable_into_any")?),
+            icon_into_any: std::mem::transmute::<usize, IntoAny>(at("icon_into_any")?),
+            theme_of: std::mem::transmute::<usize, ThemeOf>(at("theme_of")?),
+            interactivity_of: std::mem::transmute::<usize, StyleOf>(at("interactivity_of")?),
         }
     };
 
     // The callback boxes, element ids and vtables live for the process.
-    let boxes: Vec<RcBox> = (0..MAX_CONTROLS).map(|control| RcBox { strong: 1 << 48, weak: 1 << 48, control }).collect();
+    let boxes: Vec<RcBox> = (0..MAX_CONTROLS).map(|control| RcBox { strong: AtomicUsize::new(1 << 48), weak: AtomicUsize::new(1 << 48), control }).collect();
     _ = BOXES.set(Box::leak(boxes.into_boxed_slice()));
     _ = CONTROL_IDS.set((0..MAX_CONTROLS).map(|control| &*Box::leak(format!("endcord-row-{control}").into_boxed_str())).collect());
     let vtable = |call: usize| FnVtable([0, std::mem::size_of::<usize>(), std::mem::align_of::<usize>(), call, call, call]);
@@ -343,23 +352,31 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
     _ = BUTTON_VTABLE.set(vtable(on_button as *const () as usize));
 
     // Redirect the sidebar's selection mapping through a stub near the image: `mov rax, imm64; jmp rax`.
-    let stub = unsafe { alloc_near(base, 0x1000) }.ok_or("no room near the image for the highlight stub")?;
     let mut code = vec![0x48, 0xB8];
     code.extend_from_slice(&(selected_detour as *const () as usize).to_le_bytes());
     code.extend_from_slice(&[0xFF, 0xE0]);
-    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len()) };
-    let mut old: PAGE_PROTECTION_FLAGS = 0;
-    if unsafe { VirtualProtect(stub as *const _, 0x1000, PAGE_EXECUTE_READ, &mut old) } == 0 {
-        return Err("the highlight stub couldn't be made executable".into());
-    }
+    // SAFETY: alloc_near only reserves fresh memory. The 12-byte stub fits its 0x1000 read-write bytes, and nothing
+    // runs in the page before the call below is redirected to it.
+    let stub = unsafe {
+        let stub = alloc_near(base, 0x1000).ok_or("no room near the image for the highlight stub")?;
+        std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len());
+        let mut old: PAGE_PROTECTION_FLAGS = 0;
+        if VirtualProtect(stub as *const _, 0x1000, PAGE_EXECUTE_READ, &mut old) == 0 {
+            return Err("the highlight stub couldn't be made executable".into());
+        }
+        stub
+    };
     let site = base + call_site as usize;
-    let current = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
+    // Read through the image, so a call site past the end of its section is refused rather than read
+    let current = image.read(call_site, 5).ok_or("the selection call is outside Discord's code")?;
     let rel = i32::from_le_bytes([current[1], current[2], current[3], current[4]]);
     if current[0] != 0xE8 || (call_site as i64 + 5 + rel as i64) != mapper as i64 {
         return Err("the selection call isn't the instruction mapped".into());
     }
     SELECTED_ORIGINAL.store(base + mapper as usize, Ordering::SeqCst);
     let new_rel = crate::settings::displacement(stub, site + 5).ok_or("the highlight stub is out of the call's reach")?;
+    // SAFETY: `site` was just read back as the call measured, inside the image. Init runs before Discord's main thread,
+    // so nothing executes the call while its displacement changes.
     unsafe { patch_code(site + 1, &new_rel.to_le_bytes()) }.map_err(|()| "couldn't redirect the selection call".to_owned())?;
 
     _ = BUILDERS.set(builders);
@@ -421,8 +438,12 @@ unsafe extern "win64" fn selected_detour(section: u32) -> u32 {
     if let Some(index) = open_entry() {
         return FIRST_ID.load(Ordering::Relaxed) as u32 + index as u32;
     }
-    let original: Selected = unsafe { std::mem::transmute(SELECTED_ORIGINAL.load(Ordering::Relaxed)) };
-    unsafe { original(section) }
+    // SAFETY: `prepare` stores the mapper the call went to before redirecting the call here, and checked that call
+    // targets it, so it is a `Selected`.
+    unsafe {
+        let original: Selected = std::mem::transmute(SELECTED_ORIGINAL.load(Ordering::Relaxed));
+        original(section)
+    }
 }
 
 /// The page title for the content header, while our page is open
@@ -438,6 +459,7 @@ pub fn title() -> Option<&'static str> {
 pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
     let _scope = guard::enter(Feature::SettingsPage);
     // A panic must not unwind into Discord: Discord's own (empty) section draws instead
+    // SAFETY: the caller's promise, passed on unchanged.
     std::panic::catch_unwind(|| unsafe { draw_page(out, cx) }).ok().flatten()
 }
 
@@ -451,24 +473,29 @@ unsafe fn draw_page(out: usize, cx: usize) -> Option<usize> {
     if out == 0 {
         return None;
     }
-    if cx != 0 && unsafe { crate::settings::readable(cx, 16) } {
-        ENTITY_INDEX.store(unsafe { std::ptr::read_unaligned((cx + 8) as *const u32) }, Ordering::Relaxed);
-        ENTITY_VERSION.store(unsafe { std::ptr::read_unaligned((cx + 12) as *const u32) }, Ordering::Relaxed);
-        ENTITY_SEEN.store(true, Ordering::Relaxed);
-    }
+    // SAFETY: every read follows a readable() check on the same bytes.
+    let app = unsafe {
+        if cx != 0 && crate::settings::readable(cx, 16) {
+            ENTITY_INDEX.store(std::ptr::read_unaligned((cx + 8) as *const u32), Ordering::Relaxed);
+            ENTITY_VERSION.store(std::ptr::read_unaligned((cx + 12) as *const u32), Ordering::Relaxed);
+            ENTITY_SEEN.store(true, Ordering::Relaxed);
+        }
+        if cx != 0 && crate::settings::readable(cx, 8) { std::ptr::read_unaligned(cx as *const usize) } else { 0 }
+    };
     let page = current_page(index)?;
-    let app = if cx != 0 && unsafe { crate::settings::readable(cx, 8) } { unsafe { std::ptr::read_unaligned(cx as *const usize) } } else { 0 };
     if app != 0 {
         APP.store(app, Ordering::Relaxed);
         // Drawing happens with the App borrowed: a RefCell's flag, just before the App, reads -1 now.
-        if !APP_CELL_SEEN.load(Ordering::Relaxed)
-            && unsafe { crate::settings::readable(app - 8, 8) }
-            && unsafe { std::ptr::read_unaligned((app - 8) as *const isize) } == -1
-        {
-            APP_CELL_SEEN.store(true, Ordering::Relaxed);
+        if !APP_CELL_SEEN.load(Ordering::Relaxed) {
+            // SAFETY: the flag is read only after readable() on its 8 bytes.
+            let borrowed = unsafe { crate::settings::readable(app.wrapping_sub(8), 8) && std::ptr::read_unaligned((app - 8) as *const isize) == -1 };
+            if borrowed {
+                APP_CELL_SEEN.store(true, Ordering::Relaxed);
+            }
         }
     }
     let ui = Ui { b: builders, next: 0, app };
+    // SAFETY: on the UI thread in a render, as the caller promised, and `out` is the view's element slot.
     unsafe { ui.page(&page, out as *mut u8) };
     Some(out)
 }
@@ -492,6 +519,7 @@ fn current_page(index: usize) -> Option<Page> {
 /// # Safety
 /// `style` is a live `StyleRefinement` and `offset` one of `native_map::style`'s fields, of `T`'s size.
 unsafe fn set<T>(style: *mut u8, offset: usize, value: T) {
+    // SAFETY: the caller's promise puts the write inside the refinement, and write_unaligned needs no alignment.
     unsafe { std::ptr::write_unaligned(style.add(offset) as *mut T, value) };
 }
 
@@ -509,6 +537,7 @@ fn pixels(value: f32) -> u64 {
 /// As [`set`].
 unsafe fn pad(style: *mut u8, value: f32) {
     for side in 0..4 {
+        // SAFETY: PADDING holds four 8-byte lengths, one per side.
         unsafe { set(style, style::PADDING + side * 8, pixels(value)) };
     }
 }
@@ -518,6 +547,7 @@ unsafe fn pad(style: *mut u8, value: f32) {
 /// # Safety
 /// As [`set`].
 unsafe fn share(style: *mut u8) {
+    // SAFETY: each is a measured field written at its own size: two `{tag, f32}` options and two 8-byte lengths.
     unsafe {
         set(style, style::FLEX_GROW, some(1.0));
         set(style, style::FLEX_SHRINK, some(1.0));
@@ -527,7 +557,11 @@ unsafe fn share(style: *mut u8) {
 }
 
 /// [`share`], but never narrower than `min` pixels, so a long button next to it can't squeeze the text into a sliver
+///
+/// # Safety
+/// As [`set`].
 unsafe fn share_at_least(style: *mut u8, min: f32) {
+    // SAFETY: the caller's style, and MIN_WIDTH is an 8-byte length.
     unsafe {
         share(style);
         set(style, style::MIN_WIDTH, pixels(min));
@@ -539,6 +573,7 @@ unsafe fn share_at_least(style: *mut u8, min: f32) {
 /// # Safety
 /// As [`set`].
 unsafe fn color(style: *mut u8, [h, s, l]: [f32; 3]) {
+    // SAFETY: TEXT_COLOR is an option's u32 tag followed by four f32s.
     unsafe {
         set(style, style::TEXT_COLOR, 1u32);
         set(style, style::TEXT_COLOR + 4, [h, s, l, 1.0f32]);
@@ -565,6 +600,11 @@ fn tone_color(tone: Tone) -> Option<[f32; 3]> {
 
 /// Builds one page. Controls (switches and buttons) are numbered in the order they are drawn, which is the order
 /// [`Page::controls`] lists them, so a callback finds its action by that number.
+///
+/// # Safety
+/// Every method calls the [`Builders`] and writes into what they make, so all of them may only run on Discord's UI
+/// thread inside a render, as [`draw`] does. Each builder writes into a fresh [`Buf`] of at least its measured size, and
+/// a style pointer always points into a value built here that is still alive, at a field `native_map::style` measured.
 struct Ui<'b> {
     b: &'b Builders,
     next: usize,
@@ -578,6 +618,7 @@ impl Ui<'_> {
     /// # Safety
     /// On Discord's UI thread inside a render, with `out` a 0x20-byte element slot.
     unsafe fn page(mut self, page: &Page, out: *mut u8) {
+        // SAFETY: as the caller promised. Every child pushed was built by this Ui, and the root moves into `out`.
         unsafe {
             let mut root = self.column(PAGE_GAP);
             let mut header = self.header(&page.header);
@@ -598,6 +639,7 @@ impl Ui<'_> {
     /// The top card: title, the lines under it and its buttons, then the counts. One or two buttons sit on the right.
     /// More go on their own line under the title, since a long row would crush it.
     unsafe fn header(&mut self, header: &Header) -> Element {
+        // SAFETY: per [`Ui`]; the one direct write is `share_at_least` on the left column built here.
         unsafe {
             let beside = !header.buttons.is_empty() && header.buttons.len() <= 2;
             let mut left = self.column(4.0);
@@ -634,6 +676,7 @@ impl Ui<'_> {
 
     /// A row of buttons that keeps its width, or flows onto more lines with `wrap`
     unsafe fn buttons(&mut self, buttons: &[PageButton], wrap: bool) -> Element {
+        // SAFETY: per [`Ui`]; WRAP is a byte and FLEX_SHRINK an option, both fields of the row's own style.
         unsafe {
             let mut row = self.row(8.0, true);
             let style = self.style(&mut row);
@@ -653,6 +696,7 @@ impl Ui<'_> {
 
     /// A small title over something, 8 px apart
     unsafe fn titled(&mut self, title: &str, body: Element) -> Element {
+        // SAFETY: per [`Ui`]; only builder calls, with `body` moved into the column.
         unsafe {
             let mut column = self.column(SECTION_GAP);
             if !title.is_empty() {
@@ -665,6 +709,7 @@ impl Ui<'_> {
 
     /// A section's small title over a card of its items, dividers between them
     unsafe fn section(&mut self, section: &Section) -> Element {
+        // SAFETY: per [`Ui`]; only builder calls.
         unsafe {
             let mut items = Vec::with_capacity(section.items.len());
             for item in &section.items {
@@ -678,6 +723,7 @@ impl Ui<'_> {
     /// Equal-width cards, `columns` to a row, with empty space filling a short last row. An open popup draws in its
     /// card's row over the rows below, and the cards behind it are dimmed.
     unsafe fn grid(&mut self, grid: &Grid) -> Element {
+        // SAFETY: per [`Ui`]; spacers get `share`, and the rows column its DIRECTION byte and bottom padding (PADDING + 16).
         unsafe {
             let columns = grid.columns.max(1);
             let dim = grid.popup.is_some();
@@ -723,6 +769,8 @@ impl Ui<'_> {
     /// A plugin's settings as a panel over the cards, positioned absolutely under the cards' title line, centred, and
     /// blocking the mouse
     unsafe fn popup(&mut self, popup: &Popup) -> Element {
+        // SAFETY: per [`Ui`]. HITBOX_BEHAVIOR is the byte Discord's layers set in what `interactivity_of` returns, checked at
+        // HITBOX_SITE on this build. The other writes are fields of rows built here.
         unsafe {
             let mut head = self.row(12.0, true);
             let mut titles = self.column(2.0);
@@ -764,6 +812,7 @@ impl Ui<'_> {
 
     /// One grid card taking its share of the row, dimmed while a popup is open over the grid
     unsafe fn grid_card(&mut self, card: &PageCard, dim: bool) -> Element {
+        // SAFETY: per [`Ui`]; the direct writes are `share`, WRAP and FLEX_SHRINK on rows built here.
         unsafe {
             match card {
                 PageCard::Plugin { name, description, on, tags, settings, .. } => {
@@ -813,6 +862,7 @@ impl Ui<'_> {
 
     /// A small title over a card of buttons that wrap onto more lines
     unsafe fn actions(&mut self, title: &str, buttons: &[PageButton]) -> Element {
+        // SAFETY: per [`Ui`]; only builder calls.
         unsafe {
             let row = self.buttons(buttons, true);
             let card = self.card(vec![row], Look::default());
@@ -821,6 +871,7 @@ impl Ui<'_> {
     }
 
     unsafe fn item(&mut self, item: &Item) -> Option<Element> {
+        // SAFETY: per [`Ui`]; every direct write is a flex or size field of a row or column built in the same arm.
         unsafe {
             match item {
                 Item::Switch { label, description, on, icon, .. } => {
@@ -982,6 +1033,7 @@ impl Ui<'_> {
 
     /// Not in a card: the search box across the page, then its drop-downs in equal shares, each opening under its field
     unsafe fn search_block(&mut self, search: &Search, dropdowns: &[Dropdown]) -> Element {
+        // SAFETY: per [`Ui`]; only builder calls and `share` on spacers built here.
         unsafe {
             let mut column = self.column(8.0);
             let field = self.search(search);
@@ -1018,6 +1070,7 @@ impl Ui<'_> {
 
     /// `element` in a box `width` wide that keeps its width
     unsafe fn fixed(&self, width: f32, element: Element) -> Element {
+        // SAFETY: per [`Ui`]; SIZE is the width and FLEX_SHRINK an option, both on the wrapper's own style.
         unsafe {
             let mut wrapper = self.row(0.0, false);
             let style = self.style(&mut wrapper);
@@ -1030,6 +1083,7 @@ impl Ui<'_> {
 
     /// `element` in a box taking an equal share of its row
     unsafe fn shared(&self, element: Element) -> Element {
+        // SAFETY: per [`Ui`]; `share` writes the wrapper's own style.
         unsafe {
             let mut wrapper = self.row(0.0, false);
             share(self.style(&mut wrapper));
@@ -1040,6 +1094,7 @@ impl Ui<'_> {
 
     /// The pick (or a faint placeholder) and a chevron. A click toggles the choices. Fills its box.
     unsafe fn dropdown_field(&mut self, dropdown: &Dropdown) -> Element {
+        // SAFETY: per [`Ui`]; `share` writes the text column's own style.
         unsafe {
             let mut text = self.column(0.0);
             share(self.style(&mut text));
@@ -1057,6 +1112,7 @@ impl Ui<'_> {
     /// The choices in a rounded list, picked ones tinted in the brand colour and checked. A searchable one has its search
     /// on top and a count of further matches at the bottom.
     unsafe fn dropdown_menu(&mut self, dropdown: &Dropdown) -> Element {
+        // SAFETY: per [`Ui`]; the list's look goes on its own style, the search field's on its Clickable's.
         unsafe {
             let mut list = self.column(2.0);
             let style = self.style(&mut list);
@@ -1109,6 +1165,7 @@ impl Ui<'_> {
 
     /// An empty element, for a control that couldn't be made
     unsafe fn empty(&self) -> Element {
+        // SAFETY: per [`Ui`]; a bare div moved straight into an element.
         unsafe {
             let mut div = self.div();
             self.finish(&mut div)
@@ -1117,12 +1174,15 @@ impl Ui<'_> {
 
     unsafe fn div(&self) -> Box<Buf<DIV_SIZE>> {
         let mut div = Buf::<DIV_SIZE>::new();
+        // SAFETY: per [`Ui`]; `div` writes DIV_SIZE bytes and only reads the static LOCATION.
         unsafe { (self.b.div)(div.ptr(), &LOCATION) };
         div
     }
 
     /// `div().flex().flex_col().gap(gap)`
     unsafe fn column(&self, gap: f32) -> Box<Buf<DIV_SIZE>> {
+        // SAFETY: per [`Ui`]. Each step moves the div before it into a new DIV_SIZE buffer. A Buf has no drop, so the
+        // moved-from ones are only freed as bytes, never used again.
         unsafe {
             let mut a = self.div();
             let mut b = Buf::<DIV_SIZE>::new();
@@ -1137,6 +1197,7 @@ impl Ui<'_> {
 
     /// `div().flex().gap(gap)`, its children centred across the row when `center`, else as tall as the row
     unsafe fn row(&self, gap: f32, center: bool) -> Box<Buf<DIV_SIZE>> {
+        // SAFETY: per [`Ui`], as in [`Ui::column`]. ALIGN_ITEMS is a byte of the last div's style.
         unsafe {
             let mut a = self.div();
             let mut b = Buf::<DIV_SIZE>::new();
@@ -1150,24 +1211,31 @@ impl Ui<'_> {
         }
     }
 
+    /// The div's style, which lives inside it: valid while `div` is
     unsafe fn style(&self, div: &mut Buf<DIV_SIZE>) -> *mut u8 {
+        // SAFETY: per [`Ui`]; `div` is a live div built by this Ui.
         unsafe { (self.b.style_of)(div.ptr()) }
     }
 
     /// Moves `element` into `div`. Only its box is freed here.
     #[allow(clippy::boxed_local, reason = "elements are always built in a box, and this one is spent here")]
     unsafe fn push(&self, div: &mut Buf<DIV_SIZE>, mut element: Element) {
+        // SAFETY: per [`Ui`]. The element moves into the div, and a Buf has no drop, so its box frees only bytes.
         unsafe { (self.b.push_child)(div.ptr(), element.ptr()) };
     }
 
+    /// Moves `div` into an element. Callers never touch `div` again.
     unsafe fn finish(&self, div: &mut Buf<DIV_SIZE>) -> Element {
         let mut element = Buf::<ANY_SIZE>::new();
+        // SAFETY: per [`Ui`]; writes ANY_SIZE bytes, and every caller drops `div` unused after this.
         unsafe { (self.b.div_into_any)(element.ptr(), div.ptr(), &LOCATION) };
         element
     }
 
     /// A themed card holding `items` in a column, as `look` says
     unsafe fn card(&self, items: Vec<Element>, look: Look) -> Element {
+        // SAFETY: per [`Ui`]. The card's style starts at its base and CARD_PADDED is a flag byte inside CARD_SIZE. Each
+        // item and divider is moved into the card.
         unsafe {
             let mut card = Buf::<CARD_SIZE>::new();
             (self.b.card_new)(card.ptr());
@@ -1208,12 +1276,14 @@ impl Ui<'_> {
     /// A SharedString holding a copy of `text`
     unsafe fn shared_string(&self, text: &str) -> Box<Buf<SHARED_STRING_SIZE>> {
         let mut string = Buf::<SHARED_STRING_SIZE>::new();
+        // SAFETY: per [`Ui`]; the builder copies `text.len()` bytes out of `text`, which outlives the call.
         unsafe { (self.b.shared_string)(string.ptr(), text.as_ptr(), text.len()) };
         string
     }
 
     /// A mana Text of `variant` in `tone`
     unsafe fn text(&self, variant: u16, text: &str, tone: Tone) -> Element {
+        // SAFETY: per [`Ui`]; the Text's style sits at TEXT_STYLE inside its TEXT_SIZE buffer.
         unsafe {
             let mut string = self.shared_string(text);
             let mut value = Buf::<TEXT_SIZE>::new();
@@ -1241,6 +1311,7 @@ impl Ui<'_> {
 
     /// A small rounded tag: `text` in its tone's colour on a faint wash of it
     unsafe fn pill(&self, text: &str, tone: Tone) -> Element {
+        // SAFETY: per [`Ui`]; all fields of the pill's own style. The zeroed 0x30 bytes end where PADDING starts.
         unsafe {
             let mut pill = self.row(0.0, true);
             let style = self.style(&mut pill);
@@ -1267,6 +1338,8 @@ impl Ui<'_> {
         if self.app == 0 {
             return None;
         }
+        // SAFETY: per [`Ui`]; `app` is the App Discord is drawing with. theme_of returns its live theme, the tag and
+        // pointer at 0x10 and 0x18 lie inside it as measured, and the colour word is checked readable before it is read.
         unsafe {
             let theme = (self.b.theme_of)(self.app as *mut u8);
             if theme.is_null() {
@@ -1288,10 +1361,12 @@ impl Ui<'_> {
 
     /// One of Discord's icons, in the theme's icon colour
     unsafe fn icon(&self, icon_id: u16) -> Element {
-        let Some(icon_id) = native_map::icon_number(icon_id) else { return unsafe { self.empty() } };
-        // Discord's light grey (`#b5bac1`) when the theme can't be read
-        let color = unsafe { self.icon_color() }.unwrap_or(0xb5ba_c1ff);
+        // SAFETY: per [`Ui`]. The icon is plain data: its tag, scale, colour, id and a flag byte at 0x3b, all inside
+        // ICON_SIZE. The id is this build's number for the icon, so it stays inside Discord's set.
         unsafe {
+            let Some(icon_id) = native_map::icon_number(icon_id) else { return self.empty() };
+            // Discord's light grey (`#b5bac1`) when the theme can't be read
+            let color = self.icon_color().unwrap_or(0xb5ba_c1ff);
             let mut icon = Buf::<ICON_SIZE>::new();
             let base = icon.ptr();
             set(base, 0, 2u64);
@@ -1308,11 +1383,13 @@ impl Ui<'_> {
     /// Discord's bare clickable area, holding `children` in a row and using the next control. `grow` takes the rest of
     /// the row.
     unsafe fn clickable(&mut self, label: &str, children: Vec<Element>, grow: bool, padding: f32) -> Option<Element> {
+        // SAFETY: per [`Ui`]; `pad` writes the Clickable's own style.
         unsafe { self.clickable_with(label, children, grow, |style| pad(style, padding)) }
     }
 
     /// A drop-down's field: a Clickable with the look of a field, `[top, right, bottom, left]` padding
     unsafe fn field_clickable(&mut self, label: &str, children: Vec<Element>, active: bool) -> Option<Element> {
+        // SAFETY: per [`Ui`]; the closure writes padding and the field look on the Clickable's own style.
         unsafe {
             self.clickable_with(label, children, true, |style| {
                 for (side, value) in [9.0, 10.0, 9.0, 12.0].into_iter().enumerate() {
@@ -1325,6 +1402,8 @@ impl Ui<'_> {
 
     /// One of a drop-down's choices: a Clickable across the list, washed in the brand colour when `picked`
     unsafe fn choice(&mut self, label: &str, children: Vec<Element>, picked: bool) -> Option<Element> {
+        // SAFETY: per [`Ui`]; the closure writes the Clickable's own style. The zeroed 0x30 bytes end where PADDING
+        // starts.
         unsafe {
             self.clickable_with(label, children, true, |style| {
                 for (side, value) in [7.0, 8.0, 7.0, 10.0].into_iter().enumerate() {
@@ -1347,6 +1426,8 @@ impl Ui<'_> {
     unsafe fn clickable_with(&mut self, label: &str, children: Vec<Element>, grow: bool, look: impl FnOnce(*mut u8)) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
+        // SAFETY: per [`Ui`]. The Clickable's div and callback slot lie inside CLICKABLE_SIZE as measured, and the slot
+        // takes an `Rc<dyn Fn>` made of one of our never-freed boxes and its vtable. `look` writes the div's style.
         unsafe {
             let mut label = self.shared_string(label);
             let mut clickable = Buf::<CLICKABLE_SIZE>::new();
@@ -1377,6 +1458,7 @@ impl Ui<'_> {
 
     /// One of Discord's icons as a button with no text (a plugin's settings gear, a close cross)
     unsafe fn icon_button(&mut self, icon_id: u16, label: &str) -> Option<Element> {
+        // SAFETY: per [`Ui`]; only builder calls.
         unsafe {
             let icon = self.icon(icon_id);
             self.clickable(label, vec![icon], false, 4.0)
@@ -1385,6 +1467,7 @@ impl Ui<'_> {
 
     /// A rounded `size`-pixel square of `rgb` (`0xRRGGBB`). None draws an empty outlined square.
     unsafe fn square(&self, rgb: Option<u32>, size: f32, picked: bool) -> Element {
+        // SAFETY: per [`Ui`]; `paint_square` writes the square's own style.
         unsafe {
             let mut square = self.div();
             let style = self.style(&mut square);
@@ -1395,6 +1478,7 @@ impl Ui<'_> {
 
     /// A colour to pick: a small square that is a control, outlined in white when it is the colour set
     unsafe fn swatch(&mut self, label: &str, rgb: u32, picked: bool) -> Option<Element> {
+        // SAFETY: per [`Ui`]; `paint_square` writes the Clickable's own style.
         unsafe {
             self.clickable_with(label, Vec::new(), false, |style| {
                 paint_square(style, Some(rgb), 24.0, picked);
@@ -1405,6 +1489,8 @@ impl Ui<'_> {
     /// Laid out like a browser's picker: the shade square, then eyedropper, colour and hue bar, then the numbers with the
     /// RGB/HSL/hex switch, then swatches. Controls go in that order, matching [`Page::controls`].
     unsafe fn picker(&mut self, picker: &Picker, value: Option<u32>) -> Element {
+        // SAFETY: per [`Ui`]; each `set`, `gradient` and `paint_square` writes the style of a div or Clickable built here.
+        // The zeroed 0x30 bytes end where PADDING starts.
         unsafe {
             let width = PICKER_CELL * picker.columns as f32;
             let mut panel = self.column(10.0);
@@ -1530,6 +1616,8 @@ impl Ui<'_> {
     /// The picker's square: white to the hue left to right, then clear to black top to bottom over it, and over both
     /// the cells, each a colour to pick (a ring marks the one nearest the colour set)
     unsafe fn picker_square(&mut self, picker: &Picker) -> Element {
+        // SAFETY: per [`Ui`]; `sized` and `gradient` write the base row's and shade column's styles, and each cell's
+        // closure its own Clickable's.
         unsafe {
             let columns = picker.columns.max(1);
             let rows = picker.cells.len().div_ceil(columns);
@@ -1577,6 +1665,7 @@ impl Ui<'_> {
     /// A rounded field with its text or a faint placeholder, a caret while it takes keys, and a cross that empties it.
     /// Clicking the field sends keys to it.
     unsafe fn search(&mut self, search: &Search) -> Element {
+        // SAFETY: per [`Ui`]; padding and the field look go on the field row's own style.
         unsafe {
             let mut field = self.row(4.0, true);
             let style = self.style(&mut field);
@@ -1610,6 +1699,8 @@ impl Ui<'_> {
 
     /// A thin upright bar in the brand colour where the next key goes
     unsafe fn caret(&self) -> Element {
+        // SAFETY: per [`Ui`]; size and background go on the caret's own style. The zeroed 0x30 bytes end where PADDING
+        // starts.
         unsafe {
             let mut caret = self.div();
             let style = self.style(&mut caret);
@@ -1628,6 +1719,8 @@ impl Ui<'_> {
     unsafe fn bare_switch(&mut self, on: bool) -> Option<Element> {
         let vtable = SWITCH_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
+        // SAFETY: per [`Ui`]. The callback slot lies inside SWITCH_SIZE and takes one of our never-freed boxes and its
+        // vtable. `id` is a leaked string, so it outlives the switch.
         unsafe {
             let mut switch = Buf::<SWITCH_SIZE>::new();
             (self.b.switch_new)(switch.ptr(), id.as_ptr(), id.len(), on);
@@ -1644,6 +1737,8 @@ impl Ui<'_> {
     unsafe fn switch(&mut self, label: &str, description: &str, on: bool) -> Option<Element> {
         let vtable = SWITCH_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
+        // SAFETY: per [`Ui`]. Label and description each move the switch before them into a new SWITCH_SIZE buffer,
+        // and the callback goes into the last one, as in [`Ui::bare_switch`].
         unsafe {
             let mut first = Buf::<SWITCH_SIZE>::new();
             let mut second = Buf::<SWITCH_SIZE>::new();
@@ -1671,6 +1766,8 @@ impl Ui<'_> {
     unsafe fn button(&mut self, label: &str, primary: bool) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
+        // SAFETY: per [`Ui`]. button_prepare fills BUTTON_INNER bytes, copied back over the button's start, and the
+        // variant byte and callback slot lie inside BUTTON_SIZE, the slot taking a never-freed box and its vtable.
         unsafe {
             let mut label = self.shared_string(label);
             let mut button = Buf::<BUTTON_SIZE>::new();
@@ -1704,6 +1801,8 @@ fn control_action(control: usize) -> Option<Action> {
 /// # Safety
 /// As [`set`].
 unsafe fn field_look(style: *mut u8, active: bool) {
+    // SAFETY: radii, background and border are measured fields of the caller's style. The zeroed 0x30 bytes end
+    // where PADDING starts.
     unsafe {
         for corner in 0..4 {
             set(style, style::CORNER_RADII + corner * 8, pixels(8.0));
@@ -1734,6 +1833,8 @@ fn hsla(rgb: u32) -> [f32; 4] {
 /// # Safety
 /// As [`set`].
 unsafe fn gradient(style: *mut u8, angle: f32, from: [f32; 4], to: [f32; 4]) {
+    // SAFETY: the Background field runs from BACKGROUND to PADDING, and every offset here lands inside it as
+    // the quad shader's reflection lays it out.
     unsafe {
         set(style, style::BACKGROUND, style::LINEAR_GRADIENT);
         set(style, style::BACKGROUND + 4, 0u32);
@@ -1752,6 +1853,7 @@ unsafe fn gradient(style: *mut u8, angle: f32, from: [f32; 4], to: [f32; 4]) {
 /// # Safety
 /// As [`set`].
 unsafe fn ring(style: *mut u8, radius: f32, dark: bool) {
+    // SAFETY: radii, border widths and border colour are measured fields of the caller's style.
     unsafe {
         for corner in 0..4 {
             set(style, style::CORNER_RADII + corner * 8, pixels(radius));
@@ -1789,6 +1891,8 @@ fn hsl(rgb: u32) -> [f32; 3] {
 /// # Safety
 /// As [`set`].
 unsafe fn paint_square(style: *mut u8, rgb: Option<u32>, size: f32, picked: bool) {
+    // SAFETY: size, radii, background and border are measured fields of the caller's style. The zeroed 0x30
+    // bytes end where PADDING starts.
     unsafe {
         set(style, style::SIZE, pixels(size));
         set(style, style::SIZE + 8, pixels(size));
@@ -1832,7 +1936,7 @@ fn run(control: usize, on: bool, app: usize) {
             log_info("settings page: reloading every plugin");
         }
         Ok(Some((_, Ok(Some(Effect::CheckUpdates))))) => crate::settings::check_updates(),
-        Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook_on(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }),
+        Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook_on(this_thread()),
         Ok(Some((_, Ok(Some(Effect::Login))))) => crate::settings::apply_login(),
         Ok(Some((_, Ok(Some(Effect::Location(location)))))) => crate::settings::move_group(location),
         Ok(Some((_, Ok(Some(Effect::PluginAction { plugin, key }))))) => crate::windows::plugin_action(plugin, key),
@@ -1843,7 +1947,7 @@ fn run(control: usize, on: bool, app: usize) {
         }
         Ok(Some((_, Ok(Some(Effect::Dropper))))) => {
             DROPPING.store(true, Ordering::Relaxed);
-            install_key_hook_on(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
+            install_key_hook_on(this_thread());
             log_info("settings page: the eyedropper waits for a click");
         }
         Ok(Some((_, Ok(Some(Effect::Saved { plugin, then }))))) => {
@@ -1868,8 +1972,16 @@ fn run(control: usize, on: bool, app: usize) {
         && ENTITY_SEEN.load(Ordering::Relaxed)
         && app != 0
     {
+        // SAFETY: `app` is the `&mut App` Discord handed the callback, on its UI thread, and the entity was read from
+        // the view's context while drawing. Discord's own callbacks notify the same way.
         unsafe { (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed)) };
     }
+}
+
+/// The Win32 id of the calling thread
+fn this_thread() -> u32 {
+    // SAFETY: no arguments and no preconditions.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
 }
 
 /// An action for the log: its kind and setting, never the value (it may be an email or a link)
@@ -1914,6 +2026,8 @@ pub(crate) fn install_key_hook_on(thread: u32) {
     if KEY_HOOK.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed).is_err() {
         return;
     }
+    // SAFETY: `key_hook` has the hook procedure's signature and this DLL stays loaded, so a hook on a thread of this
+    // process with no module handle stays valid.
     let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(key_hook), std::ptr::null_mut(), thread) };
     if hook.is_null() {
         KEY_HOOK.store(0, Ordering::Relaxed);
@@ -1931,6 +2045,7 @@ pub(crate) fn install_key_hook_on(thread: u32) {
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let _scope = guard::enter(Feature::Keys);
     if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
+        // SAFETY: for WH_GETMESSAGE, `lparam` is the MSG being taken from the queue, ours to change until we return.
         let message = unsafe { &mut *(lparam as *mut MSG) };
         let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::settings::keep_visibility();
@@ -1953,6 +2068,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             SWALLOW_UP.store(false, Ordering::Relaxed);
         }
     }
+    // SAFETY: passes on the arguments this hook was called with, after our borrow of the MSG has ended.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
@@ -2000,12 +2116,16 @@ fn take_drop(message: &mut MSG) -> bool {
 fn screen_pixel(x: i32, y: i32) -> Option<u32> {
     use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetDC, GetPixel, ReleaseDC};
 
-    let dc = unsafe { GetDC(std::ptr::null_mut()) };
-    if dc.is_null() {
-        return None;
-    }
-    let color = unsafe { GetPixel(dc, x, y) };
-    unsafe { ReleaseDC(std::ptr::null_mut(), dc) };
+    // SAFETY: the screen's DC is checked, read one pixel from and released on the same thread.
+    let color = unsafe {
+        let dc = GetDC(std::ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let color = GetPixel(dc, x, y);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        color
+    };
     // A COLORREF is 0x00BBGGRR
     (color != CLR_INVALID).then_some(((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff))
 }
@@ -2029,27 +2149,33 @@ fn finish_drop(taken: Option<u32>) {
 
 /// F8 pressed with no Ctrl, Alt, Shift or Windows key held
 fn is_f8(message: &MSG) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F8, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_F8, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
     message.message == WM_KEYDOWN
         && message.wParam as u16 == VK_F8
         // Held down, the key repeats: only the first press counts
         && (message.lParam >> 30) & 1 == 0
-        && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|&key| unsafe { GetKeyState(i32::from(key)) } >= 0)
+        && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|&key| key_up(key))
+}
+
+/// Whether `key` is up, as of the message this thread is handling
+fn key_up(key: u16) -> bool {
+    // SAFETY: GetKeyState takes any key code and only reads this thread's input state.
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(key)) >= 0 }
 }
 
 /// A message the search box uses becomes `WM_NULL`, so Discord sees nothing
 fn take_message(message: &mut MSG) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU,
-        VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
+        VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
+        VK_SHIFT, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{TranslateMessage, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_NULL, WM_RBUTTONDOWN};
 
     match message.message {
         WM_KEYDOWN => {
             let key = message.wParam as u16;
-            let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+            let held = |key: u16| !key_up(key);
             // Modifiers pass through so Discord's modifier state stays right. With Alt (AltGr too) the character still
             // arrives as WM_CHAR.
             if [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_CAPITAL].contains(&key)
@@ -2071,6 +2197,7 @@ fn take_message(message: &mut MSG) {
                 _ if control => None,
                 _ => {
                     // The character this key makes arrives as WM_CHAR, which comes here too
+                    // SAFETY: `message` is the live MSG the hook was handed.
                     unsafe { TranslateMessage(message) };
                     None
                 }
@@ -2111,26 +2238,31 @@ fn paste() {
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
-    if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
-        return;
-    }
-    let mut text = String::new();
-    let data = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) };
-    if !data.is_null() {
-        let units = unsafe { GlobalLock(data) } as *const u16;
-        if !units.is_null() {
-            // Never past the clipboard's memory, even without a terminator, and up to what a setting holds (a picture
-            // link is longer than the search box's 64 characters)
-            let most = (unsafe { GlobalSize(data) } / 2).min(page::MAX_DRAFT + 1);
-            let mut length = 0;
-            while length < most && unsafe { *units.add(length) } != 0 {
-                length += 1;
-            }
-            text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(units, length) });
-            unsafe { GlobalUnlock(data) };
+    // SAFETY: the clipboard's handle stays valid while it is open, and its text is read only while locked, never past
+    // GlobalSize whether or not it ends in a terminator.
+    let text = unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
         }
-    }
-    unsafe { CloseClipboard() };
+        let mut text = String::new();
+        let data = GetClipboardData(u32::from(CF_UNICODETEXT));
+        if !data.is_null() {
+            let units = GlobalLock(data) as *const u16;
+            if !units.is_null() {
+                // Never past the clipboard's memory, even without a terminator, and up to what a setting holds (a picture
+                // link is longer than the search box's 64 characters)
+                let most = (GlobalSize(data) / 2).min(page::MAX_DRAFT + 1);
+                let mut length = 0;
+                while length < most && *units.add(length) != 0 {
+                    length += 1;
+                }
+                text = String::from_utf16_lossy(std::slice::from_raw_parts(units, length));
+                GlobalUnlock(data);
+            }
+        }
+        CloseClipboard();
+        text
+    };
     type_text(text.lines().next().unwrap_or_default());
 }
 
@@ -2180,15 +2312,19 @@ fn redraw_outside_a_frame() {
         }
         return;
     }
-    if !unsafe { crate::settings::readable(app - 8, 8) } || unsafe { std::ptr::read_unaligned((app - 8) as *const isize) } != 0 {
-        return;
+    // SAFETY: only the key hook gets here, on Discord's UI thread. The flag is read after readable() on its bytes, and
+    // 0 there means nothing holds the App, so lending it to app_notify aliases nothing.
+    unsafe {
+        if crate::settings::readable(app.wrapping_sub(8), 8) && std::ptr::read_unaligned((app - 8) as *const isize) == 0 {
+            (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed));
+        }
     }
-    unsafe { (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed)) };
 }
 
 /// A switch on our page changed: `data` is our box's value (the control), `on` the new state, `app` Discord's `&mut App`
 unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, app: usize) {
     let _scope = guard::enter(Feature::SettingsPage);
+    // SAFETY: Discord calls this through one of our Rc boxes, so `data` is that box's `control`, alive for the process.
     if let Some(control) = unsafe { data.as_ref() }.copied() {
         run(control, on != 0, app);
     }
@@ -2198,6 +2334,7 @@ unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, a
 /// Discord's `&mut App`
 unsafe extern "win64" fn on_button(data: *const usize, _event: usize, _window: usize, app: usize) {
     let _scope = guard::enter(Feature::SettingsPage);
+    // SAFETY: as in [`on_switch`].
     if let Some(control) = unsafe { data.as_ref() }.copied() {
         run(control, true, app);
     }
