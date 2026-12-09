@@ -1007,6 +1007,14 @@ pub fn diagnostics(paths: &Paths) -> String {
     }
 }
 
+/// What this start cost: finding Discord's code, and the plugins that are on
+fn start_cost(status: &Status) -> String {
+    let scan = if status.from_cache { format!("{} ms, from the cache", status.scan_ms) } else { format!("{} ms", status.scan_ms) };
+    let running: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.running).collect();
+    let millis: u32 = running.iter().map(|plugin| plugin.millis).sum();
+    format!("This start: Discord's code found in {scan}; {} started in {millis} ms", plural(running.len(), "plugin", "plugins"))
+}
+
 /// A plugin that takes this long to load and start is named in diagnostics
 const SLOW_START_MS: u32 = 50;
 
@@ -1618,6 +1626,9 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         "For a bug report: versions, what's hooked, plugins in trouble and the end of the log",
         button("Copy", Action::CopyDiagnostics),
     );
+    if let Some(status) = status.as_ref().filter(|status| status.state == "running") {
+        developer.note(start_cost(status));
+    }
 
     let mut trouble = Section::new("Troubleshooting");
     trouble.button("Safe mode", "Restarts Discord without Endcord", button("Restart", Action::Relaunch { plain: true }));
@@ -3030,6 +3041,9 @@ mod tests {
         assert!(text.contains("Endcord 0.1.0") && text.contains(", tested") && text.contains("hook client.typing on"));
         assert!(text.contains("plugin translate: 3 errors"));
         assert!(text.contains("Slowest plugin starts: translate 120 ms") && text.contains("Most memory: translate 900 KiB"));
+        let developer = build(&paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+        let notes: Vec<&str> = developer.notes().collect();
+        assert!(notes.iter().any(|note| note.starts_with("This start: Discord's code found in") && note.ends_with("1 plugin started in 120 ms")), "{notes:?}");
         assert!(text.contains("line 99 in ~") && !text.contains("line 39 "), "the last sixty lines");
         assert!(!text.contains(&home), "the user's folder is shortened");
         _ = fs::remove_dir_all(&paths.root);
