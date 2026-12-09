@@ -26,6 +26,8 @@ struct Known {
     /// What it declared it reaches, by name
     permissions: Vec<String>,
     conflicts: Vec<String>,
+    /// What can go wrong for the account, shown on its card
+    warning: Option<String>,
     loaded: bool,
     running: bool,
     error: Option<String>,
@@ -130,6 +132,7 @@ impl Plugins {
                         restart: info.restart_needed,
                         permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
                         conflicts: info.conflicts.clone(),
+                        warning: info.warning.clone(),
                         loaded: true,
                         running: false,
                         error: None,
@@ -148,6 +151,7 @@ impl Plugins {
                             restart: false,
                             permissions: Vec::new(),
                             conflicts: Vec::new(),
+                            warning: None,
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
@@ -244,6 +248,7 @@ impl Plugins {
                     restart: known.restart,
                     permissions: known.permissions.clone(),
                     conflicts: known.conflicts.clone(),
+                    warning: known.warning.clone(),
                 };
                 (id.clone(), meta)
             })

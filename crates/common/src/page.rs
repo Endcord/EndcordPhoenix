@@ -902,6 +902,8 @@ pub struct PluginMeta {
     pub permissions: Vec<String>,
     /// Plugin ids it doesn't combine with
     pub conflicts: Vec<String>,
+    /// What can go wrong for the account if it's on
+    pub warning: Option<String>,
 }
 
 /// The plugins `id` doesn't combine with, whichever of the two declared it
@@ -1665,9 +1667,15 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         if !row.builtin {
             tags.push(line("YOURS", Tone::Muted));
         }
+        if meta.is_some_and(|meta| meta.warning.is_some()) {
+            tags.push(line("RISKY", Tone::Warning));
+        }
         let open = view.settings.as_deref() == Some(row.id.as_str());
         if open && let Some(meta) = meta {
             let mut options = Section::new("");
+            if let Some(warning) = &meta.warning {
+                options.note(warning.clone());
+            }
             plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
             for permission in &meta.permissions {
                 options.note(permission_label(permission));
@@ -2414,6 +2422,7 @@ mod tests {
                 restart: false,
                 permissions: Vec::new(),
                 conflicts: Vec::new(),
+                warning: None,
             },
         );
         catalog
@@ -2830,6 +2839,23 @@ mod tests {
     }
 
     #[test]
+    fn a_risky_plugin_says_so_on_its_card_and_in_its_settings() {
+        let paths = scratch("risky");
+        let mut catalog = Catalog::new();
+        let warning = "Discord can suspend accounts for this".to_owned();
+        catalog.insert("fake-mute".into(), PluginMeta { name: "Fake Mute".into(), warning: Some(warning.clone()), ..PluginMeta::default() });
+        let view = View { settings: Some("fake-mute".into()), ..View::default() };
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let grid = page.blocks.iter().find_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None }).unwrap();
+        let tags = grid.cards.iter().find(|card| matches!(card, Card::Plugin { name, .. } if name == "Fake Mute")).unwrap();
+        let Card::Plugin { tags, .. } = tags else { panic!() };
+        assert!(tags.contains(&line("RISKY", Tone::Warning)));
+        let popup = grid.popup.as_ref().expect("its settings are open");
+        assert!(matches!(&popup.items[0], Item::Note(text) if *text == warning), "the warning comes first");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn a_profile_brings_back_exactly_its_plugins() {
         let paths = scratch("profiles");
         let mut view = View::default();
@@ -2983,6 +3009,7 @@ mod tests {
                 restart: true,
                 permissions: Vec::new(),
                 conflicts: Vec::new(),
+                warning: None,
             },
         );
         catalog
