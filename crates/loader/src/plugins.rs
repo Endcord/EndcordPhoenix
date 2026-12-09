@@ -168,14 +168,15 @@ impl Plugins {
                 changed = true;
             }
 
+            // Held even if it didn't load, so a reload later this start can't start it
+            if self.holding && config.enabled(id) {
+                self.held.insert(id.clone());
+            }
             let known = self.known.get_mut(id).expect("inserted above");
             if !known.loaded {
                 continue;
             }
             let mut wanted = config.enabled(id);
-            if wanted && self.holding {
-                self.held.insert(id.clone());
-            }
             wanted &= !self.held.contains(id);
             if wanted && !known.running {
                 match engine.start(id.clone()) {

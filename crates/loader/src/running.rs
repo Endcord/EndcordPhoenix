@@ -65,11 +65,23 @@ pub(crate) struct Engine {
     pub folder: PluginFolder,
 }
 
-pub(crate) fn start_engine(paths: &Paths, log: &Arc<Log>, status: &mut Status) -> Result<Engine, String> {
+/// The engine's thread, with no plugin loaded yet. Made before anything in Discord is patched, so a failure here leaves
+/// nothing to undo.
+pub(crate) struct Spawned {
+    host: Arc<PhoenixHost>,
+    engine: EngineThread,
+}
+
+pub(crate) fn spawn_engine(paths: &Paths, log: &Arc<Log>) -> Result<Spawned, String> {
     let host = Arc::new(PhoenixHost::new(paths.clone(), log.clone()));
     let engine = EngineThread::spawn(host.clone(), Options::default()).map_err(|error| error.to_string())?;
+    Ok(Spawned { host, engine })
+}
+
+/// Loads every plugin and starts the ones that are on, unless `start` holds them back
+pub(crate) fn start_plugins(paths: &Paths, log: &Arc<Log>, spawned: Spawned, start: endcord_common::boot::Start, status: &mut Status) -> Engine {
+    let Spawned { host, engine } = spawned;
     let mut folder = PluginFolder::new(paths.clone());
-    let start = endcord_common::boot::begin(paths);
     if start.held {
         folder.hold_enabled();
     }
@@ -88,7 +100,12 @@ pub(crate) fn start_engine(paths: &Paths, log: &Arc<Log>, status: &mut Status) -
     folder.take_started();
     host.set_names(folder.names());
     status.plugins = folder.statuses();
-    Ok(Engine { host, engine, folder })
+    Engine { host, engine, folder }
+}
+
+/// Whether this start runs with plugins held back, so nothing should hide the card that says so
+pub(crate) fn held() -> bool {
+    loader().is_some_and(|loader| loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).held.is_some())
 }
 
 /// What a platform adds to the watch thread

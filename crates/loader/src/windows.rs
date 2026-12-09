@@ -150,6 +150,16 @@ fn init() -> Result<(), ()> {
     #[cfg(gate)]
     gate::open(bytes.as_ptr() as usize, &located, &log, &mut status);
 
+    // The engine's thread is made before anything is patched, so a failure leaves Discord untouched. Plugins load only
+    // once Endcord is staying in, below.
+    let spawned = match running::spawn_engine(&paths, &log) {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            refuse(&mut status, format!("the plugin engine didn't start: {error}"));
+            return Err(());
+        }
+    };
+
     let mut hooks = Vec::new();
     for (name, function) in &located.functions {
         // Guessed bounds (a function the exception table doesn't list) may start inside another function
@@ -227,17 +237,8 @@ fn init() -> Result<(), ()> {
         return Err(());
     }
     // Plugins start only once Endcord is staying in, so a refused Discord never runs any
-    let engine = match running::start_engine(&paths, &log, &mut status) {
-        Ok(engine) => engine,
-        Err(error) => {
-            for hook in &mut hooks {
-                // SAFETY: Discord's main thread is still suspended, so nothing runs the patched bytes.
-                _ = unsafe { hook.uninstall() };
-            }
-            refuse(&mut status, format!("the plugin engine didn't start: {error}"));
-            return Err(());
-        }
-    };
+    let start = endcord_common::boot::begin(&paths);
+    let engine = running::start_plugins(&paths, &log, spawned, start, &mut status);
     status.state = "running".into();
     status.updated_at = unix_millis(SystemTime::now());
     _ = status.save(&paths);
@@ -254,7 +255,8 @@ fn apply_login() {
 }
 
 fn apply_switches(config: &Config) {
-    settings::set_hide_endcord(config.enabled("hide-endcord"));
+    // A start with plugins held back keeps its card in sight
+    settings::set_hide_endcord(config.enabled("hide-endcord") && !running::held());
     settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
 }
 

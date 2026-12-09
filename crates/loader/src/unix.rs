@@ -40,9 +40,11 @@ extern "C" fn constructor() {
             _ = ENVIRONMENT.set(std::env::vars_os().collect());
             let paths = Paths::discover();
             _ = STARTING.set(paths.starting());
+            // Counted here, before Discord's main runs, so an exit can't come between it and the note it writes
+            let boot = endcord_common::boot::begin(&paths);
             // SAFETY: `normal_exit` takes nothing, never unwinds, and stays loaded: a preloaded library isn't unloaded.
             unsafe { atexit(normal_exit) };
-            _ = std::thread::Builder::new().name("endcord-start".into()).spawn(move || _ = catch_unwind(|| start(paths)));
+            _ = std::thread::Builder::new().name("endcord-start".into()).spawn(move || _ = catch_unwind(|| start(paths, boot)));
         }
     });
 }
@@ -105,7 +107,7 @@ fn taken_from_preload() -> bool {
     true
 }
 
-fn start(paths: Paths) {
+fn start(paths: Paths, boot: endcord_common::boot::Start) {
     if running::loader().is_some() {
         return;
     }
@@ -120,7 +122,7 @@ fn start(paths: Paths) {
         log.error(&problem);
         problems.push(problem);
     }
-    let engine = running::start_engine(&paths, &log, &mut status);
+    let engine = running::spawn_engine(&paths, &log).map(|spawned| running::start_plugins(&paths, &log, spawned, boot, &mut status));
     if let Err(error) = &engine {
         let problem = format!("the plugin engine didn't start: {error}");
         log.error(&problem);
