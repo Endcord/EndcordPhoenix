@@ -2282,7 +2282,7 @@ fn clipboard_text() -> String {
 
 /// Downloads the plugin whose link is on the clipboard, on its own thread, and says how it went
 fn install_from_link() {
-    let link = clipboard_text().lines().next().unwrap_or_default().trim().to_owned();
+    let link = endcord_common::tab::raw_link(clipboard_text().lines().next().unwrap_or_default());
     let Some(paths) = PATHS.get().cloned() else { return };
     _ = std::thread::Builder::new().name("endcord-install".into()).spawn(move || {
         let result = endcord_common::tab::plugin_id_from_link(&link).and_then(|_| {
@@ -2294,7 +2294,7 @@ fn install_from_link() {
         });
         match result {
             Ok((id, replaced)) => {
-                log_info(&format!("settings page: installed {id} from {link}"));
+                log_info(&format!("settings page: installed {id} from {}", endcord_common::tab::shown_link(&link)));
                 let text = if replaced {
                     format!("Updated {id}.")
                 } else {

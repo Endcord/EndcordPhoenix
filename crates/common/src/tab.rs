@@ -35,6 +35,23 @@ pub fn set_plugin(paths: &Paths, id: &str, enabled: bool) -> io::Result<()> {
     config.save(paths)
 }
 
+/// The file itself for a GitHub page address (`github.com/<owner>/<repo>/blob/<branch>/<path>`), which people copy
+/// from the address bar; any other link as it is
+pub fn raw_link(link: &str) -> String {
+    let link = link.trim();
+    if let Some(rest) = link.strip_prefix("https://github.com/")
+        && let Some((repo, path)) = rest.split_once("/blob/")
+    {
+        return format!("https://raw.githubusercontent.com/{repo}/{path}");
+    }
+    link.to_owned()
+}
+
+/// A link for logs: without its query, which can hold a token
+pub fn shown_link(link: &str) -> &str {
+    link.split(['?', '#']).next().unwrap_or_default()
+}
+
 /// A plugin's id from the link to its file: the file name without `.js`, made a valid id
 pub fn plugin_id_from_link(link: &str) -> Result<String, String> {
     let link = link.trim();
@@ -70,11 +87,17 @@ pub fn install_plugin(paths: &Paths, link: &str, source: &[u8]) -> Result<(Strin
         return Err("the file is larger than a plugin should be".into());
     }
     let text = std::str::from_utf8(source).map_err(|_| "the file isn't text".to_owned())?;
+    if text.trim_start().starts_with('<') {
+        return Err("that's a web page, not the plugin's file. Copy the link to the raw file".into());
+    }
     if !text.contains("definePlugin") {
         return Err("the file isn't an Endcord plugin (no definePlugin)".into());
     }
     let file = paths.plugins().join(format!("{id}.js"));
     let replaced = file.exists();
+    if replaced && !Config::load(paths).plugin_links.contains_key(&id) {
+        return Err(format!("you already have a plugin named {id} that didn't come from a link"));
+    }
     std::fs::create_dir_all(paths.plugins()).map_err(|error| error.to_string())?;
     crate::write_atomic(&file, source).map_err(|error| error.to_string())?;
     let mut config = Config::load(paths);
@@ -111,6 +134,13 @@ mod tests {
         assert!(!crate::Config::load(&paths).enabled("my-plugin"), "it arrives turned off");
         assert!(install_plugin(&paths, "https://example.com/my-plugin.js", source).unwrap().1, "again, it replaces");
         assert!(install_plugin(&paths, "https://example.com/page.js", b"<html>sign in</html>").is_err());
+        assert!(install_plugin(&paths, "https://example.com/page.js", b"<!doctype html><script>definePlugin</script>").is_err(), "a page that shows the code");
+        fs::create_dir_all(paths.plugins()).unwrap();
+        fs::write(paths.plugins().join("mine.js"), b"my own").unwrap();
+        assert!(install_plugin(&paths, "https://example.com/mine.js", source).is_err(), "your own file stays");
+        assert_eq!(fs::read(paths.plugins().join("mine.js")).unwrap(), b"my own");
+        assert_eq!(raw_link("https://github.com/u/r/blob/main/src/x.js"), "https://raw.githubusercontent.com/u/r/main/src/x.js");
+        assert_eq!(shown_link("https://example.com/x.js?token=secret"), "https://example.com/x.js");
         assert!(install_plugin(&paths, "https://example.com/translate.js", source).is_err(), "a built-in's name");
         assert_eq!(linked_plugins(&paths), [("my-plugin".to_owned(), "https://example.com/my-plugin.js".to_owned())]);
         let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
