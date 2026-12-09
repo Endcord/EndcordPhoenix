@@ -74,8 +74,9 @@ seconds. That was fine for the tool and hopeless for a loader at startup.
 - `loader` (`crates/loader`, builds `endcord.dll`): reads Discord's image in memory and resolves the manifest, cached
   per build under its PE fingerprint (the cache is ignored unless the bytes still match). It runs `EngineThread` with a
   Phoenix `Host`, hooks the gateway, and keeps `status.json` current as plugins and settings change on disk.
-- If any main locator fails to resolve to exactly one function, the loader hooks nothing, says why in `status.json`, and
-  Discord runs plain. A client that starts without Endcord beats one that crashes with it.
+- A locator that doesn't resolve to exactly one function is left unhooked and named in `status.json` and on the
+  Endcord page; the rest still runs. If nothing at all can be hooked, the loader stays out and Discord runs plain. A
+  client that starts without Endcord beats one that crashes with it.
 
 The gateway hook is verified on the real build. [HOOKING-NOTES.md](HOOKING-NOTES.md) has how to check it on a live run
 when a new build breaks it.
@@ -117,11 +118,29 @@ Planned from reading the build, then checked in a live Discord. The sidebar and 
   publishes a release.
 - Dropped on 2026-12-08: themes, Backup & Restore and Diagnostics. Painting Discord's theme file didn't hold up in a
   live Discord, and the other two pages had nothing a Phoenix user needed.
-- Next: find the page builders by shape so the pages follow new builds.
+- Done: the page builders are found by the shape of their code (`shape.rs`, `native_map.rs`), so the pages follow new
+  builds instead of being refused.
 
 Reading the UI can go through AccessKit's tree. Drawing in it means hooking GPUI's element tree, which is the most
 version-fragile thing in this document, so pick a handful of features worth that cost rather than chasing the plugin
 list.
+
+## Phase 6: hold up when things go wrong (done)
+
+- A crash guard turns off the feature a crash happened in, on that build (`guard.rs`). Starts that end early three
+  times in a row run once with plugins off and name the suspects (`boot.rs`).
+- Each plugin has its own QuickJS runtime, its own time and memory limits, the permissions it declares, a storage cap
+  and six request slots. Secrets are redacted from logs and errors.
+- The updater checks every file against `SHA256SUMS` and the PE headers, keeps the version it replaced, and can go back.
+- The parsers are tested against damaged ELF, Mach-O and PE images, field by field, and must never panic.
+
+## Phase 7: other platforms (started)
+
+- Done: sigscan reads ELF and Mach-O, x86-64 and ARM64. `hook` installs x86-64 and ARM64 hooks on Linux and macOS.
+  The loader loads on Linux and macOS (preloaded), runs plugins that need no hooks and reports what it finds.
+- Next: measure a Linux or macOS Phoenix build, if Discord ships one, and turn the hooks on there.
+- Android and iOS: the scanner and the ARM64 hooks build for them and CI checks them, but there's no way in without
+  patching, re-signing or repackaging Discord's apps, which Endcord doesn't do. That part is open.
 
 ## Later
 
