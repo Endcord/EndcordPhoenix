@@ -102,6 +102,16 @@ impl Plugins {
 
     /// Brings the engine in line with the folder. Returns whether anything changed.
     pub fn sync(&mut self, engine: &EngineThread, log: &Log) -> bool {
+        self.sync_some(engine, log, false)
+    }
+
+    /// [`Plugins::sync`] for the plugins that are on only. Discord waits while the loader starts, and loading every
+    /// plugin just to list it in the catalog took a few hundred milliseconds; the next sync loads the rest.
+    pub fn sync_enabled(&mut self, engine: &EngineThread, log: &Log) -> bool {
+        self.sync_some(engine, log, true)
+    }
+
+    fn sync_some(&mut self, engine: &EngineThread, log: &Log, enabled_only: bool) -> bool {
         let sources = plugin_sources(&self.paths);
         let config = Config::load(&self.paths);
         let mut changed = false;
@@ -117,6 +127,9 @@ impl Plugins {
         }
 
         for (id, source, _) in &sources {
+            if enabled_only && !config.enabled(id) && !self.known.contains_key(id) {
+                continue;
+            }
             let source_hash = hash(source);
             if self.known.get(id).is_none_or(|known| known.hash != source_hash) {
                 if let Some(known) = self.known.get(id) {

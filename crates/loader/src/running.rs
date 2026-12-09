@@ -85,7 +85,8 @@ pub(crate) fn start_plugins(paths: &Paths, log: &Arc<Log>, spawned: Spawned, sta
     if start.held {
         folder.hold_enabled();
     }
-    folder.sync(&engine, log);
+    // Only the plugins that are on, while Discord waits; the watch thread's first pass loads the rest
+    folder.sync_enabled(&engine, log);
     if start.held {
         let held = folder.held();
         let names = folder.names();
