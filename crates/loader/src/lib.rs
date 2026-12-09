@@ -7,6 +7,7 @@ pub mod guard;
 pub mod host;
 pub mod log;
 pub mod native_map;
+mod net;
 pub mod overrides;
 pub mod plugins;
 pub mod scan;
@@ -27,8 +28,6 @@ pub mod cached;
 pub mod gif;
 #[cfg(windows)]
 mod native_page;
-#[cfg(windows)]
-mod net;
 #[cfg(windows)]
 mod notify;
 #[cfg(windows)]

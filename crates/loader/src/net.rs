@@ -1,20 +1,21 @@
-//! `ctx.net.fetch` for plugins: HTTPS through WinHTTP, one thread per request.
+//! `ctx.net.fetch` for plugins: HTTPS on one thread per request, through WinHTTP on Windows and curl elsewhere.
 //! Only `https://`, with a generic user agent and none of Discord's cookies or credentials, so the token never leaves.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
-use windows_sys::Win32::Networking::WinHttp::{
-    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-    WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts,
-};
+
+#[cfg(not(windows))]
+use self::curl::run_bytes;
+#[cfg(windows)]
+use self::winhttp::run_bytes;
 
 /// Largest response body, in bytes
 const MOST: usize = 8 << 20;
 /// Across all plugins
 const IN_FLIGHT: usize = 16;
+const TIMEOUT: Duration = Duration::from_secs(15);
 static FLYING: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Deserialize)]
@@ -36,10 +37,6 @@ fn get() -> String {
 pub enum Answer {
     Done { status: u16, body: String },
     Failed(String),
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 /// `done` runs on the request's thread
@@ -74,18 +71,6 @@ pub fn fetch_now(request: Request, timeout: Duration) -> Answer {
     receiver.recv_timeout(timeout).unwrap_or_else(|_| Answer::Failed("timed out".into()))
 }
 
-/// A WinHTTP handle this module opened and alone closes
-struct Handle(*mut core::ffi::c_void);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the handle is ours and closed only here, after the handles opened from it, which drop first.
-            unsafe { WinHttpCloseHandle(self.0) };
-        }
-    }
-}
-
 fn run(request: &Request) -> Answer {
     match run_bytes(request) {
         Ok((status, bytes)) => Answer::Done { status, body: String::from_utf8_lossy(&bytes).into_owned() },
@@ -94,6 +79,7 @@ fn run(request: &Request) -> Answer {
 }
 
 /// Blocking https GET, for sounds
+#[cfg(windows)]
 pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err("only https:// addresses are fetched".into());
@@ -101,112 +87,200 @@ pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     run_bytes(&Request { url: url.to_owned(), method: "GET".into(), headers: Vec::new(), body: None })
 }
 
-fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
-    let url = wide(&request.url);
-    let mut host = vec![0u16; 256];
-    let mut path = vec![0u16; 4096];
-    let mut extra = vec![0u16; 8192];
-    let mut parts = URL_COMPONENTS {
-        dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
-        lpszHostName: host.as_mut_ptr(),
-        dwHostNameLength: host.len() as u32,
-        lpszUrlPath: path.as_mut_ptr(),
-        dwUrlPathLength: path.len() as u32,
-        lpszExtraInfo: extra.as_mut_ptr(),
-        dwExtraInfoLength: extra.len() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `url` ends in a zero (length 0 says so), and each buffer in `parts` comes with its length in u16s. On success
-    // the lengths written back are less than those.
-    if unsafe { WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts) } == 0 {
-        return Err("not an address".into());
-    }
-    host.truncate(parts.dwHostNameLength as usize);
-    host.push(0);
-    let mut target: Vec<u16> = path[..parts.dwUrlPathLength as usize].to_vec();
-    target.extend_from_slice(&extra[..parts.dwExtraInfoLength as usize]);
-    target.push(0);
+/// No credentials or cookies from plugins, and no header injection
+fn sendable(name: &str, value: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !(lower == "authorization" || lower == "cookie" || name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']))
+}
 
-    let agent = wide("EndcordPhoenix");
-    // SAFETY: `agent` ends in a zero and the proxy strings are optional and null.
-    let session = Handle(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0) });
-    if session.0.is_null() {
-        return Err("WinHTTP didn't open".into());
-    }
-    let timeout = Duration::from_secs(15).as_millis() as i32;
-    // SAFETY: `session` was checked open above.
-    unsafe { WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout) };
-    // SAFETY: as above, and `host` ends in a zero.
-    let connection = Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0) });
-    if connection.0.is_null() {
-        return Err("couldn't connect".into());
-    }
-    let method = wide(&request.method.to_ascii_uppercase());
-    // SAFETY: `connection` was checked open, `method` and `target` end in a zero, and the rest are optional and null.
-    let handle = Handle(unsafe {
-        WinHttpOpenRequest(connection.0, method.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE)
-    });
-    if handle.0.is_null() {
-        return Err("couldn't open the request".into());
-    }
-    let mut headers = String::new();
-    for (name, value) in &request.headers {
-        // No credentials or cookies from plugins, and no header injection
-        let lower = name.to_ascii_lowercase();
-        if lower == "authorization" || lower == "cookie" || name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']) {
-            continue;
-        }
-        headers.push_str(&format!("{name}: {value}\r\n"));
-    }
-    let headers = wide(&headers);
-    let body = request.body.as_deref().unwrap_or_default().as_bytes();
-    // SAFETY: `handle` was checked open. The headers end in a zero, which u32::MAX (-1) tells WinHTTP, and the body is
-    // passed with its own length. Both outlive this blocking call.
-    let sent = unsafe {
-        WinHttpSendRequest(
-            handle.0,
-            headers.as_ptr(),
-            u32::MAX,
-            if body.is_empty() { std::ptr::null() } else { body.as_ptr().cast() },
-            body.len() as u32,
-            body.len() as u32,
-            0,
-        )
+#[cfg(windows)]
+mod winhttp {
+    use windows_sys::Win32::Networking::WinHttp::{
+        URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+        WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WinHttpSetTimeouts,
     };
-    // SAFETY: the reserved argument must be null.
-    if sent == 0 || unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
-        return Err("no answer".into());
+
+    use super::{MOST, Request, TIMEOUT, sendable};
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
     }
-    let mut status: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    // SAFETY: WINHTTP_QUERY_FLAG_NUMBER writes one u32, into `status`, whose size `size` gives.
-    unsafe {
-        WinHttpQueryHeaders(
-            handle.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            (&mut status as *mut u32).cast(),
-            &mut size,
-            std::ptr::null_mut(),
-        )
-    };
-    let mut bytes = Vec::new();
-    let mut chunk = vec![0u8; 64 << 10];
-    loop {
-        let mut read: u32 = 0;
-        // SAFETY: `chunk` is passed with its length, and `read` comes back no larger.
-        if unsafe { WinHttpReadData(handle.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read) } == 0 {
-            return Err("the answer broke off".into());
+
+    /// A WinHTTP handle this module opened and alone closes
+    struct Handle(*mut core::ffi::c_void);
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the handle is ours and closed only here, after the handles opened from it, which drop first.
+                unsafe { WinHttpCloseHandle(self.0) };
+            }
         }
-        if read == 0 {
-            break;
+    }
+
+    pub fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
+        let url = wide(&request.url);
+        let mut host = vec![0u16; 256];
+        let mut path = vec![0u16; 4096];
+        let mut extra = vec![0u16; 8192];
+        let mut parts = URL_COMPONENTS {
+            dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
+            lpszHostName: host.as_mut_ptr(),
+            dwHostNameLength: host.len() as u32,
+            lpszUrlPath: path.as_mut_ptr(),
+            dwUrlPathLength: path.len() as u32,
+            lpszExtraInfo: extra.as_mut_ptr(),
+            dwExtraInfoLength: extra.len() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `url` ends in a zero (length 0 says so), and each buffer in `parts` comes with its length in u16s. On
+        // success the lengths written back are less than those.
+        if unsafe { WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts) } == 0 {
+            return Err("not an address".into());
         }
-        bytes.extend_from_slice(&chunk[..read as usize]);
+        host.truncate(parts.dwHostNameLength as usize);
+        host.push(0);
+        let mut target: Vec<u16> = path[..parts.dwUrlPathLength as usize].to_vec();
+        target.extend_from_slice(&extra[..parts.dwExtraInfoLength as usize]);
+        target.push(0);
+
+        let agent = wide("EndcordPhoenix");
+        // SAFETY: `agent` ends in a zero and the proxy strings are optional and null.
+        let session = Handle(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0) });
+        if session.0.is_null() {
+            return Err("WinHTTP didn't open".into());
+        }
+        let timeout = TIMEOUT.as_millis() as i32;
+        // SAFETY: `session` was checked open above.
+        unsafe { WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout) };
+        // SAFETY: as above, and `host` ends in a zero.
+        let connection = Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0) });
+        if connection.0.is_null() {
+            return Err("couldn't connect".into());
+        }
+        let method = wide(&request.method.to_ascii_uppercase());
+        // SAFETY: `connection` was checked open, `method` and `target` end in a zero, and the rest are optional and null.
+        let handle = Handle(unsafe {
+            WinHttpOpenRequest(connection.0, method.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE)
+        });
+        if handle.0.is_null() {
+            return Err("couldn't open the request".into());
+        }
+        let mut headers = String::new();
+        for (name, value) in &request.headers {
+            if sendable(name, value) {
+                headers.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
+        let headers = wide(&headers);
+        let body = request.body.as_deref().unwrap_or_default().as_bytes();
+        // SAFETY: `handle` was checked open. The headers end in a zero, which u32::MAX (-1) tells WinHTTP, and the body
+        // is passed with its own length. Both outlive this blocking call.
+        let sent = unsafe {
+            WinHttpSendRequest(
+                handle.0,
+                headers.as_ptr(),
+                u32::MAX,
+                if body.is_empty() { std::ptr::null() } else { body.as_ptr().cast() },
+                body.len() as u32,
+                body.len() as u32,
+                0,
+            )
+        };
+        // SAFETY: the reserved argument must be null.
+        if sent == 0 || unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
+            return Err("no answer".into());
+        }
+        let mut status: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: WINHTTP_QUERY_FLAG_NUMBER writes one u32, into `status`, whose size `size` gives.
+        unsafe {
+            WinHttpQueryHeaders(
+                handle.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                (&mut status as *mut u32).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+            )
+        };
+        let mut bytes = Vec::new();
+        let mut chunk = vec![0u8; 64 << 10];
+        loop {
+            let mut read: u32 = 0;
+            // SAFETY: `chunk` is passed with its length, and `read` comes back no larger.
+            if unsafe { WinHttpReadData(handle.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read) } == 0 {
+                return Err("the answer broke off".into());
+            }
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..read as usize]);
+            if bytes.len() > MOST {
+                return Err("the answer is too big".into());
+            }
+        }
+        Ok((status as u16, bytes))
+    }
+}
+
+#[cfg(not(windows))]
+mod curl {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use super::{MOST, Request, TIMEOUT, sendable};
+
+    /// curl's exit code when the answer passes `--max-filesize`
+    const TOO_BIG: i32 = 63;
+
+    pub fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
+        let method = request.method.to_ascii_uppercase();
+        let body = request.body.clone().unwrap_or_default().into_bytes();
+        let mut command = Command::new("curl");
+        // --disable must come first: it keeps ~/.curlrc from adding cookies, credentials or plain http
+        command.args(["--disable", "--silent", "--show-error", "--location", "--max-redirs", "10", "--proto", "=https", "--proto-redir", "=https"]);
+        command.args(["--user-agent", "EndcordPhoenix", "--max-time"]).arg(TIMEOUT.as_secs().to_string()).arg("--max-filesize").arg(MOST.to_string());
+        for (name, value) in &request.headers {
+            // curl reads a header that starts with @ from a file
+            if sendable(name, value) && !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+                command.arg("--header").arg(format!("{name}: {value}"));
+            }
+        }
+        let upload = method != "HEAD" && !body.is_empty();
+        if method == "HEAD" {
+            command.args(["--head", "--output", "/dev/null"]);
+        } else {
+            command.arg("--request").arg(&method);
+        }
+        if upload {
+            command.args(["--data-binary", "@-"]);
+        }
+        command.args(["--write-out", "\n%{http_code}", "--url"]).arg(&request.url);
+        command.stdin(if upload { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|error| format!("couldn't run curl: {error}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // On its own thread, so a server answering before the upload ends can't stall both pipes
+            std::thread::spawn(move || _ = stdin.write_all(&body));
+        }
+        let output = child.wait_with_output().map_err(|error| format!("curl: {error}"))?;
+        if output.status.code() == Some(TOO_BIG) {
+            return Err("the answer is too big".into());
+        }
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if error.is_empty() { format!("curl ended with {}", output.status) } else { error });
+        }
+        let mut bytes = output.stdout;
+        let split = bytes.iter().rposition(|&byte| byte == b'\n').ok_or("curl gave no status")?;
+        let status = std::str::from_utf8(&bytes[split + 1..]).ok().and_then(|code| code.trim().parse().ok()).ok_or("curl gave no status")?;
+        bytes.truncate(split);
         if bytes.len() > MOST {
             return Err("the answer is too big".into());
         }
+        Ok((status, bytes))
     }
-    Ok((status as u16, bytes))
 }
 
 #[cfg(test)]
@@ -223,6 +297,15 @@ mod tests {
         let request = Request { url: "https://example.invalid/".into(), method: "DELETE".into(), headers: Vec::new(), body: None };
         fetch(request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
         assert!(receiver.recv().unwrap(), "only GET, POST and HEAD");
+    }
+
+    #[test]
+    fn credentials_and_injected_lines_stay_home() {
+        assert!(sendable("Accept", "text/plain"));
+        assert!(!sendable("authorization", "x"));
+        assert!(!sendable("Cookie", "x"));
+        assert!(!sendable("X-A", "one\r\nCookie: two"));
+        assert!(!sendable("X-A: b", "c"));
     }
 
     #[test]
