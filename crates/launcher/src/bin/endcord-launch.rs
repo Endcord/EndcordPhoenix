@@ -4,6 +4,8 @@
 //! `--check-update` only downloads a newer release, for the Updater page's button. `--reset-guard` turns back on what
 //! the crash guard turned off, on every Discord build. `--rollback` puts back the version the last update replaced and
 //! never installs the one it went back from again.
+//! On Linux and macOS only `--exe` (required), `--dll`, `--home` and `--plain` apply: Discord starts with the loader
+//! preloaded, and macOS ignores that for a Discord signed with the hardened runtime.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -161,9 +163,91 @@ fn main() -> ExitCode {
     if launched.init == Init::Running { ExitCode::SUCCESS } else { ExitCode::from(3) }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn main() -> ExitCode {
-    eprintln!("Endcord Phoenix's launcher runs on Windows");
+    use endcord_common::{Config, LOADER_FILE, Paths, REPORT_ONLY};
+    use endcord_launcher::{HARDENED_RUNTIME, Preload, bundled_dll, spawn, wait_for_status};
+
+    let mut args = std::env::args().skip(1);
+    let mut plain = false;
+    let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--plain" => plain = true,
+            "--exe" => exe = args.next().map(absolute),
+            "--dll" => dll = args.next().map(absolute),
+            "--home" => home = args.next().map(absolute),
+            other => {
+                eprintln!("unknown argument {other} (here: --exe, --dll, --home, --plain)");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mac = cfg!(target_vendor = "apple");
+    if mac && !plain {
+        println!("{HARDENED_RUNTIME}");
+    }
+    let Some(exe) = exe else {
+        eprintln!("pass --exe with the path of Discord Phoenix's executable");
+        return ExitCode::from(1);
+    };
+    if plain {
+        return match std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(&exe)).spawn() {
+            Ok(child) => {
+                println!("started {} without Endcord (pid {})", exe.display(), child.id());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    match Config::seed_if_missing(&paths) {
+        Ok(true) => println!("set up {} with the built-in plugins, all off", paths.root.display()),
+        Ok(false) => {}
+        Err(error) => eprintln!("couldn't write the default config: {error}"),
+    }
+    let mut config = Config::load(&paths);
+    if config.sync_builtins()
+        && let Err(error) = config.save(&paths)
+    {
+        eprintln!("couldn't add the new built-in plugins to the config: {error}");
+    }
+    let Some(library) = dll.or_else(bundled_dll) else {
+        eprintln!("{LOADER_FILE} isn't next to this program; pass --dll");
+        return ExitCode::from(1);
+    };
+    let mut child = match spawn(&Preload { exe: &exe, library: &library, home: home.as_deref(), args: &[] }) {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(1);
+        }
+    };
+    println!("Discord pid {}", child.id());
+    let Some(status) = wait_for_status(&paths, &mut child, Duration::from_secs(30)) else {
+        if mac {
+            eprintln!("Endcord didn't report from Discord, so macOS most likely dropped DYLD_INSERT_LIBRARIES and Discord runs without it");
+        } else {
+            eprintln!("Endcord didn't report from Discord within 30 seconds; see {}", paths.log().display());
+        }
+        return ExitCode::from(3);
+    };
+    let found = status.locators.iter().filter(|locator| locator.found.is_some()).count();
+    println!("state {}, {found} of {} lookups found something in {} ms", status.state, status.locators.len(), status.scan_ms);
+    if let Some(problem) = status.problem {
+        println!("problem: {problem}");
+    }
+    let running = status.plugins.iter().filter(|plugin| plugin.running).count();
+    println!("{running} of {} plugins running", status.plugins.len());
+    if status.state == REPORT_ONLY { ExitCode::SUCCESS } else { ExitCode::from(3) }
+}
+
+#[cfg(not(any(windows, unix)))]
+fn main() -> ExitCode {
+    eprintln!("Endcord Phoenix's launcher runs on Windows, Linux and macOS");
     ExitCode::from(1)
 }
 
@@ -172,7 +256,7 @@ fn main() -> ExitCode {
 const CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
 
 /// A command-line path made absolute against the working folder, or left as it is
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn absolute(text: String) -> PathBuf {
     let path = PathBuf::from(text);
     std::path::absolute(&path).unwrap_or(path)

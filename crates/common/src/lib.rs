@@ -14,6 +14,8 @@
 //!   cache\               locator results per Discord build          (loader)
 //!   updates\             the last update check and a staged update  (launcher)
 //! ```
+//!
+//! On Linux the home is `~/.local/share/EndcordPhoenix`, on macOS `~/Library/Application Support/EndcordPhoenix`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,6 +41,41 @@ pub const NAME: &str = "Endcord Phoenix";
 /// Overrides where Endcord keeps its files; the launcher passes it on to Discord
 pub const HOME_VARIABLE: &str = "ENDCORD_HOME";
 
+/// The loader's file name on this platform
+#[cfg(windows)]
+pub const LOADER_FILE: &str = "endcord.dll";
+#[cfg(target_vendor = "apple")]
+pub const LOADER_FILE: &str = "libendcord.dylib";
+#[cfg(not(any(windows, target_vendor = "apple")))]
+pub const LOADER_FILE: &str = "libendcord.so";
+
+/// The variable the dynamic loader preloads libraries from, and what separates them in it. ld.so also splits on spaces.
+#[cfg(target_vendor = "apple")]
+pub const PRELOAD: (&str, &[u8]) = ("DYLD_INSERT_LIBRARIES", b":");
+#[cfg(not(target_vendor = "apple"))]
+pub const PRELOAD: (&str, &[u8]) = ("LD_PRELOAD", b": ");
+
+fn preload_entries(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+    list.split(|byte| PRELOAD.1.contains(byte)).filter(|entry| !entry.is_empty())
+}
+
+fn file_name(path: &[u8]) -> &[u8] {
+    path.rsplit(|&byte| byte == b'/').next().unwrap_or(path)
+}
+
+/// A preload list with `library` last. Another library of the same file name is dropped, so only one loader runs.
+pub fn preload_with(list: &[u8], library: &[u8]) -> Vec<u8> {
+    let mut kept: Vec<&[u8]> = preload_entries(list).filter(|entry| file_name(entry) != file_name(library)).collect();
+    kept.push(library);
+    kept.join(&b':')
+}
+
+/// A preload list without the libraries named `file`, or None when it has none
+pub fn preload_without(list: &[u8], file: &str) -> Option<Vec<u8>> {
+    let kept: Vec<&[u8]> = preload_entries(list).filter(|entry| file_name(entry) != file.as_bytes()).collect();
+    (kept.len() != preload_entries(list).count()).then(|| kept.join(&b':'))
+}
+
 /// Endcord's folder under `%APPDATA%`, and the one releases before the rename used
 const HOME_FOLDER: &str = "EndcordPhoenix";
 const OLD_HOME_FOLDER: &str = "EndcordNative";
@@ -49,11 +86,11 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordPhoenix`. A pre-rename `%APPDATA%\EndcordNative` is moved there first so
-    /// settings and plugins carry over.
+    /// `ENDCORD_HOME`, else `EndcordPhoenix` in the platform's [`data_folder`]. A pre-rename `EndcordNative` there is
+    /// moved first so settings and plugins carry over.
     pub fn discover() -> Self {
         let root = std::env::var_os(HOME_VARIABLE).map(PathBuf::from).unwrap_or_else(|| {
-            let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let appdata = data_folder(std::env::consts::OS, |name| std::env::var_os(name).map(PathBuf::from));
             let root = appdata.join(HOME_FOLDER);
             let old = appdata.join(OLD_HOME_FOLDER);
             if !root.exists() && old.is_dir() {
@@ -107,6 +144,17 @@ impl Paths {
     pub fn guard(&self) -> PathBuf {
         self.root.join("guard.json")
     }
+}
+
+/// Where `os` keeps per-user app data: `%APPDATA%`, `~/Library/Application Support`, or `$XDG_DATA_HOME` falling back
+/// to `~/.local/share`. The current folder when the variable it needs is missing.
+pub fn data_folder(os: &str, var: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    let folder = match os {
+        "windows" => var("APPDATA"),
+        "macos" | "ios" => var("HOME").map(|home| home.join("Library").join("Application Support")),
+        _ => var("XDG_DATA_HOME").filter(|path| path.has_root()).or_else(|| var("HOME").map(|home| home.join(".local").join("share"))),
+    };
+    folder.unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Writes through a temporary file and a rename so readers never see half a file. Each write gets its own temporary
@@ -309,6 +357,9 @@ impl Config {
     }
 }
 
+/// The state on Linux and macOS, where the loader finds what it can and runs plugins but hooks nothing
+pub const REPORT_ONLY: &str = "report-only";
+
 /// What the loader reports about itself. The launcher and the Endcord page show it. Nothing decides anything from it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -320,7 +371,7 @@ pub struct Status {
     pub started_at: u64,
     pub updated_at: u64,
     pub discord: DiscordBuild,
-    /// "running", or "refused" when the gate kept Endcord out of a build it doesn't know
+    /// "running", "refused" when the gate kept Endcord out of a build it doesn't know, or [`REPORT_ONLY`]
     pub state: String,
     pub problem: Option<String>,
     pub scan_ms: u64,
@@ -501,6 +552,32 @@ mod tests {
         let root = std::env::temp_dir().join(format!("endcord-common-{name}-{}", std::process::id()));
         _ = fs::remove_dir_all(&root);
         Paths::at(root)
+    }
+
+    #[test]
+    fn the_loader_goes_last_in_the_preload_list_and_comes_out_again() {
+        let ours = format!("/opt/endcord/{LOADER_FILE}");
+        assert_eq!(preload_with(b"", ours.as_bytes()), ours.as_bytes());
+        assert_eq!(preload_with(b"/a/libx.so", ours.as_bytes()), format!("/a/libx.so:{ours}").into_bytes());
+        let old = format!("/old/{LOADER_FILE}:/a/libx.so");
+        assert_eq!(preload_with(old.as_bytes(), ours.as_bytes()), format!("/a/libx.so:{ours}").into_bytes());
+        assert_eq!(preload_without(format!("/a/libx.so:{ours}").as_bytes(), LOADER_FILE), Some(b"/a/libx.so".to_vec()));
+        assert_eq!(preload_without(ours.as_bytes(), LOADER_FILE), Some(Vec::new()));
+        assert_eq!(preload_without(b"/a/libx.so", LOADER_FILE), None);
+    }
+
+    #[test]
+    fn each_platform_has_its_data_folder() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| PathBuf::from(value))
+        };
+        let home = env(&[("HOME", "/home/a"), ("APPDATA", "C:/Users/a/AppData/Roaming")]);
+        assert_eq!(data_folder("windows", home), PathBuf::from("C:/Users/a/AppData/Roaming"));
+        assert_eq!(data_folder("linux", home), Path::new("/home/a").join(".local").join("share"));
+        assert_eq!(data_folder("macos", home), Path::new("/home/a").join("Library").join("Application Support"));
+        assert_eq!(data_folder("linux", env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")])), PathBuf::from("/data"));
+        assert_eq!(data_folder("linux", env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "relative")])), Path::new("/home/a").join(".local").join("share"));
+        assert_eq!(data_folder("freebsd", env(&[])), PathBuf::from("."));
     }
 
     #[test]

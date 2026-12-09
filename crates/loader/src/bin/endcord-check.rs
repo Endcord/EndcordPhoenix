@@ -1,26 +1,39 @@
-//! `endcord-check [Discord.exe] [--json]`: runs everything the loader looks for against a Discord build on disk and
+//! `endcord-check [executable] [--json]`: runs everything the loader looks for against a Discord build on disk and
 //! says what works there. Exits with 1 when something doesn't.
 
-#[cfg(windows)]
-fn main() {
-    use endcord_sigscan::{Image, Layout};
+use std::path::PathBuf;
 
+use endcord_sigscan::{Image, Layout};
+
+/// The installed Phoenix, where its installer puts it
+fn installed() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA")?;
+        Some(PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe"))
+    } else {
+        None
+    }
+}
+
+fn main() {
     let mut json = false;
     let mut path = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--json") => json = true,
             Some("-h" | "--help") => {
-                println!("endcord-check [Discord.exe] [--json]\nChecks what Endcord finds in a Discord Phoenix build. Without a path, the installed one.");
+                println!(
+                    "endcord-check [executable] [--json]\nChecks what Endcord finds in a Discord Phoenix build. Without a path, the installed one on Windows."
+                );
                 return;
             }
-            _ => path = Some(std::path::PathBuf::from(arg)),
+            _ => path = Some(PathBuf::from(arg)),
         }
     }
-    let path = path.unwrap_or_else(|| {
-        let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
-        std::path::PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe")
-    });
+    let Some(path) = path.or_else(installed) else {
+        eprintln!("endcord-check needs the path of Discord Phoenix's executable here");
+        std::process::exit(2);
+    };
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -31,11 +44,12 @@ fn main() {
     let image = match Image::parse(&bytes, Layout::File) {
         Ok(image) => image,
         Err(error) => {
-            eprintln!("{} isn't a Windows executable Endcord can read: {error}", path.display());
+            eprintln!("{} isn't an executable Endcord can read: {error}", path.display());
             std::process::exit(2);
         }
     };
-    let fingerprint = endcord::scan::fingerprint(&bytes).unwrap_or_default();
+    let windows_build = bytes.starts_with(b"MZ");
+    let fingerprint = endcord::scan::file_fingerprint(&bytes);
     let checks = endcord::check::run(&image);
     let failed = checks.iter().filter(|check| !check.ok()).count();
 
@@ -52,16 +66,13 @@ fn main() {
             }
         }
         println!();
-        match failed {
-            0 => println!("All {} checks pass. Endcord works on this build.", checks.len()),
-            _ => println!("{failed} of {} checks fail. What they turn off stays off; the rest works.", checks.len()),
+        let total = checks.len();
+        match (failed, windows_build) {
+            (0, true) => println!("All {total} checks pass. Endcord works on this build."),
+            (_, true) => println!("{failed} of {total} checks fail. What they turn off stays off; the rest works."),
+            (0, false) => println!("All {total} checks pass. Outside Windows Endcord hooks nothing yet, so it only reports."),
+            (_, false) => println!("{failed} of {total} checks fail. Outside Windows Endcord hooks nothing yet, so it only reports."),
         }
     }
     std::process::exit(i32::from(failed > 0));
-}
-
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("endcord-check reads Windows builds of Discord Phoenix; build it for Windows");
-    std::process::exit(2);
 }

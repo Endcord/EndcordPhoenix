@@ -92,7 +92,7 @@ fn blocked(channel: u64) -> bool {
     {
         return blocked;
     }
-    match crate::windows::request_blocked("POST", &format!("/channels/{channel}/typing")) {
+    match crate::running::request_blocked("POST", &format!("/channels/{channel}/typing")) {
         Some(blocked) => {
             if let Ok(mut answer) = ANSWER.try_lock() {
                 *answer = Some((channel, Instant::now(), blocked));

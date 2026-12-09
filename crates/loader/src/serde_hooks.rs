@@ -404,14 +404,14 @@ fn rewrite_content(original: &str) -> Option<String> {
     // A text command first ("/bold hi"), then what the plugins do to any message
     let mut content = original.to_owned();
     if content.starts_with('/')
-        && let Some(made) = crate::windows::ask_command(content.clone(), channel, WAIT)
+        && let Some(made) = crate::running::ask_command(content.clone(), channel, WAIT)
         && !made.is_empty()
     {
         content = made;
     }
     let request = serde_json::json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
-    let wait = if crate::windows::slow_requests() { SLOW_WAIT } else { WAIT };
-    match crate::windows::ask_request(request.to_string(), wait) {
+    let wait = if crate::running::slow_requests() { SLOW_WAIT } else { WAIT };
+    match crate::running::ask_request(request.to_string(), wait) {
         Some(Outcome::Replace(json)) => {
             if let Some(text) = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|changed| changed["body"]["content"].as_str().map(str::to_owned))
             {
@@ -463,7 +463,7 @@ unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: 
             return None;
         }
         let payload = serde_json::json!({ "self_mute": mute == 1, "self_deaf": deaf == 1, "self_video": video == 1 });
-        match crate::windows::ask_event("@send:VOICE_STATE_UPDATE", payload.to_string(), WAIT)? {
+        match crate::running::ask_event("@send:VOICE_STATE_UPDATE", payload.to_string(), WAIT)? {
             Outcome::Replace(json) => {
                 let changed: serde_json::Value = serde_json::from_str(&json).ok()?;
                 changed["self_mute"].as_bool().filter(|&now| now != (mute == 1)).map(|now| (mute, u8::from(now)))
@@ -490,7 +490,7 @@ unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: 
 /// The body the plugins want a profile to have, if any
 fn rewrite_profile(bytes: &[u8]) -> Option<Vec<u8>> {
     // The users' overrides go in first, as in the gateway
-    let overridden = crate::overrides::apply(bytes, crate::windows::me_id().as_deref());
+    let overridden = crate::overrides::apply(bytes, crate::running::me_id().as_deref());
     let bytes = overridden.as_deref().unwrap_or(bytes);
     let changed = rewrite_profile_by_plugins(bytes);
     changed.or(overridden)
@@ -501,7 +501,7 @@ fn rewrite_profile_by_plugins(bytes: &[u8]) -> Option<Vec<u8>> {
     let parsed: serde_json::Value = serde_json::from_str(text).ok()?;
     let user = parsed["user"]["id"].as_str().unwrap_or("0");
     let response = format!(r#"{{"status":200,"body":{text},"request":{{"method":"GET","path":"/users/{user}/profile"}}}}"#);
-    match crate::windows::ask_response(response, WAIT)? {
+    match crate::running::ask_response(response, WAIT)? {
         Outcome::Replace(json) => {
             let changed: serde_json::Value = serde_json::from_str(&json).ok()?;
             serde_json::to_vec(&changed["body"]).ok()
@@ -543,7 +543,7 @@ unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usi
 /// The name the plugins want a file posted under, if any
 fn rename_attachment(filename: &str, uploaded: Option<&str>) -> Option<String> {
     let payload = serde_json::json!({ "filename": filename, "uploaded_filename": uploaded });
-    match crate::windows::ask_event("@send:ATTACHMENT", payload.to_string(), WAIT)? {
+    match crate::running::ask_event("@send:ATTACHMENT", payload.to_string(), WAIT)? {
         Outcome::Replace(json) => {
             let changed: serde_json::Value = serde_json::from_str(&json).ok()?;
             let name = changed["filename"].as_str()?;

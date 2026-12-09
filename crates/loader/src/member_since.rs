@@ -88,7 +88,7 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
 /// creation second, so they pass through as they are.
 unsafe extern "C-unwind" fn format_detour(out: usize, cx: usize, seconds: i64) -> usize {
     let _scope = guard::enter(Feature::MemberSince);
-    let seconds = std::panic::catch_unwind(|| crate::overrides::member_since(seconds, crate::windows::me_id().as_deref())).ok().flatten().unwrap_or(seconds);
+    let seconds = std::panic::catch_unwind(|| crate::overrides::member_since(seconds, crate::running::me_id().as_deref())).ok().flatten().unwrap_or(seconds);
     // SAFETY: `install` stores the trampoline right after hooking, before Discord's main thread runs, so no call gets
     // here first. It runs the original helper, whose signature `Format` spells out.
     let original: Format = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };

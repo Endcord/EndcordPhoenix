@@ -106,34 +106,21 @@ impl Host for PhoenixHost {
     }
 
     fn fetch(&self, plugin: &str, request: u32, json: &str) {
-        #[cfg(windows)]
-        {
-            let id = plugin.to_owned();
-            match serde_json::from_str::<crate::net::Request>(json) {
-                Ok(parsed) => crate::net::fetch(plugin, parsed, move |answer| crate::windows::fetched(id, request, answer)),
-                Err(error) => crate::windows::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
-            }
+        let id = plugin.to_owned();
+        match serde_json::from_str::<crate::net::Request>(json) {
+            Ok(parsed) => crate::net::fetch(plugin, parsed, move |answer| crate::running::fetched(id, request, answer)),
+            Err(error) => crate::running::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
         }
-        #[cfg(not(windows))]
-        let _ = (plugin, request, json);
     }
 
     fn fetch_now(&self, plugin: &str, json: &str) -> String {
-        #[cfg(windows)]
-        {
-            let answer = match serde_json::from_str::<crate::net::Request>(json) {
-                Ok(parsed) => crate::net::fetch_now(plugin, parsed, std::time::Duration::from_millis(2500)),
-                Err(error) => crate::net::Answer::Failed(error.to_string()),
-            };
-            match answer {
-                crate::net::Answer::Done { status, body } => serde_json::json!({ "status": status, "body": body }).to_string(),
-                crate::net::Answer::Failed(error) => serde_json::json!({ "error": error }).to_string(),
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (plugin, json);
-            r#"{"error":"fetchSync isn't available here"}"#.into()
+        let answer = match serde_json::from_str::<crate::net::Request>(json) {
+            Ok(parsed) => crate::net::fetch_now(plugin, parsed, std::time::Duration::from_millis(2500)),
+            Err(error) => crate::net::Answer::Failed(error.to_string()),
+        };
+        match answer {
+            crate::net::Answer::Done { status, body } => serde_json::json!({ "status": status, "body": body }).to_string(),
+            crate::net::Answer::Failed(error) => serde_json::json!({ "error": error }).to_string(),
         }
     }
 

@@ -507,7 +507,7 @@ fn current_page(index: usize) -> Option<Page> {
     if !fresh {
         let paths = PATHS.get()?;
         // While the plugins are being synced their catalog is busy: the last one stands in
-        let catalog = crate::windows::plugin_catalog().or_else(|| cache.as_ref().map(|cached| cached.catalog.clone())).unwrap_or_default();
+        let catalog = crate::running::plugin_catalog().or_else(|| cache.as_ref().map(|cached| cached.catalog.clone())).unwrap_or_default();
         let view = take(&VIEW)?.clone();
         let mut page = page::build(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"), &view);
         page.truncate_controls(MAX_CONTROLS);
@@ -1922,7 +1922,7 @@ fn run(control: usize, on: bool, app: usize) {
         let paths = PATHS.get()?;
         let action = control_action(control)?;
         let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let catalog = crate::windows::plugin_catalog().unwrap_or_default();
+        let catalog = crate::running::plugin_catalog().unwrap_or_default();
         let outcome = page::act_in(paths, &catalog, &action, on, &mut view);
         SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         // Any control but the eyedropper puts it away
@@ -1933,14 +1933,14 @@ fn run(control: usize, on: bool, app: usize) {
         Ok(Some((_, Ok(Some(Effect::Open(target)))))) => open_target(target),
         Ok(Some((_, Ok(Some(Effect::Relaunch { plain }))))) => relaunch(plain),
         Ok(Some((_, Ok(Some(Effect::Reload))))) => {
-            crate::windows::reload_plugins();
+            crate::running::reload_plugins();
             log_info("settings page: reloading every plugin");
         }
         Ok(Some((_, Ok(Some(Effect::CheckUpdates))))) => crate::settings::check_updates(),
         Ok(Some((_, Ok(Some(Effect::Search))))) => install_key_hook_on(this_thread()),
         Ok(Some((_, Ok(Some(Effect::Login))))) => crate::settings::apply_login(),
         Ok(Some((_, Ok(Some(Effect::Location(location)))))) => crate::settings::move_group(location),
-        Ok(Some((_, Ok(Some(Effect::PluginAction { plugin, key }))))) => crate::windows::plugin_action(plugin, key),
+        Ok(Some((_, Ok(Some(Effect::PluginAction { plugin, key }))))) => crate::running::plugin_action(plugin, key),
         Ok(Some((_, Ok(Some(Effect::Page(page)))))) => {
             if let Some(index) = ENTRIES.iter().position(|entry| entry.page == page) {
                 _ = open(index);
@@ -1954,7 +1954,7 @@ fn run(control: usize, on: bool, app: usize) {
             log_info("settings page: the eyedropper waits for a click");
         }
         Ok(Some((_, Ok(Some(Effect::Saved { plugin, then }))))) => {
-            crate::windows::after_save(plugin.clone(), then);
+            crate::running::after_save(plugin.clone(), then);
             log_info(&format!("settings page: {plugin}'s changes saved"));
         }
         Ok(Some((action, Ok(None)))) => {
