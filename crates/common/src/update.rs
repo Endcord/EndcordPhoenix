@@ -412,7 +412,9 @@ fn keep_previous(paths: &Paths, install: &Path, current: &str, files: &[String])
             kept.push(file.clone());
         }
     }
-    let previous = Staged { version: current.to_owned(), files: kept, staged_at: 0 };
+    // When it was put aside, which is when the update went in
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let previous = Staged { version: current.to_owned(), files: kept, staged_at: now };
     write_atomic(&keep.join("update.json"), &serde_json::to_vec_pretty(&previous).map_err(io::Error::other)?)
 }
 
@@ -421,6 +423,14 @@ pub fn previous(paths: &Paths) -> Option<Staged> {
     let previous: Staged = serde_json::from_slice(&fs::read(paths.previous().join("update.json")).ok()?).ok()?;
     let whole = !previous.files.is_empty() && previous.files.iter().all(|file| UPDATABLE.contains(&file.as_str()) && paths.previous().join(file).is_file());
     whole.then_some(previous)
+}
+
+/// Whether the version the last update put in has ended early on every start since it went in, three in a row: then
+/// it's the release, not a plugin, and going back beats holding plugins.
+pub fn never_started(paths: &Paths) -> bool {
+    let Some(previous) = previous(paths) else { return false };
+    let Some((failed, since)) = crate::boot::early_ends(paths) else { return false };
+    failed >= crate::boot::HELD_AFTER && since >= previous.staged_at && crate::boot::last_good_at(paths).is_none_or(|good| good < previous.staged_at)
 }
 
 /// Puts back the version the last update replaced. Returns it.
@@ -740,5 +750,38 @@ mod tests {
 
         let release = release("v0.2.0", &["endcord.dll", "SHA256SUMS", "SHA256SUMS.sig"]);
         assert!(compare("0.1.0", &release, 5).signature.is_some_and(|asset| asset.name == SIGNATURE));
+    }
+
+    #[test]
+    fn an_update_that_never_started_is_spotted_but_not_one_that_did() {
+        let paths = scratch("never-started");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let keep = |kept_at: u64| {
+            fs::create_dir_all(paths.previous()).unwrap();
+            fs::write(paths.previous().join("endcord.dll"), b"old").unwrap();
+            let previous = Staged { version: "0.1.0".into(), files: vec!["endcord.dll".into()], staged_at: kept_at };
+            fs::write(paths.previous().join("update.json"), serde_json::to_vec(&previous).unwrap()).unwrap();
+        };
+        keep(now - 60_000);
+        assert!(!never_started(&paths), "no start yet");
+        for _ in 0..3 {
+            crate::boot::begin(&paths);
+        }
+        assert!(never_started(&paths), "three early ends since the update went in");
+
+        crate::boot::confirm(&paths, Some(vec![]));
+        crate::boot::begin(&paths);
+        crate::boot::begin(&paths);
+        crate::boot::begin(&paths);
+        assert!(!never_started(&paths), "it stayed up once since the update, so it's not the release");
+
+        crate::boot::forget(&paths);
+        _ = fs::remove_file(paths.last_good());
+        for _ in 0..3 {
+            crate::boot::begin(&paths);
+        }
+        keep(now + 60_000);
+        assert!(!never_started(&paths), "the early ends began before the update");
+        _ = fs::remove_dir_all(&paths.root);
     }
 }

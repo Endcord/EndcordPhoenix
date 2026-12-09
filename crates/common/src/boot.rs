@@ -20,6 +20,8 @@ pub const HELD_AFTER: u32 = 3;
 struct Starting {
     /// Early ends before the start that wrote this
     failed: u32,
+    /// Unix milliseconds of the first start in this run of early ends
+    since: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,13 +42,33 @@ pub struct Start {
 /// Counts the start that is beginning. A start with plugins held back counts from zero again, so the next one is
 /// normal whatever happens to it.
 pub fn begin(paths: &Paths) -> Start {
-    let failed = fs::read(paths.starting()).ok().map_or(0, |bytes| serde_json::from_slice::<Starting>(&bytes).map_or(1, |starting| starting.failed + 1));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let (failed, since) = match early_ends(paths) {
+        Some((failed, since)) => (failed, since),
+        None => (0, now),
+    };
     let held = failed >= HELD_AFTER;
-    let note = Starting { failed: if held { 0 } else { failed } };
+    let note = Starting { failed: if held { 0 } else { failed }, since: if held { now } else { since } };
     if let Ok(json) = serde_json::to_vec(&note) {
         _ = write_atomic(&paths.starting(), &json);
     }
     Start { failed, held }
+}
+
+/// How many starts in a row have ended early, counting the last one, and since when (Unix milliseconds). None when the
+/// last start ended well.
+pub fn early_ends(paths: &Paths) -> Option<(u32, u64)> {
+    let bytes = fs::read(paths.starting()).ok()?;
+    Some(match serde_json::from_slice::<Starting>(&bytes) {
+        Ok(starting) => (starting.failed + 1, starting.since),
+        Err(_) => (1, 0),
+    })
+}
+
+/// When the last start that stayed up was, in Unix milliseconds
+pub fn last_good_at(paths: &Paths) -> Option<u64> {
+    let modified = fs::metadata(paths.last_good()).and_then(|meta| meta.modified()).ok()?;
+    Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
 /// Discord stayed up: the start was a good one. `plugins` are the ones running, kept to name suspects later; None

@@ -129,6 +129,26 @@ fn main() -> ExitCode {
                     _ = endcord_common::update::report_problem(&paths, env!("CARGO_PKG_VERSION"), problem, now);
                 }
             }
+        } else if endcord_common::update::never_started(&paths) {
+            // The last update has ended early on every start since it went in: the release, not a plugin, so it goes
+            let broken = env!("CARGO_PKG_VERSION");
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+            match endcord_common::update::roll_back(&paths, &install) {
+                Ok(Some(version)) => {
+                    let mut config = Config::load(&paths);
+                    config.skip_version = Some(broken.to_owned());
+                    config.auto_update = false;
+                    _ = config.save(&paths);
+                    endcord_common::boot::forget(&paths);
+                    let problem = format!(
+                        "Endcord {broken} closed early every time Discord started, so Endcord went back to {version}. Updates are off until you turn them on."
+                    );
+                    println!("{problem}");
+                    _ = endcord_common::update::report_problem(&paths, &version, problem, now);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("couldn't go back from {broken}, which keeps closing early: {error}"),
+            }
         } else {
             if !no_update {
                 look_for_update(&paths);
