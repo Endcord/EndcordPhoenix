@@ -1,7 +1,8 @@
 //! x86-64 inline hooks for Windows, Linux, Android and macOS. A hook writes `jmp [rip+0]` over a function's first
 //! instructions and moves them, re-encoded for their new address, to a trampoline within 2 GiB that jumps back.
 //! [`plan`] and [`relocate`] work anywhere. Installing needs an x86-64 process and no thread running the target's first
-//! bytes; elsewhere `Hook::install` returns `Error::Unsupported`. AArch64 hooking isn't implemented yet.
+//! bytes; elsewhere `Hook::install` returns `Error::Unsupported`. [`aarch64`] plans and relocates AArch64 patches, but
+//! no backend installs them yet.
 
 use std::fmt;
 
@@ -101,6 +102,8 @@ pub fn jump(to: u64) -> [u8; JUMP_LEN] {
     bytes[6..].copy_from_slice(&to.to_le_bytes());
     bytes
 }
+
+pub mod aarch64;
 
 #[cfg(windows)]
 mod sys;

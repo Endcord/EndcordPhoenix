@@ -14,7 +14,7 @@ impl Hook {
     /// # Safety
     /// None needed here; the signature matches the real backends.
     pub unsafe fn install(_function: &[u8], _detour: usize) -> Result<Self, Error> {
-        Err(Error::Unsupported("inline hooks need x86-64; AArch64 isn't implemented yet"))
+        Err(Error::Unsupported("no backend installs hooks on this target yet; AArch64 has only a planner"))
     }
 
     pub fn original(&self) -> usize {
