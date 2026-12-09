@@ -1,6 +1,6 @@
 # Plugins
 
-The 60 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 61 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -45,6 +45,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
 | OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
+| RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests |
 | ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway |
 | ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun | none |
 | SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat | requests |
@@ -188,6 +189,9 @@ Phoenix and the Electron build.
 - NoDMWhileStreaming makes DMs arrive silent while you stream, and a notification counts them afterwards. Phoenix's DM
   list isn't changed.
 - NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
+- RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
+  back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
+  start, as in Endcord.
 - SecretGuard holds back only the text of a message. Phoenix sends a message's files whatever its text, so the files
   still go, and the notice says so.
 - SendTimestamps has `/timestamp 2026-12-24 18:00 R` in place of the picker button, and turns a time in backticks

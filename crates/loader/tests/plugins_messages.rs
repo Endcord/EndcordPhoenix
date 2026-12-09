@@ -124,3 +124,23 @@ fn clear_urls_cleans_links_you_send_by_the_clearurls_rules() {
     assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["content"], "https://ex.test/?k=v");
     no_errors(&host);
 }
+
+#[test]
+fn remind_me_holds_the_command_back_and_keeps_the_reminder() {
+    let (mut engine, host) = with(&["remind-me"]);
+    let before = std::time::Instant::now();
+    assert_eq!(send(&mut engine, "5", "/remindme 5 m stretch your legs").as_deref(), Some(""), "the command isn't sent");
+    assert_eq!(host.toasts().last().unwrap().1, "I'll remind you about \"stretch your legs\" in 5 minutes.");
+    let stored = host.stored("remind-me", endcord_runtime::Area::Data).unwrap();
+    assert!(stored.contains("stretch your legs") && stored.contains("\"channelId\":\"5\""), "{stored}");
+    let due = engine.next_timer().expect("a timer waits for it");
+    let wait = due.duration_since(before).as_secs();
+    assert!((290..=301).contains(&wait), "due in about five minutes, not {wait} s");
+
+    assert_eq!(send(&mut engine, "5", "/remindme soon"), Some(String::new()));
+    assert!(host.toasts().last().unwrap().1.starts_with("Write it as /remindme"));
+    assert_eq!(send(&mut engine, "5", "/remindme 0 h nothing"), Some(String::new()));
+    assert_eq!(host.toasts().last().unwrap().1, "Give a positive amount of time.");
+    assert_eq!(send(&mut engine, "5", "remind me later"), None, "plain messages go as they are");
+    no_errors(&host);
+}
