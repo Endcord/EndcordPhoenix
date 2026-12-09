@@ -71,6 +71,11 @@ section back before Discord's load path runs.
 - Each call has a time budget, 50 ms by default. A plugin over budget is interrupted (it can't catch that) and the event
   passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
   plugin per turn.
+- Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
+  timers and commands: `gateway`, `requests`, `net`, `users`, `clipboard` and `open`
+  ([PLUGINS.md](PLUGINS.md#permissions) lists what each covers). The bridge refuses the rest in Rust, so patching
+  JavaScript's built-ins doesn't get past it, and holds a plugin to what it declared when it loaded, which is what its
+  settings show.
 - Errors stay with their plugin. A hook that throws is logged under the plugin's id, and the rest keep running.
 - Stopping a plugin removes everything it registered through its `ctx`.
 - Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
