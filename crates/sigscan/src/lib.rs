@@ -1,6 +1,7 @@
 //! Finds code in a client build without fixed offsets: by the strings it uses, the calls it makes and byte patterns
 //! with wildcards. Every lookup returns all matches, so a locator can insist on exactly one.
 
+mod image;
 mod locator;
 mod pe;
 mod xref;
@@ -8,8 +9,8 @@ mod xref;
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub use image::{Error, Function, Image, Layout, Section};
 pub use locator::{Locator, Manifest, Outcome, Resolved, ViaStub, resolve_all};
-pub use pe::{Error, Function, Image, Layout, Section};
 pub use xref::XrefIndex;
 
 /// Bytes with wildcards, written like `48 8D 05 ?? ?? ?? ??`

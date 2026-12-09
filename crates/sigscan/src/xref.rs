@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::pe::{Function, Image, Section};
+use crate::image::{Function, Image, Section};
 use crate::{RIP_OPCODES, StrRef, loads_immediate_near};
 
 /// A RIP-relative load or lea of a target: the instruction's first byte and the RVA just past its displacement, so the
