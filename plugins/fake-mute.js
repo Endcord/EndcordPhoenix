@@ -4,6 +4,7 @@
 export default definePlugin({
     name: "FakeMute",
     description: "Appear muted to others in voice while your microphone stays on. Switch it on in the settings.",
+    warning: "Discord can suspend accounts for this: it tells Discord's servers you're muted when you aren't.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
