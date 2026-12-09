@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The loader and launcher are Windows-only. Linux (x86-64) and macOS (arm64) check that the other crates stay portable.
+        # Linux (x86-64) and macOS (arm64) build the loader and launcher too, in report-only mode
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
@@ -26,18 +26,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
-      - name: Test everything (Windows)
-        if: runner.os == 'Windows'
+      - name: Test
         run: cargo test --workspace --all-targets
-      - name: Clippy (Windows)
-        if: runner.os == 'Windows'
+      - name: Clippy
         run: cargo clippy --workspace --all-targets
-      - name: Test the portable crates
-        if: runner.os != 'Windows'
-        run: cargo test -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
-      - name: Clippy the portable crates
-        if: runner.os != 'Windows'
-        run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
       - name: Test the profiles mirror (Linux)
         if: runner.os == 'Linux'
         # Since Node 21, --test doesn't search a folder, so name the file
