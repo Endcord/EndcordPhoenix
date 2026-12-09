@@ -34,5 +34,8 @@ openssl ec -in endcord-release.pem -pubout -outform DER | tail -c 65 | xxd -p -c
 openssl ec -in endcord-release-backup.pem -pubout -outform DER | tail -c 65 | xxd -p -c 65
 ```
 
+`SHA256SUMS` ends with a `version vX.Y.Z` line, signed along with the hashes, and the updater refuses sums that name
+another release, so an old signed release can't come back under a newer tag.
+
 Put the two hex lines in `SIGNING_KEYS`. From the release that ships them, every later release has to be signed. The
 check is `endcord_common::p256`, an ECDSA P-256 verifier with no dependencies, tested against signatures OpenSSL made.

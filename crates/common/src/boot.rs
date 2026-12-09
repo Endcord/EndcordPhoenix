@@ -22,6 +22,8 @@ struct Starting {
     failed: u32,
     /// Unix milliseconds of the first start in this run of early ends
     since: u64,
+    /// Written by a start that ran with plugins held back
+    held: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +50,7 @@ pub fn begin(paths: &Paths) -> Start {
         None => (0, now),
     };
     let held = failed >= HELD_AFTER;
-    let note = Starting { failed: if held { 0 } else { failed }, since: if held { now } else { since } };
+    let note = Starting { failed: if held { 0 } else { failed }, since: if held { now } else { since }, held };
     if let Ok(json) = serde_json::to_vec(&note) {
         _ = write_atomic(&paths.starting(), &json);
     }
@@ -63,6 +65,13 @@ pub fn early_ends(paths: &Paths) -> Option<(u32, u64)> {
         Ok(starting) => (starting.failed + 1, starting.since),
         Err(_) => (1, 0),
     })
+}
+
+/// When the last start ran with plugins held back and still ended early, when that start was (Unix milliseconds). Then
+/// plugins aren't the cause.
+pub fn held_start_ended_early(paths: &Paths) -> Option<u64> {
+    let starting: Starting = serde_json::from_slice(&fs::read(paths.starting()).ok()?).ok()?;
+    starting.held.then_some(starting.since)
 }
 
 /// When the last start that stayed up was, in Unix milliseconds

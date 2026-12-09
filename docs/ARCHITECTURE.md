@@ -198,7 +198,8 @@ ended early. After three in a row, one start runs with every plugin that's on ke
 the plugins turned on since Discord last stayed up (`last-good.json`). Plugins turned on during that start still
 start. The next start is normal again.
 
-When the early ends all came after an update and no start has stayed up since, the release is to blame, not a plugin:
+When no start has stayed up since an update and even the start with plugins held back ended early, the release is to
+blame, not a plugin:
 the launcher puts the previous version back before the next start, skips the broken one, turns automatic updates off
 and says why on the Updater page. Electron Endcord does the same (its ADR 0003).
 

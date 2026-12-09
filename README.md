@@ -130,5 +130,5 @@ hour, before it starts Discord. It puts the new files in place so Discord starts
 `target\release`) never updates itself.
 
 The files an update replaced are kept. "Go back" on the Updater page (or `endcord-launch --rollback`) puts them back
-and restarts Discord, and the version gone back from isn't offered again. An update that ends early three starts in a
-row, with none staying up since it went in, is undone the same way on its own.
+and restarts Discord, and the version gone back from isn't offered again. An update that keeps ending early, even with
+plugins held back, and never stayed up since it went in, is undone the same way on its own.

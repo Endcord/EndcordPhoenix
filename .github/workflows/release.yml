@@ -44,6 +44,8 @@ jobs:
           $files = "endcord.dll", "endcord-launch.exe", "endcord-start.exe", "endcord-check.exe" | ForEach-Object { "$out/$_" }
           $files += "$out.zip"
           $lines = foreach ($file in $files) { "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower(), (Split-Path $file -Leaf) }
+          # Signed with the hashes, so an old signed release can't be published again under a newer tag
+          $lines += "version ${{ github.ref_name }}"
           [IO.File]::WriteAllText("SHA256SUMS", ($lines -join "`n") + "`n")
           Copy-Item "$out/endcord.dll", "$out/endcord-launch.exe", "$out/endcord-start.exe", "$out/endcord-check.exe" .
       - name: Publish

@@ -111,15 +111,18 @@ fn main() -> ExitCode {
         && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
         && installed_copy(&install)
     {
+        // The version the last update put in, which a release that ships no launcher can't tell from this program's own
+        let replaced_by =
+            endcord_common::update::previous(&paths).and_then(|previous| previous.replaced_by).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         if roll_back {
             match endcord_common::update::roll_back(&paths, &install) {
                 Ok(Some(version)) => {
                     let mut config = Config::load(&paths);
-                    config.skip_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+                    config.skip_version = Some(replaced_by.clone());
                     // An older updater doesn't know about skipping, so it would install this version again
                     config.auto_update = false;
                     _ = config.save(&paths);
-                    println!("went back to Endcord {version}; {} won't be installed again, and automatic updates are off", env!("CARGO_PKG_VERSION"));
+                    println!("went back to Endcord {version}; {replaced_by} won't be installed again, and automatic updates are off");
                 }
                 Ok(None) => println!("there's no earlier version to go back to"),
                 Err(error) => {
@@ -131,7 +134,7 @@ fn main() -> ExitCode {
             }
         } else if endcord_common::update::never_started(&paths) {
             // The last update has ended early on every start since it went in: the release, not a plugin, so it goes
-            let broken = env!("CARGO_PKG_VERSION");
+            let broken = replaced_by.as_str();
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
             match endcord_common::update::roll_back(&paths, &install) {
                 Ok(Some(version)) => {
@@ -164,7 +167,15 @@ fn main() -> ExitCode {
         eprintln!("endcord.dll isn't next to this program; pass --dll");
         return ExitCode::from(1);
     };
-    let launched = match launch(&Launch { exe: &exe, dll: &dll, home: home.as_deref(), args: &[], init_timeout: Duration::from_secs(30), dry_run }) {
+    // A dry run ends Discord before it can exit normally, so its start would count as one that ended early
+    let starting_before = dry_run.then(|| std::fs::read(paths.starting()).ok());
+    let launched = launch(&Launch { exe: &exe, dll: &dll, home: home.as_deref(), args: &[], init_timeout: Duration::from_secs(30), dry_run });
+    match starting_before {
+        Some(Some(bytes)) => _ = endcord_common::write_atomic(&paths.starting(), &bytes),
+        Some(None) => _ = std::fs::remove_file(paths.starting()),
+        None => {}
+    }
+    let launched = match launched {
         Ok(launched) => launched,
         Err(error) => {
             eprintln!("{error}");

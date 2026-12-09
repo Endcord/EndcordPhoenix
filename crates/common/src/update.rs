@@ -274,6 +274,9 @@ pub struct Staged {
     pub files: Vec<String>,
     /// Unix milliseconds
     pub staged_at: u64,
+    /// For the kept previous version: the version that replaced it
+    #[serde(default)]
+    pub replaced_by: Option<String>,
 }
 
 impl Paths {
@@ -353,7 +356,7 @@ pub fn stage(paths: &Paths, files: &[(String, Vec<u8>)], version: &str, now: u64
         _ = fs::remove_dir_all(&target);
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the update has no endcord.dll"));
     }
-    let staged = Staged { version: version.to_owned(), files: staged_files, staged_at: now };
+    let staged = Staged { version: version.to_owned(), files: staged_files, staged_at: now, replaced_by: None };
     write_atomic(&target.join("update.json"), &serde_json::to_vec_pretty(&staged).map_err(io::Error::other)?)?;
     Ok(staged)
 }
@@ -368,7 +371,7 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
         _ = fs::remove_dir_all(paths.staged());
         return Ok(None);
     }
-    keep_previous(paths, install, current, &staged.files)?;
+    keep_previous(paths, install, current, &staged.version, &staged.files)?;
     put_in_place(&paths.staged(), install, &staged.files)?;
     for file in RETIRED {
         _ = fs::remove_file(install.join(file));
@@ -397,7 +400,7 @@ fn put_in_place(from: &Path, install: &Path, files: &[String]) -> io::Result<()>
 }
 
 /// Saves the installed copies of what an update is about to replace, as `current`
-fn keep_previous(paths: &Paths, install: &Path, current: &str, files: &[String]) -> io::Result<()> {
+fn keep_previous(paths: &Paths, install: &Path, current: &str, replaced_by: &str, files: &[String]) -> io::Result<()> {
     // An apply that failed partway is being retried: what's installed is half new, and the copy already kept is right
     if previous(paths).is_some_and(|kept| kept.version == current) {
         return Ok(());
@@ -414,7 +417,7 @@ fn keep_previous(paths: &Paths, install: &Path, current: &str, files: &[String])
     }
     // When it was put aside, which is when the update went in
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let previous = Staged { version: current.to_owned(), files: kept, staged_at: now };
+    let previous = Staged { version: current.to_owned(), files: kept, staged_at: now, replaced_by: Some(replaced_by.to_owned()) };
     write_atomic(&keep.join("update.json"), &serde_json::to_vec_pretty(&previous).map_err(io::Error::other)?)
 }
 
@@ -425,12 +428,18 @@ pub fn previous(paths: &Paths) -> Option<Staged> {
     whole.then_some(previous)
 }
 
-/// Whether the version the last update put in has ended early on every start since it went in, three in a row: then
-/// it's the release, not a plugin, and going back beats holding plugins.
+/// Whether the version the last update put in keeps ending early: no start has stayed up since it went in, and even a
+/// start with plugins held back ended early. Then it's the release, not a plugin.
 pub fn never_started(paths: &Paths) -> bool {
     let Some(previous) = previous(paths) else { return false };
-    let Some((failed, since)) = crate::boot::early_ends(paths) else { return false };
-    failed >= crate::boot::HELD_AFTER && since >= previous.staged_at && crate::boot::last_good_at(paths).is_none_or(|good| good < previous.staged_at)
+    let Some(held_at) = crate::boot::held_start_ended_early(paths) else { return false };
+    held_at >= previous.staged_at && crate::boot::last_good_at(paths).is_none_or(|good| good < previous.staged_at)
+}
+
+/// The release a `SHA256SUMS` names on its `version` line, signed with the rest, so an old signed release can't be
+/// passed off under a newer tag
+pub fn sums_version(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.trim().strip_prefix("version ")).map(str::trim)
 }
 
 /// Puts back the version the last update replaced. Returns it.
@@ -648,9 +657,9 @@ mod tests {
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
         fs::write(install.join("endcord.dll"), b"0.1.0").unwrap();
-        keep_previous(&paths, &install, "0.1.0", &["endcord.dll".into()]).unwrap();
+        keep_previous(&paths, &install, "0.1.0", "0.2.0", &["endcord.dll".into()]).unwrap();
         fs::write(install.join("endcord.dll"), b"half of 0.2.0").unwrap();
-        keep_previous(&paths, &install, "0.1.0", &["endcord.dll".into()]).unwrap();
+        keep_previous(&paths, &install, "0.1.0", "0.2.0", &["endcord.dll".into()]).unwrap();
         assert_eq!(fs::read(paths.previous().join("endcord.dll")).unwrap(), b"0.1.0");
         _ = fs::remove_dir_all(&paths.root);
     }
@@ -753,13 +762,20 @@ mod tests {
     }
 
     #[test]
+    fn the_sums_name_their_release() {
+        assert_eq!(sums_version("abc  endcord.dll\nversion v0.3.0\n"), Some("v0.3.0"));
+        assert_eq!(sums_version("abc  endcord.dll\n"), None);
+        assert_eq!(parse_sums("version v0.3.0\n").len(), 0, "the version line isn't a file");
+    }
+
+    #[test]
     fn an_update_that_never_started_is_spotted_but_not_one_that_did() {
         let paths = scratch("never-started");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let keep = |kept_at: u64| {
             fs::create_dir_all(paths.previous()).unwrap();
             fs::write(paths.previous().join("endcord.dll"), b"old").unwrap();
-            let previous = Staged { version: "0.1.0".into(), files: vec!["endcord.dll".into()], staged_at: kept_at };
+            let previous = Staged { version: "0.1.0".into(), files: vec!["endcord.dll".into()], staged_at: kept_at, replaced_by: None };
             fs::write(paths.previous().join("update.json"), serde_json::to_vec(&previous).unwrap()).unwrap();
         };
         keep(now - 60_000);
@@ -767,21 +783,23 @@ mod tests {
         for _ in 0..3 {
             crate::boot::begin(&paths);
         }
-        assert!(never_started(&paths), "three early ends since the update went in");
+        assert!(!never_started(&paths), "three early ends, but plugins could still be the cause");
+        assert!(crate::boot::begin(&paths).held, "so the next start holds them back");
+        assert!(never_started(&paths), "and when that start ends early too, it's the release");
 
         crate::boot::confirm(&paths, Some(vec![]));
-        crate::boot::begin(&paths);
-        crate::boot::begin(&paths);
-        crate::boot::begin(&paths);
+        for _ in 0..4 {
+            crate::boot::begin(&paths);
+        }
         assert!(!never_started(&paths), "it stayed up once since the update, so it's not the release");
 
         crate::boot::forget(&paths);
         _ = fs::remove_file(paths.last_good());
-        for _ in 0..3 {
+        for _ in 0..4 {
             crate::boot::begin(&paths);
         }
         keep(now + 60_000);
-        assert!(!never_started(&paths), "the early ends began before the update");
+        assert!(!never_started(&paths), "the held start was before the update");
         _ = fs::remove_dir_all(&paths.root);
     }
 }

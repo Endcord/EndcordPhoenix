@@ -91,6 +91,11 @@ pub fn download(paths: &Paths) -> Result<Staged, String> {
             None => None,
         };
         update::check_signature(&sums, signature.as_deref(), update::SIGNING_KEYS)?;
+        // The version is signed along with the hashes, so an old signed release can't come back under a newer tag
+        let latest = check.latest.as_deref().unwrap_or_default().trim_start_matches('v');
+        if update::sums_version(&String::from_utf8_lossy(&sums)).map(|version| version.trim_start_matches('v')) != Some(latest) {
+            return Err(format!("{} doesn't say it's for {latest}, so nothing was installed", update::SUMS));
+        }
     }
     let sums = update::parse_sums(&String::from_utf8_lossy(&sums));
     let mut files = Vec::new();
