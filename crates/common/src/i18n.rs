@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(tr("Developer").as_deref(), Some("Geliştirici"));
         assert_eq!(tr("Total 66").as_deref(), Some("Toplam 66"));
         assert_eq!(tr("Up to date · checked 5 min ago").as_deref(), Some("Güncel · 5 dk önce denetlendi"), "a part is translated too");
-        assert_eq!(tr("Search 24 decorations…").as_deref(), Some("24 decorations içinde ara…"));
+        assert_eq!(tr("Search 24 decorations…").as_deref(), Some("24 dekorasyon içinde ara…"));
         assert_eq!(tr("Alpha crashed Discord on this build").as_deref(), Some("Alpha bu sürümde Discord'u çökertti"));
         assert_eq!(tr("Alpha and Beta crashed Discord on this build").as_deref(), Some("Alpha ve Beta bu sürümde Discord'u çökertti"), "a list inside a line");
         assert_eq!(tr("Alpha didn't start (it threw). Beta logged 9 errors").as_deref(), Some("Alpha başlamadı (it threw). Beta 9 hata kaydetti"));
