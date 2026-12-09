@@ -6,6 +6,8 @@ export default definePlugin({
     category: "appearance",
     tags: ["Appearance"],
     permissions: ["requests"],
+    // one strips others' themes, the other shows the ones hidden in their bios
+    conflicts: ["fake-profile-themes"],
     // profiles Discord already loaded keep their theme until a restart
     restartNeeded: true,
     start(ctx) {
