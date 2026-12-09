@@ -29,7 +29,7 @@ data a plugin keeps is in `storage/`. They are turned on in Discord: User Settin
 | FakeProfileThemes | `fake-profile-themes` | Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding | Appearance, Customisation |
 | GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance |
 | GoogleThat | `google-that` | Adds a command to send a internet search link | Commands, Utility |
-| Hide Endcord | `hide-endcord` | Press F8 to hide or bring back everything Endcord shows: buttons, icons, menu entries, badges and settings. Plugins keep working. | popular |
+| Hide Endcord | `hide-endcord` | Press F8 to hide or bring back Endcord's settings and buttons. Plugins keep working, and badges stay. | popular |
 | HopOn | `hop-on` | Hop on! Opens a configurable URL when a message matches a custom regex in the current channel. | Fun |
 | ID Translater | `id-translater` | Automatically translates Discord IDs to clickable @ mentions or # references | Chat, Utility |
 | iLoveSpam | `i-love-spam` | Do not hide messages from 'likely spammers' | Utility, Chat |
@@ -101,7 +101,25 @@ message itself.
 - **BypassStatus, MessageNotifier, KeywordNotify, WhosWatching, WebcamStartNotifier:** Windows notifications. The lists
   Endcord fills from right-click menus are settings (comma-separated ids). WhosWatching's list is also copied by its
   button.
-- **CustomProfile:** pictures are links to images on Discord's CDN, as Endcord shares them.
+- **CustomProfile:** Endcord's data model, badge order, Nitro rules and sharing format, so profiles go both ways
+  between Phoenix and Electron.
+  - **Editor.** A "Custom Profile" row (a pencil) in Endcord's settings group holds the editor, by section: names,
+    pictures, colours (each with 24 colours to pick and a `#rrggbb` field), account, badges (each with a Discord icon)
+    and collectibles. "Open Custom Profile" is in the plugin's settings, as in Endcord. Endcord's pencil in Discord's
+    header bar has no counterpart: Phoenix draws that bar itself.
+  - **Badges.** With custom badges set they replace the account's own Discord badges, for you and for others' shared
+    profiles, as in Endcord; badges other plugins add (GlobalBadges) stay after them.
+  - **Names.** As in Endcord, a shared profile changes others' username; the display name changes only for you.
+  - **Pictures.** Yours may be any https picture (only you see one that isn't on Discord's CDN); shared ones must be on
+    Discord's CDN, as Endcord shares them.
+  - **Not available on Phoenix:** the account creation date (Phoenix reads it from the id; it is still shared), shop
+    pickers for decorations, effects, frames, nameplates and name styles (their ids are typed), presets and other
+    accounts' profiles.
+  - **Sharing.** Endcord posts your profile to the profiles channel by itself and reads the channel's history. Phoenix
+    gives plugins neither (no request as your account, no history), so you send it: **Share** copies the message, or
+    type `/shareprofile` in #profiles. Endcord reminds you once per change, and warns once, as Endcord does, when
+    you aren't in the Endcord server. Others' profiles are read as Discord delivers the channel's messages and kept
+    between starts.
 - **EncryptedMessage:** the chat-bar lock is the "Encrypt what I send" switch and the technique a number; an encrypted
   message you receive shows its text under it (Endcord decrypts it from the message menu). The ciphertext matches
   Endcord's byte for byte, so both versions read each other.
@@ -120,6 +138,13 @@ message itself.
 - **Translate:** Google Translate only (DeepL and Kagi want credentials in request headers, which plugins can't send).
   Auto-Translate makes the send wait for the translation (up to about 3 s); "Translate last message" shows the last
   message in your channel translated, in a notification and on the clipboard.
+- **MessageLogger:** deleted messages are red by default (Endcord's "Red text"; Phoenix colours an `ansi` code block),
+  or marked, or crossed out. Your own are logged too: a message you delete comes back as a message (Phoenix takes it
+  off the screen before Discord says it was deleted), and your own edits' earlier versions go in a small card under
+  the message, so the text Discord puts in the edit box stays yours. Endcord's red overlay has no counterpart.
+- **Plugins that need a restart** (`restartNeeded`): CustomProfile, FakeNitro, FakeProfileThemes, NoProfileThemes and
+  GlobalBadges change users and profiles as Discord loads them; turning them on or off, or changing CustomProfile,
+  shows a "Restart required" card at the top of the Plugins page, as in Endcord.
 - **Messages Discord loads from history** (scrolling up, opening a channel) come through a request whose answer isn't
   hooked, so the plugins that change messages as they arrive reach live messages only.
 

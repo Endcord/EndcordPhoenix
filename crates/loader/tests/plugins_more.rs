@@ -357,7 +357,9 @@ fn global_badges_show_on_profiles_with_their_pictures() {
 fn custom_profile_pictures_come_from_discords_cdn() {
     let (mut engine, host) = with(&["custom-profile"]);
     set(&mut engine, "custom-profile", "avatar", json!("https://evil.example/me.png"));
-    assert!(host.images().is_empty(), "only Discord's CDN, as Endcord shares them");
+    assert_eq!(host.images().len(), 1, "any picture shows to you, as in Endcord");
+    engine.action("custom-profile", "share");
+    assert!(!host.copied()[0].contains("evil.example"), "but only Discord's CDN goes to others");
     let picture = "https://cdn.discordapp.com/attachments/1/2/me.png";
     set(&mut engine, "custom-profile", "avatar", json!(picture));
     set(&mut engine, "custom-profile", "banner", json!("https://media.discordapp.net/attachments/1/2/banner.gif"));
@@ -371,8 +373,8 @@ fn custom_profile_pictures_come_from_discords_cdn() {
     let out = changed(profile(&mut engine, "1", json!({ "bio": "real" })));
     assert_eq!(out["body"]["user_profile"]["banner"], mine["banner"]);
     engine.action("custom-profile", "share");
-    assert!(host.copied()[0].contains("Avatar · Banner"), "{:?}", host.copied());
-    assert!(host.copied()[0].contains(picture));
+    assert!(host.copied().last().unwrap().contains("Avatar · Banner"), "{:?}", host.copied());
+    assert!(host.copied().last().unwrap().contains(picture));
 }
 
 #[test]

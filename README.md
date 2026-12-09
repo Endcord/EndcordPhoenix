@@ -63,13 +63,14 @@ the update check once, and `--dry-run` checks a build in a Discord that never ru
 ## Settings, inside Discord
 
 There is no separate Endcord window. Discord's own **User Settings** sidebar gets an **Endcord Settings** section with
-three tabs, just above Billing and wearing icons from Discord's own set. Each opens its page right there, laid out like Discord's own settings
+four tabs, just above Billing and wearing icons from Discord's own set. Each opens its page right there, laid out like Discord's own settings
 with its own cards, switches and buttons: a header card with the page's buttons, then sections of cards.
 
 | Page | What it has |
 |---|---|
 | **Endcord** | The version, how Endcord is doing, **Reload Plugins** and **Relaunch Discord**. **Overview** cards (plugins on, gateway events, updates), **Quick Actions**, **Troubleshooting** (Safe Mode) and **About** |
 | **Plugins** | Filters (All, Enabled, Disabled, Popular), then a card per plugin, two to a row: its name, POPULAR / NEW tags, a settings gear and its switch. The gear opens the plugin's settings on their own screen: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Folder** to add your own |
+| **Custom Profile** | CustomProfile's editor: names, pictures, profile colours (colours to pick), badges with their icons, decorations; **Share** and **Join the Endcord server** |
 | **Updater** | **Check for Updates**, **Automatically update**, **Include pre-releases**, the last check, and **What's New** |
 
 Every switch writes a file under `%APPDATA%\EndcordPhoenix`, and the loader applies it within a second, so editing those

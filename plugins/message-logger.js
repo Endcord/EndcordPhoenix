@@ -1,8 +1,11 @@
-// Message Logger: a message someone deletes stays where it was, marked "(deleted)", and an edited message keeps what
-// it said before above it, each earlier version marked "(edited)". Discord draws the messages, so the marks are part of
-// the text. It knows the messages that arrived while Discord was open; older history loaded later isn't known to it.
+// Message Logger: a message someone deletes stays where it was, in red (Endcord's "Red text": Phoenix colours an ansi
+// code block) and marked "(deleted)", and an edited message keeps what it said before above it, each earlier version
+// marked "(edited)". Everyone's messages, your own included. Discord draws the messages, so the marks are part of the
+// message. It knows the messages that arrived while Discord was open; older history loaded later isn't known to it.
 //
-// Your own edited messages are never changed: Discord would put the marks in the edit box the next time you edit.
+// Your own messages: Phoenix takes a message you delete off the screen itself, before Discord says it was deleted, so
+// yours come back as a message again rather than as a change to one. What your own edited messages said before goes
+// in a small card under them instead of in their text, which Discord would put in the edit box the next time you edit.
 
 /** Messages kept in memory, to know what a deleted message said */
 const REMEMBER = 5000;
@@ -24,9 +27,10 @@ export default definePlugin({
         logDeletes: { type: "boolean", default: true, description: "Keep deleted messages" },
         deleteStyle: {
             type: "select",
-            default: "label",
-            description: "Deleted messages",
+            default: "text",
+            description: "The style of deleted messages",
             options: [
+                { label: "Red text", value: "text" },
                 { label: "Marked", value: "label" },
                 { label: "Crossed out", value: "strike" }
             ]
@@ -82,10 +86,27 @@ export default definePlugin({
         };
         // Each line struck through; a message with a code block stays as it is, since the marks would break it
         const crossed = text => (text.includes("```") ? text : text.split("\n").map(line => (line.trim() ? `~~${line}~~` : line)).join("\n"));
-        const deleted = message => {
-            const text = ctx.settings.deleteStyle === "strike" && message.content ? crossed(message.content) : message.content;
-            return { ...message, content: [withVersions(message.id, text), "-# (deleted)"].filter(Boolean).join("\n") };
+        // Red: the text in an ansi code block, every line in red. A fence inside it would end the block, so it is broken up
+        const RED = "\u001b[0;31m";
+        const red = text => {
+            const lines = text.replace(/```/g, "`\u200b`\u200b`").replace(/\u001b/g, "").split("\n");
+            return ["```ansi", ...lines.map(line => `${RED}${line}`), "```"].join("\n");
         };
+        const styled = text => {
+            if (!text) return text;
+            if (ctx.settings.deleteStyle === "strike") return crossed(text);
+            if (ctx.settings.deleteStyle === "label") return text;
+            return red(text);
+        };
+        const deleted = message => ({ ...message, content: [withVersions(message.id, styled(message.content)), "-# (deleted)"].filter(Boolean).join("\n") });
+        // Your own edited message's earlier versions, in a small card under it: the text stays yours to edit
+        const historyCard = id => ({
+            type: "rich",
+            color: 0x80848e,
+            description: (versions.get(id) ?? []).map(oneLine).filter(Boolean).map(old => `${old} (edited)`).join("\n").slice(0, 4000),
+            footer: { text: "Message Logger" }
+        });
+        const withHistoryCard = (id, embeds) => [...(embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger"), historyCard(id)];
         const log = message => {
             const kept = ctx.storage.get("deleted") ?? [];
             kept.push({
@@ -116,12 +137,17 @@ export default definePlugin({
                 return;
             }
             remember({ ...before, ...update });
-            if (!ctx.settings.logEdits || ignored(before) || mine(before)) return;
+            if (!ctx.settings.logEdits || ignored(before)) return;
             if (update.content !== undefined && update.content !== before.content) {
                 versions.set(update.id, [...(versions.get(update.id) ?? []), before.content].slice(-VERSIONS));
             }
+            if (!versions.has(update.id)) return;
+            if (mine(before)) {
+                // An update without the embeds would leave Discord's as they were; the card goes with the ones it had
+                return { ...update, embeds: withHistoryCard(update.id, update.embeds ?? before.embeds) };
+            }
             // An update that carries the text (an edit, or an embed arriving) would put the plain text back
-            if (update.content === undefined || !versions.has(update.id)) return;
+            if (update.content === undefined) return;
             return { ...update, content: withVersions(update.id, update.content) };
         });
 
@@ -130,6 +156,12 @@ export default definePlugin({
             const message = messages.get(deletion.id);
             if (!message || ignored(message)) return;
             log(message);
+            // Phoenix already took your own off the screen: it comes back as a message, without the nonce that would
+            // tie it to one being sent
+            if (mine(message)) {
+                const { nonce: _nonce, ...kept } = deleted(message);
+                return ctx.gateway.retype("MESSAGE_CREATE", { ...kept, embeds: (message.embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger") });
+            }
             return ctx.gateway.retype("MESSAGE_UPDATE", deleted(message));
         });
 
@@ -140,7 +172,10 @@ export default definePlugin({
             kept.forEach(id => log(messages.get(id)));
             const rest = bulk.ids.filter(id => !kept.includes(id));
             // One event goes on per event that came: a lone message is marked like any other; several stay as they were
-            if (!rest.length && kept.length === 1) return ctx.gateway.retype("MESSAGE_UPDATE", deleted(messages.get(kept[0])));
+            if (!rest.length && kept.length === 1) {
+                const message = messages.get(kept[0]);
+                return ctx.gateway.retype(mine(message) ? "MESSAGE_CREATE" : "MESSAGE_UPDATE", deleted(message));
+            }
             return rest.length ? { ...bulk, ids: rest } : null;
         });
     }

@@ -16,12 +16,32 @@ export interface Author {
     id?: string;
 }
 
-export type SettingDefinition =
+/** What any setting may also say about how the settings page shows it */
+export interface SettingLayout {
+    /** A line under the label */
+    note?: string;
+    /** Faint text in an empty field */
+    placeholder?: string;
+    /** One of Discord's icons by name (StaffBadge, NitroWheel, BoostGem, Bug, Gift, Quests, Orbs, Calendar, …) */
+    icon?: string;
+    /** Shown on that page of Endcord's instead of in the plugin's settings (`"profile"`: the Custom Profile page) */
+    page?: string;
+    /** The section title it goes under on that page */
+    section?: string;
+    /** Its place: settings come back to the page sorted by key, so give each its place to keep the declared order */
+    order?: number;
+    /** A change shows fully only after Discord restarts: the page asks for one */
+    restartNeeded?: boolean;
+}
+
+export type SettingDefinition = SettingLayout & (
     | { type: "boolean"; default: boolean; description: string }
     | { type: "number"; default: number; description: string; min?: number; max?: number }
     | { type: "select"; default: string | number | boolean; description: string; options: { label: string; value: string | number | boolean }[] }
+    /** `#rrggbb`, or "" for none: a field with colours to pick */
+    | { type: "color"; default: string; description: string }
     /** `secret` hides the value in the settings page */
-    | { type: "string"; default: string; description: string; secret?: boolean };
+    | { type: "string"; default: string; description: string; secret?: boolean });
 
 export type SettingsSchema = Record<string, SettingDefinition>;
 
@@ -41,8 +61,14 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     /** Shown before someone turns this on, when the plugin can surprise them */
     warning?: string;
     settings?: S;
-    /** Buttons in the plugin's settings; a press calls the handler given to `ctx.ui.onAction(key, …)` */
-    actions?: Record<string, { label: string; description?: string }>;
+    /**
+     * Buttons in the plugin's settings; a press calls the handler given to `ctx.ui.onAction(key, …)`. `page` puts one in
+     * that page's header instead (`alsoInSettings` keeps it in the settings too), `opens` makes it open that page,
+     * `primary` gives it Discord's filled look, and `order` keeps the declared order
+     */
+    actions?: Record<string, { label: string; description?: string; page?: string; opens?: string; alsoInSettings?: boolean; primary?: boolean; order?: number }>;
+    /** Turning it on or off shows fully only after Discord restarts: the Plugins page asks for one */
+    restartNeeded?: boolean;
     /** Everything registered through `ctx` is removed again when the plugin stops */
     start(ctx: PluginContext<S>): void;
     stop?(): void;

@@ -32,11 +32,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE
 
 use crate::log::Log;
 use crate::native_map::{
-    self, ANY_SIZE, BLOCK_MOUSE, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV,
-    CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE,
-    ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG,
-    TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, style,
+    self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK,
+    CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_COLOR, ICON_ID,
+    ICON_SCALE, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL,
+    TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, icon_named, style,
 };
+
+/// Warning (a triangle), by the restart card
+const ICON_WARNING: u16 = 0x02a9;
 use crate::settings::{ENTRIES, alloc_near, log_info, log_warn, open_target, patch_code, relaunch};
 use crate::settings_map::SettingsMap;
 
@@ -66,6 +69,7 @@ static VIEW: Mutex<View> = Mutex::new(View {
     tags: Vec::new(),
     editing: None,
     draft: String::new(),
+    changed: Vec::new(),
 });
 /// `VIEW.searching`, readable without the lock: whether keys go into the search box
 static SEARCHING: AtomicBool = AtomicBool::new(false);
@@ -79,7 +83,7 @@ static APP: AtomicUsize = AtomicUsize::new(0);
 /// is that flag trusted to say when nobody holds the App, so a redraw can be asked for from a key.
 static APP_CELL_SEEN: AtomicBool = AtomicBool::new(false);
 /// The most switches and buttons a page holds; each has its own callback box and element id
-const MAX_CONTROLS: usize = 256;
+const MAX_CONTROLS: usize = 1024;
 /// How long a built page is reused before the files are read again
 const REFRESH: Duration = Duration::from_millis(1500);
 /// Space between the header card and the sections, in pixels
@@ -646,10 +650,11 @@ impl Ui<'_> {
             }
             let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), ..Look::default() });
 
-            // The card in a box that blocks the mouse, so a click on the panel never reaches a card under it
+            // The card in a box that blocks clicks, so a click on the panel never reaches a card under it, but lets the
+            // scroll wheel through: a panel taller than the window scrolls with the page under the mouse
             let mut shield = self.row(0.0, false);
             set(self.style(&mut shield), style::FLEX_SHRINK, some(0.0));
-            *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE;
+            *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
             self.push(&mut shield, card);
             let shield = self.finish(&mut shield);
 
@@ -726,7 +731,81 @@ impl Ui<'_> {
     unsafe fn item(&mut self, item: &Item) -> Option<Element> {
         unsafe {
             match item {
-                Item::Switch { label, description, on, .. } => self.switch(label, description, *on),
+                Item::Switch { label, description, on, icon, .. } => {
+                    let icon = icon.as_deref().and_then(icon_named);
+                    let switch = self.switch(label, description, *on)?;
+                    let Some(icon) = icon else { return Some(switch) };
+                    // The icon, then Discord's switch row taking the rest
+                    let mut row = self.row(12.0, true);
+                    let icon = self.icon(icon);
+                    self.push(&mut row, icon);
+                    let switch = self.shared(switch);
+                    self.push(&mut row, switch);
+                    Some(self.finish(&mut row))
+                }
+                Item::Warning { title, text, button } => {
+                    let mut row = self.row(16.0, true);
+                    let icon = self.icon(ICON_WARNING);
+                    self.push(&mut row, icon);
+                    let mut left = self.column(2.0);
+                    share(self.style(&mut left));
+                    self.push(&mut left, self.text(TEXT_NAME, title, Tone::Warning));
+                    if !text.is_empty() {
+                        self.push(&mut left, self.text(TEXT_SMALL, text, Tone::Muted));
+                    }
+                    let left = self.finish(&mut left);
+                    self.push(&mut row, left);
+                    let end = self.buttons(std::slice::from_ref(button), false);
+                    self.push(&mut row, end);
+                    Some(self.finish(&mut row))
+                }
+                Item::Color { label, description, value, text, placeholder, active, clear, swatches, .. } => {
+                    // The label, then the colour set and its field (and a cross that clears it), then the colours
+                    let mut column = self.column(8.0);
+                    let mut titles = self.column(2.0);
+                    self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
+                    if !description.is_empty() {
+                        self.push(&mut titles, self.text(TEXT_SMALL, description, Tone::Muted));
+                    }
+                    let titles = self.finish(&mut titles);
+                    self.push(&mut column, titles);
+
+                    let mut top = self.row(8.0, true);
+                    let preview = self.square(*value, 36.0, false);
+                    self.push(&mut top, preview);
+                    let mut inside = Vec::new();
+                    let mut words = self.column(0.0);
+                    share(self.style(&mut words));
+                    self.push(&mut words, self.text(TEXT_SMALL_STRONG, text, if *placeholder { Tone::Muted } else { Tone::Plain }));
+                    inside.push(self.finish(&mut words));
+                    if *active {
+                        inside.push(self.caret());
+                    }
+                    let field = match self.field_clickable(label, inside, *active) {
+                        Some(field) => field,
+                        None => self.empty(),
+                    };
+                    self.push(&mut top, field);
+                    if clear.is_some()
+                        && let Some(cross) = self.icon_button(ICON_CLOSE, "Clear")
+                    {
+                        self.push(&mut top, cross);
+                    }
+                    let top = self.finish(&mut top);
+                    self.push(&mut column, top);
+
+                    let mut colours = self.row(6.0, false);
+                    set(self.style(&mut colours), style::WRAP, 1u8);
+                    for swatch in swatches {
+                        let name = format!("#{:06x}", swatch.rgb);
+                        if let Some(square) = self.swatch(&name, swatch.rgb, swatch.picked) {
+                            self.push(&mut colours, square);
+                        }
+                    }
+                    let colours = self.finish(&mut colours);
+                    self.push(&mut column, colours);
+                    Some(self.finish(&mut column))
+                }
                 Item::Button { label, description, button } => {
                     let mut row = self.row(16.0, true);
                     let mut left = self.column(2.0);
@@ -1194,6 +1273,25 @@ impl Ui<'_> {
         }
     }
 
+    /// A rounded square of colour `rgb` (`0xRRGGBB`), `size` pixels; none shows as an empty outlined square
+    unsafe fn square(&self, rgb: Option<u32>, size: f32, picked: bool) -> Element {
+        unsafe {
+            let mut square = self.div();
+            let style = self.style(&mut square);
+            paint_square(style, rgb, size, picked);
+            self.finish(&mut square)
+        }
+    }
+
+    /// A colour to pick: a small square that is a control, outlined in white when it is the colour set
+    unsafe fn swatch(&mut self, label: &str, rgb: u32, picked: bool) -> Option<Element> {
+        unsafe {
+            self.clickable_with(label, Vec::new(), false, |style| {
+                paint_square(style, Some(rgb), 24.0, picked);
+            })
+        }
+    }
+
     /// The search box: a rounded field with what it holds (or a faint placeholder), a caret while keys go into it, and
     /// a cross that empties it. A click on the field sends keys to it.
     unsafe fn search(&mut self, search: &Search) -> Element {
@@ -1342,6 +1440,54 @@ unsafe fn field_look(style: *mut u8, active: bool) {
     }
 }
 
+/// `0xRRGGBB` as gpui's `h s l` in 0..1
+fn hsl(rgb: u32) -> [f32; 3] {
+    let [r, g, b] = [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff].map(|channel| channel as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < f32::EPSILON {
+        return [0.0, 0.0, l];
+    }
+    let d = max - min;
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    [h / 6.0, s, l]
+}
+
+/// Styles a square of colour: its size, rounded corners, the colour (or nothing) and a border, white when `picked`
+///
+/// # Safety
+/// As [`set`].
+unsafe fn paint_square(style: *mut u8, rgb: Option<u32>, size: f32, picked: bool) {
+    unsafe {
+        set(style, style::SIZE, pixels(size));
+        set(style, style::SIZE + 8, pixels(size));
+        set(style, style::FLEX_SHRINK, some(0.0));
+        for corner in 0..4 {
+            set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+        }
+        if let Some(rgb) = rgb {
+            let [h, s, l] = hsl(rgb);
+            set(style, style::BACKGROUND, 0u64);
+            set(style, style::BACKGROUND + 8, [h, s, l, 1.0f32]);
+            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+        }
+        let width = if picked { 2.0 } else { 1.0 };
+        for side in 0..4 {
+            set(style, style::BORDER_WIDTHS + side * 8, pixels(width));
+        }
+        let border = if picked { [0.0f32, 0.0, 1.0, 1.0] } else { [0.0f32, 0.0, 1.0, 0.16] };
+        set(style, style::BORDER_COLOR, 1u32);
+        set(style, style::BORDER_COLOR + 4, border);
+    }
+}
+
 /// Carries out a control and asks the settings view to draw again
 fn run(control: usize, on: bool, app: usize) {
     let result = std::panic::catch_unwind(|| {
@@ -1364,6 +1510,11 @@ fn run(control: usize, on: bool, app: usize) {
         Ok(Some((_, Ok(Some(Effect::Login))))) => crate::settings::apply_login(),
         Ok(Some((_, Ok(Some(Effect::Location(location)))))) => crate::settings::move_group(location),
         Ok(Some((_, Ok(Some(Effect::PluginAction { plugin, key }))))) => crate::windows::plugin_action(plugin, key),
+        Ok(Some((_, Ok(Some(Effect::Page(page)))))) => {
+            if let Some(index) = ENTRIES.iter().position(|entry| entry.page == page) {
+                _ = open(index);
+            }
+        }
         Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
         Ok(None) | Err(_) => {}
@@ -1384,8 +1535,9 @@ fn run(control: usize, on: bool, app: usize) {
 fn estimated_height(popup: &Popup) -> f32 {
     let item = |item: &Item| -> f32 {
         match item {
-            Item::Switch { description, .. } if description.is_empty() => 36.0,
-            Item::Switch { .. } | Item::Button { .. } => 56.0,
+            Item::Switch { description, .. } if description.is_empty() => 40.0,
+            Item::Switch { .. } | Item::Button { .. } | Item::Warning { .. } => 60.0,
+            Item::Color { swatches, .. } => 96.0 + 32.0 * (swatches.len() / 12) as f32,
             Item::Choices { choices, .. } => 64.0 + 40.0 * (choices.len().saturating_sub(1) / 3) as f32,
             Item::Dropdown { dropdown, .. } => 48.0 + if dropdown.open { 8.0 + 34.0 * dropdown.options.len() as f32 } else { 0.0 },
             Item::Text { text, .. } => 64.0 + 22.0 * (text.chars().count() / 50) as f32,
@@ -1393,7 +1545,8 @@ fn estimated_height(popup: &Popup) -> f32 {
         }
     };
     let items: f32 = popup.items.iter().map(|entry| item(entry) + 2.0 * ITEM_GAP + 1.0).sum();
-    2.0 * CARD_PADDING + 56.0 + items
+    // Generous: text wraps more than counted, and a panel cut off at the end of the page can't be scrolled to
+    (2.0 * CARD_PADDING + 56.0 + items) * 1.25 + 48.0
 }
 
 /// Puts in, once, the message hook on Discord's UI thread `thread` (where its window and a click on the search box

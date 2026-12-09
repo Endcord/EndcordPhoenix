@@ -129,11 +129,56 @@ pub const ICON_SEARCH: u16 = 0x0184;
 pub const ICON_CHEVRON_DOWN: u16 = 0x0075;
 pub const ICON_CHEVRON_UP: u16 = 0x0078;
 pub const ICON_CHECK: u16 = 0x006f;
+/// Pencil, for the Custom Profile row
+pub const ICON_PENCIL: u16 = 0x01e5;
+
+/// Icons a plugin's setting may name (`icon` in its schema), by their name in Discord's icon set and their number in it
+/// on this build
+pub const ICON_NAMES: &[(&str, u16)] = &[
+    ("Badge", 0x002a),
+    ("BoostGem", 0x003d),
+    ("BoostTier1", 0x0040),
+    ("BoostTier2", 0x0042),
+    ("BoostTier3", 0x0044),
+    ("Bug", 0x004b),
+    ("Calendar", 0x004d),
+    ("CircleInformation", 0x007b),
+    ("Clock", 0x0088),
+    ("Crown", 0x009c),
+    ("Gift", 0x0139),
+    ("Heart", 0x0155),
+    ("Image", 0x015d),
+    ("ImageSparkle", 0x0163),
+    ("Link", 0x0177),
+    ("NitroWheel", 0x01ab),
+    ("Orbs", 0x01ad),
+    ("PaintPalette", 0x01ae),
+    ("PaintbrushThin", 0x01b3),
+    ("Pencil", 0x01e5),
+    ("PencilSparkle", 0x01e6),
+    ("Quests", 0x01ff),
+    ("Server", 0x0221),
+    ("Shield", 0x0229),
+    ("ShieldUser", 0x022c),
+    ("Sparkles", 0x023e),
+    ("StaffBadge", 0x0243),
+    ("Star", 0x0250),
+    ("StarShooting", 0x0252),
+    ("Warning", 0x02a9),
+];
+
+/// An icon's number by its name, among [`ICON_NAMES`]
+pub fn icon_named(name: &str) -> Option<u16> {
+    ICON_NAMES.iter().find(|(known, _)| *known == name).map(|&(_, id)| id)
+}
 
 /// The Interactivity's hitbox behaviour: 1 is BlockMouse (Discord's floating layers set it), so what is under it gets no
 /// clicks
 pub const HITBOX_BEHAVIOR: usize = 0x4df;
 pub const BLOCK_MOUSE: u8 = 1;
+/// BlockMouseExceptScroll: clicks stop here, the scroll wheel goes on to what is under it (five of Discord's own
+/// floating layers write 2 here through the same Interactivity accessor)
+pub const BLOCK_MOUSE_EXCEPT_SCROLL: u8 = 2;
 pub const DEFERRED_SIZE: usize = 0x28;
 /// The theme colour word Party Mode and the quick switcher give their icons
 pub const THEME_ICON_COLOR: usize = 0x6a4;

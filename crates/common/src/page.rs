@@ -38,6 +38,8 @@ pub enum Place {
     Source,
     /// Its releases page, with what each version changed
     Releases,
+    /// The official Endcord server's invite
+    Server,
 }
 
 impl Place {
@@ -57,9 +59,13 @@ impl Place {
             }
             Place::Source => Ok(format!("https://github.com/{}", repository())),
             Place::Releases => Ok(format!("https://github.com/{}/releases", repository())),
+            Place::Server => Ok(SERVER_INVITE.to_owned()),
         }
     }
 }
+
+/// The official Endcord server
+pub const SERVER_INVITE: &str = "https://discord.gg/endcord";
 
 /// Which plugins the Plugins page lists
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,6 +102,8 @@ pub enum DropdownId {
     Show,
     /// Which tags a plugin must have (Plugins page)
     Tags,
+    /// A pick-one setting shown as a drop-down, by its place in the plugin's settings (Custom Profile page)
+    Setting(u16),
 }
 
 /// What the page shows beyond the files: kept by the loader while Discord runs, changed by the page's own buttons
@@ -115,6 +123,9 @@ pub struct View {
     /// The plugin text or number setting being typed into, and what it holds so far
     pub editing: Option<Editing>,
     pub draft: String,
+    /// Plugins turned on or off and settings changed while Discord runs, as (plugin, setting), so the pages can say when
+    /// a restart is needed to see them
+    pub changed: Vec<(String, Option<String>)>,
 }
 
 /// A plugin setting being typed into
@@ -182,6 +193,10 @@ pub enum Action {
     CrashProbe,
     /// Forget what was found in Discord's code, so the next start looks again (a button)
     ClearCache,
+    /// Put these settings of a plugin back to their defaults (a button)
+    Reset { plugin: String, keys: Vec<String> },
+    /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates` (a button)
+    Page(String),
 }
 
 /// What the loader does after a switch or a button, beyond the files [`act`] wrote
@@ -207,6 +222,8 @@ pub enum Effect {
         plugin: String,
         key: String,
     },
+    /// Show another of Endcord's pages
+    Page(String),
 }
 
 /// How a line of text shows
@@ -249,11 +266,21 @@ fn button(label: impl Into<String>, action: Action) -> Button {
     Button { label: label.into(), action, primary: false }
 }
 
+/// A colour to pick with one click: its square, and what picking it does
+#[derive(Debug, Clone, PartialEq)]
+pub struct Swatch {
+    /// `0xRRGGBB`
+    pub rgb: u32,
+    pub action: Action,
+    /// It is the colour set now
+    pub picked: bool,
+}
+
 /// One thing in a section's card
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// A setting: label and description, with a switch at the end
-    Switch { action: Action, label: String, description: String, on: bool },
+    /// A setting: label and description, with a switch at the end; `icon` (one of Discord's icons, by name) before it
+    Switch { action: Action, label: String, description: String, on: bool, icon: Option<String> },
     /// Label and description, with a button at the end
     Button { label: String, description: String, button: Button },
     /// Label and description over a row of buttons, the one picked primary: a pick-one setting
@@ -262,6 +289,21 @@ pub enum Item {
     Dropdown { label: String, description: String, dropdown: Dropdown },
     /// Label and description over a text field: what the setting holds (or a faint placeholder); a click types into it
     Text { label: String, description: String, text: String, placeholder: bool, active: bool, action: Action },
+    /// A colour setting: its label, a square of the colour set (none when unset) next to a field with its `#rrggbb`
+    /// (a click types into it), a button that clears it, then a row of colours to pick from
+    Color {
+        label: String,
+        description: String,
+        value: Option<u32>,
+        text: String,
+        placeholder: bool,
+        active: bool,
+        edit: Action,
+        clear: Option<Action>,
+        swatches: Vec<Swatch>,
+    },
+    /// Something to act on, in gold: a title, a line under it, and a button at the end (Restart required)
+    Warning { title: String, text: String, button: Button },
     /// A line of text
     Note(String),
 }
@@ -400,10 +442,16 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
     for item in items {
         match item {
             Item::Switch { action, .. } => out.push(Control::Switch(action)),
-            Item::Button { button, .. } => out.push(Control::Button(&button.action)),
+            Item::Button { button, .. } | Item::Warning { button, .. } => out.push(Control::Button(&button.action)),
             Item::Choices { choices, .. } => out.extend(choices.iter().map(|choice| Control::Button(&choice.action))),
             Item::Dropdown { dropdown, .. } => dropdown_controls(std::slice::from_ref(dropdown), out),
             Item::Text { action, .. } => out.push(Control::Button(action)),
+            // The field, the cross, then the colours, as they are drawn
+            Item::Color { edit, clear, swatches, .. } => {
+                out.push(Control::Button(edit));
+                out.extend(clear.iter().map(Control::Button));
+                out.extend(swatches.iter().map(|swatch| Control::Button(&swatch.action)));
+            }
             Item::Note(_) => {}
         }
     }
@@ -475,7 +523,7 @@ impl Page {
         let mut out: Vec<(&Action, &str, &str, bool)> = self
             .items()
             .filter_map(|item| match item {
-                Item::Switch { action, label, description, on } => Some((action, label.as_str(), description.as_str(), *on)),
+                Item::Switch { action, label, description, on, .. } => Some((action, label.as_str(), description.as_str(), *on)),
                 _ => None,
             })
             .collect();
@@ -497,7 +545,7 @@ impl Page {
         for block in &self.blocks {
             match block {
                 Block::Section(section) => out.extend(section.items.iter().flat_map(|item| match item {
-                    Item::Button { button, .. } => std::slice::from_ref(button),
+                    Item::Button { button, .. } | Item::Warning { button, .. } => std::slice::from_ref(button),
                     Item::Choices { choices, .. } => choices.as_slice(),
                     _ => &[],
                 })),
@@ -590,6 +638,7 @@ impl Page {
                     Item::Note(_) => true,
                     Item::Choices { choices, .. } => take(choices.len()),
                     Item::Dropdown { dropdown, .. } => take(dropdown_count(dropdown)),
+                    Item::Color { clear, swatches, .. } => take(1 + usize::from(clear.is_some()) + swatches.len()),
                     _ => take(1),
                 }),
                 Block::Search { search, dropdowns } => {
@@ -626,15 +675,11 @@ impl Section {
     }
 
     fn switch(&mut self, action: Action, label: impl Into<String>, description: impl Into<String>, on: bool) {
-        self.items.push(Item::Switch { action, label: label.into(), description: description.into(), on });
+        self.items.push(Item::Switch { action, label: label.into(), description: description.into(), on, icon: None });
     }
 
     fn button(&mut self, label: impl Into<String>, description: impl Into<String>, button: Button) {
         self.items.push(Item::Button { label: label.into(), description: description.into(), button });
-    }
-
-    fn choices(&mut self, label: impl Into<String>, description: impl Into<String>, choices: Vec<Button>) {
-        self.items.push(Item::Choices { label: label.into(), description: description.into(), choices });
     }
 
     fn dropdown(&mut self, label: impl Into<String>, description: impl Into<String>, dropdown: Dropdown) {
@@ -657,6 +702,8 @@ pub struct PluginMeta {
     pub settings: Value,
     /// The plugin's own buttons: `{ key: { label, description } }`
     pub actions: Value,
+    /// Turning it on or off shows fully only after Discord restarts (`restartNeeded` in its definition)
+    pub restart: bool,
 }
 
 /// Every loaded plugin's [`PluginMeta`], by id. Plugins missing from it get a name made from their id and no options.
@@ -762,61 +809,181 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// A plugin's options as items: a switch per on/off option, a row of buttons per pick-one option, a text field per text
-/// or number option (the one being typed into shows what is typed), then the plugin's own buttons
-fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value, actions: &Value, view: &View) {
-    let values = setting_values(paths, id, schema);
-    for (key, setting) in schema.as_object().into_iter().flatten() {
-        let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
-        let value = values.get(key).cloned().unwrap_or(Value::Null);
-        match setting.get("type").and_then(Value::as_str) {
-            Some("boolean") => section.switch(Action::Flag { plugin: id.into(), key: key.clone() }, title, "", value == Value::Bool(true)),
-            Some("select") => {
-                let buttons = choices(setting)
-                    .into_iter()
-                    .map(|(label, choice)| Button {
-                        label,
-                        primary: choice == value,
-                        action: Action::Choice { plugin: id.into(), key: key.clone(), value: choice },
-                    })
-                    .collect();
-                section.choices(title, "", buttons);
+/// The colours a colour setting offers with one click: Discord's role colours, its brand colours, white and black
+pub const PALETTE: [u32; 24] = [
+    0x1abc9c, 0x2ecc71, 0x3498db, 0x9b59b6, 0xe91e63, 0xf1c40f, 0xe67e22, 0xe74c3c, 0x95a5a6, 0x607d8b, 0x5865f2, 0xeb459e, 0x11806a, 0x1f8b4c, 0x206694,
+    0x71368a, 0xad1457, 0xc27c0e, 0xa84300, 0x992d22, 0x979c9f, 0x546e7a, 0xffffff, 0x000000,
+];
+
+/// `#rrggbb` (the `#` optional) as `0xRRGGBB`
+pub fn parse_color(text: &str) -> Option<u32> {
+    let hex = text.trim().strip_prefix('#').unwrap_or(text.trim());
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(hex, 16).ok()).flatten()
+}
+
+/// A plugin's settings (or buttons) in the order it declared them: JSON objects come back sorted by key, so each may
+/// carry its place as `order`; the rest follow by key
+fn ordered(schema: &Value) -> Vec<(&String, &Value)> {
+    let mut settings: Vec<(&String, &Value)> = schema.as_object().into_iter().flatten().collect();
+    settings.sort_by(|a, b| {
+        let place = |setting: &Value| setting.get("order").and_then(Value::as_f64).unwrap_or(f64::MAX);
+        place(a.1).total_cmp(&place(b.1))
+    });
+    settings
+}
+
+/// The page a setting or a plugin's button belongs to, when it isn't the plugin's own settings
+fn page_of(entry: &Value) -> Option<&str> {
+    entry.get("page").and_then(Value::as_str).filter(|page| !page.is_empty())
+}
+
+/// One setting as an item: a switch for on/off, a row of buttons for a few choices (a drop-down for many, when `index`
+/// names it), a field with colours to pick for a colour, a text field for text or a number (the one being typed into
+/// shows what is typed)
+fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, index: Option<u16>) -> Item {
+    let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
+    let note = setting.get("note").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let icon = setting.get("icon").and_then(Value::as_str).filter(|icon| !icon.is_empty()).map(str::to_owned);
+    match setting.get("type").and_then(Value::as_str) {
+        Some("boolean") => {
+            Item::Switch { action: Action::Flag { plugin: id.into(), key: key.into() }, label: title, description: note, on: *value == Value::Bool(true), icon }
+        }
+        Some("select") => {
+            let buttons: Vec<Button> = choices(setting)
+                .into_iter()
+                .map(|(label, choice)| Button {
+                    label,
+                    primary: choice == *value,
+                    action: Action::Choice { plugin: id.into(), key: key.into(), value: choice },
+                })
+                .collect();
+            match index {
+                Some(index) if buttons.len() > 4 => {
+                    let dropdown = pick_one(DropdownId::Setting(index), view, buttons);
+                    Item::Dropdown { label: title, description: note, dropdown }
+                }
+                _ => Item::Choices { label: title, description: note, choices: buttons },
             }
-            kind => {
-                let number = kind == Some("number");
-                let active = view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == *key);
-                let secret = setting.get("secret").and_then(Value::as_bool).unwrap_or(false);
-                let held = match &value {
-                    Value::String(text) => text.clone(),
-                    Value::Null => String::new(),
-                    other => other.to_string(),
-                };
-                let (text, placeholder) = if active {
-                    (view.draft.clone(), false)
-                } else if held.is_empty() {
-                    (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true)
-                } else if secret {
-                    ("•".repeat(8), false)
-                } else {
-                    (held.clone(), false)
-                };
-                section.items.push(Item::Text {
-                    label: title,
-                    description: String::new(),
-                    text,
-                    placeholder,
-                    active,
-                    action: Action::Edit { plugin: id.into(), key: key.clone(), number, from: held },
-                });
+        }
+        Some("color") => {
+            let held = value.as_str().unwrap_or_default().to_owned();
+            let current = parse_color(&held);
+            let active = view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == key);
+            let (text, placeholder) = if active {
+                (view.draft.clone(), false)
+            } else if let Some(rgb) = current {
+                (format!("#{rgb:06x}"), false)
+            } else {
+                (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true)
+            };
+            let swatches = PALETTE
+                .iter()
+                .map(|&rgb| Swatch {
+                    rgb,
+                    picked: current == Some(rgb),
+                    action: Action::Choice { plugin: id.into(), key: key.into(), value: Value::String(format!("#{rgb:06x}")) },
+                })
+                .collect();
+            Item::Color {
+                label: title,
+                description: note,
+                value: current,
+                text,
+                placeholder,
+                active,
+                edit: Action::Edit { plugin: id.into(), key: key.into(), number: false, from: held },
+                clear: current.map(|_| Action::Choice { plugin: id.into(), key: key.into(), value: Value::String(String::new()) }),
+                swatches,
+            }
+        }
+        kind => {
+            let number = kind == Some("number");
+            let active = view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == key);
+            let secret = setting.get("secret").and_then(Value::as_bool).unwrap_or(false);
+            let held = match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let (text, placeholder) = if active {
+                (view.draft.clone(), false)
+            } else if held.is_empty() {
+                (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true)
+            } else if secret {
+                ("•".repeat(8), false)
+            } else {
+                (held.clone(), false)
+            };
+            Item::Text {
+                label: title,
+                description: note,
+                text,
+                placeholder,
+                active,
+                action: Action::Edit { plugin: id.into(), key: key.into(), number, from: held },
             }
         }
     }
-    for (key, action) in actions.as_object().into_iter().flatten() {
+}
+
+/// A plugin's options as items, then the plugin's own buttons; settings and buttons that belong to a page of their own
+/// are left to it
+fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value, actions: &Value, view: &View) {
+    let values = setting_values(paths, id, schema);
+    for (key, setting) in ordered(schema) {
+        if page_of(setting).is_some() {
+            continue;
+        }
+        let value = values.get(key).cloned().unwrap_or(Value::Null);
+        section.items.push(setting_item(id, key, setting, &value, view, None));
+    }
+    for (key, action) in ordered(actions) {
+        if page_of(action).is_some() && action.get("alsoInSettings").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
         let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
         let description = action.get("description").and_then(Value::as_str).unwrap_or_default();
         let row = if description.is_empty() { label.clone() } else { description.to_owned() };
-        section.button(row, "", button(label, Action::PluginAction { plugin: id.into(), key: key.clone() }));
+        let target = action.get("opens").and_then(Value::as_str).filter(|page| !page.is_empty());
+        let pressed = match target {
+            Some(page) => Action::Page(page.to_owned()),
+            None => Action::PluginAction { plugin: id.into(), key: key.clone() },
+        };
+        section.button(row, "", Button { label, action: pressed, primary: target.is_some() });
     }
+}
+
+/// The plugins whose changes made while Discord runs show fully only after it restarts, by name
+fn restart_names(catalog: &Catalog, view: &View) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (plugin, key) in &view.changed {
+        let Some(meta) = catalog.get(plugin) else { continue };
+        let setting_needs = key.as_ref().and_then(|key| meta.settings.get(key)).and_then(|setting| setting.get("restartNeeded")).and_then(Value::as_bool);
+        let needs = match key {
+            None => meta.restart,
+            Some(_) => setting_needs.unwrap_or(false),
+        };
+        let name = if meta.name.is_empty() { prettify(plugin) } else { meta.name.clone() };
+        if needs && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The gold card that asks for a restart, as Endcord's plugin page shows it, when a change needs one
+fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
+    let names = restart_names(catalog, view);
+    if names.is_empty() {
+        return None;
+    }
+    let mut section = Section::new("");
+    section.items.push(Item::Warning {
+        title: "Restart required".into(),
+        text: format!("Restart now to apply new plugins and their settings ({}).", names.join(", ")),
+        button: Button { label: "Restart".into(), action: Action::Relaunch { plain: false }, primary: true },
+    });
+    Some(Block::Section(section))
 }
 
 fn has_options(meta: Option<&PluginMeta>) -> bool {
@@ -878,6 +1045,11 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     trouble.button("Safe mode", "Restarts Discord without Endcord.", button("Restart", Action::Relaunch { plain: true }));
 
     let mut about = Section::new("About");
+    about.button(
+        "Endcord server",
+        "The official Endcord server: help, news, and where CustomProfile shares profiles.",
+        Button { label: "Join".into(), action: Action::Open(Place::Server), primary: true },
+    );
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
 
     Page { header, blocks: vec![Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)] }
@@ -1038,7 +1210,68 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     } else {
         Block::Grid(Grid { title: String::new(), columns: 2, cards, popup })
     };
-    Page { header, blocks: vec![search, block] }
+    let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
+    blocks.push(search);
+    blocks.push(block);
+    Page { header, blocks }
+}
+
+/// The plugin the Custom Profile page edits
+pub const PROFILE_PLUGIN: &str = "custom-profile";
+
+/// Custom Profile: the settings CustomProfile keeps for the profile page, grouped under their sections in the order the
+/// plugin declares them, its buttons for that page in the header, and a restart card when a change needs one. With the
+/// plugin off, a switch to turn it on comes first.
+fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
+    let meta = catalog.get(PROFILE_PLUGIN);
+    let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
+    let mut header = Header {
+        title: "Custom Profile".into(),
+        subtitle: "Your name, pictures, colours, badges and decorations, as you and other Endcord users see them.".into(),
+        status: Some(if enabled { line("On", Tone::Good) } else { line("CustomProfile is off", Tone::Bad) }),
+        buttons: Vec::new(),
+        filters: Vec::new(),
+    };
+    let Some(meta) = meta else {
+        header.status = Some(line("CustomProfile isn't installed", Tone::Bad));
+        return Page { header, blocks: Vec::new() };
+    };
+    for (key, action) in ordered(&meta.actions) {
+        if page_of(action) != Some("profile") || action.get("opens").is_some() {
+            continue;
+        }
+        let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
+        let primary = action.get("primary").and_then(Value::as_bool).unwrap_or(false);
+        header.buttons.push(Button { label, action: Action::PluginAction { plugin: PROFILE_PLUGIN.into(), key: key.clone() }, primary });
+    }
+    let keys: Vec<String> =
+        meta.settings.as_object().into_iter().flatten().filter(|(_, setting)| page_of(setting) == Some("profile")).map(|(key, _)| key.clone()).collect();
+    header.buttons.push(button("Reset", Action::Reset { plugin: PROFILE_PLUGIN.into(), keys }));
+
+    let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
+    if !enabled {
+        let mut off = Section::new("");
+        off.switch(Action::Plugin(PROFILE_PLUGIN.into()), "CustomProfile", "Turn it on to show this profile.", false);
+        blocks.push(Block::Section(off));
+    }
+    let values = setting_values(paths, PROFILE_PLUGIN, &meta.settings);
+    let mut sections: Vec<Section> = Vec::new();
+    for (index, (key, setting)) in ordered(&meta.settings).into_iter().enumerate() {
+        if page_of(setting) != Some("profile") {
+            continue;
+        }
+        let title = setting.get("section").and_then(Value::as_str).unwrap_or_default();
+        if sections.last().is_none_or(|section| section.title != title) {
+            sections.push(Section::new(title));
+        }
+        let value = values.get(key).cloned().unwrap_or(Value::Null);
+        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok());
+        if let Some(section) = sections.last_mut() {
+            section.items.push(item);
+        }
+    }
+    blocks.extend(sections.into_iter().map(Block::Section));
+    Page { header, blocks }
 }
 
 /// Updates: check now, on or off, and how the last check went
@@ -1074,11 +1307,12 @@ fn updater(paths: &Paths, version: &str) -> Page {
     Page { header, blocks: vec![Block::Section(updates)] }
 }
 
-/// The page for `page`: `overview`, `plugins` or `updates`
+/// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
     match page {
         "plugins" => plugins(paths, catalog, view),
         "updates" => updater(paths, version),
+        "profile" => profile(paths, catalog, view),
         _ => endcord(paths, version, view),
     }
 }
@@ -1105,6 +1339,25 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         change(&mut config);
         config.save(paths)
     };
+    let note = |view: &mut View, plugin: &str, key: Option<&str>| {
+        let change = (plugin.to_owned(), key.map(str::to_owned));
+        if !view.changed.contains(&change) {
+            view.changed.push(change);
+        }
+    };
+    match action {
+        Action::Plugin(id) | Action::Flag { plugin: id, .. } | Action::Choice { plugin: id, .. }
+            if on || matches!(action, Action::Plugin(_) | Action::Flag { .. }) =>
+        {
+            let key = match action {
+                Action::Flag { key, .. } | Action::Choice { key, .. } => Some(key.as_str()),
+                _ => None,
+            };
+            note(view, id, key);
+        }
+        Action::Reset { plugin, .. } if on => note(view, plugin, None),
+        _ => {}
+    }
     match action {
         Action::Plugin(id) => tab::set_plugin(paths, id, on).map(|()| None),
         Action::Flag { plugin, key } => set_setting(paths, plugin, key, Value::Bool(on)).map(|()| None),
@@ -1153,6 +1406,11 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             Ok(Some(Effect::Search))
         }
         Action::PluginAction { plugin, key } if on => Ok(Some(Effect::PluginAction { plugin: plugin.clone(), key: key.clone() })),
+        Action::Page(page) if on => {
+            view.settings = None;
+            Ok(Some(Effect::Page(page.clone())))
+        }
+        Action::Reset { plugin, keys } if on => reset_settings(paths, plugin, keys).map(|()| None),
         Action::Tag(tag) if on => {
             match view.tags.iter().position(|picked| picked.eq_ignore_ascii_case(tag)) {
                 Some(at) => _ = view.tags.remove(at),
@@ -1175,8 +1433,22 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         | Action::Dropdown(_)
         | Action::Tag(_)
         | Action::Edit { .. }
-        | Action::PluginAction { .. } => Ok(None),
+        | Action::PluginAction { .. }
+        | Action::Page(_)
+        | Action::Reset { .. } => Ok(None),
     }
+}
+
+/// Puts `keys` of `plugin` back to their defaults, by leaving them out of its settings file
+fn reset_settings(paths: &Paths, plugin: &str, keys: &[String]) -> io::Result<()> {
+    if !valid_plugin_id(plugin) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plugin id"));
+    }
+    let mut saved = saved_settings(paths, plugin);
+    for key in keys {
+        saved.remove(key);
+    }
+    write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(saved)).map_err(io::Error::other)?)
 }
 
 /// What a key typed into the search box or a setting does to what it holds
@@ -1236,7 +1508,12 @@ pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
     } else {
         Value::String(draft)
     };
-    set_setting(paths, &editing.plugin, &editing.key, value)
+    set_setting(paths, &editing.plugin, &editing.key, value)?;
+    let change = (editing.plugin, Some(editing.key));
+    if !view.changed.contains(&change) {
+        view.changed.push(change);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1268,6 +1545,7 @@ mod tests {
                     "note": { "type": "string", "default": "", "description": "A note" }
                 }),
                 actions: json!({ "share": { "label": "Copy", "description": "Copy what to share" } }),
+                restart: false,
             },
         );
         catalog
@@ -1495,10 +1773,12 @@ mod tests {
             Action::Relaunch { plain: true },
             Action::Open(Place::Log),
             Action::Open(Place::Home),
+            Action::Open(Place::Server),
             Action::ClearCache,
         ] {
             assert!(actions.contains(&&wanted), "{wanted:?}");
         }
+        assert_eq!(Place::Server.target(&paths).unwrap(), "https://discord.gg/endcord", "the official Endcord server");
         let Some(Item::Dropdown { label, dropdown, .. }) = page.section("General").unwrap().items.iter().find(|item| matches!(item, Item::Dropdown { .. }))
         else {
             panic!("the place is a drop-down")
@@ -1599,6 +1879,115 @@ mod tests {
         act(&paths, &Action::Filter(Filter::All), true, &mut view).unwrap();
         assert!(!view.searching, "any other control stops typing into the box");
         assert!(type_key(&paths, &mut view, Key::Char('x')) && type_key(&paths, &mut view, Key::Backspace) && !type_key(&paths, &mut view, Key::Backspace));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    fn profile_catalog() -> Catalog {
+        let mut catalog = silent_typing();
+        catalog.insert(
+            PROFILE_PLUGIN.into(),
+            PluginMeta {
+                name: "CustomProfile".into(),
+                description: "Your profile".into(),
+                tags: vec!["popular".into()],
+                settings: json!({
+                    "showOthers": { "type": "boolean", "default": true, "description": "Show others' profiles" },
+                    "username": { "type": "string", "default": "", "description": "Username", "page": "profile", "section": "Profile", "order": 0, "restartNeeded": true },
+                    "accent": { "type": "color", "default": "", "description": "Color 1", "page": "profile", "section": "Colors", "order": 1, "restartNeeded": true },
+                    "staff": { "type": "boolean", "default": false, "description": "Discord Staff", "page": "profile", "section": "Badges", "order": 2, "icon": "StaffBadge", "restartNeeded": true },
+                    "level": { "type": "select", "default": -1, "description": "Nitro", "page": "profile", "section": "Badges", "order": 3, "restartNeeded": true,
+                               "options": [{ "label": "None", "value": -1 }, { "label": "A", "value": 0 }, { "label": "B", "value": 1 }, { "label": "C", "value": 2 }, { "label": "D", "value": 3 }] }
+                }),
+                actions: json!({
+                    "open": { "label": "Open Custom Profile", "opens": "profile", "page": "profile", "alsoInSettings": true },
+                    "share": { "label": "Share", "page": "profile", "primary": true, "order": 1 },
+                    "join": { "label": "Join", "page": "profile", "order": 2 }
+                }),
+                restart: true,
+            },
+        );
+        catalog
+    }
+
+    #[test]
+    fn the_custom_profile_page_edits_the_profile_in_sections() {
+        let paths = scratch("profile");
+        let catalog = profile_catalog();
+        let mut view = View::default();
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        assert_eq!(page.header.title, "Custom Profile");
+        assert_eq!(page.header.status, Some(line("CustomProfile is off", Tone::Bad)));
+        let labels: Vec<&str> = page.header.buttons.iter().map(|button| button.label.as_str()).collect();
+        assert_eq!(labels, ["Share", "Join", "Reset"], "its buttons for the page, the one that opens it left out");
+        assert!(page.header.buttons[0].primary);
+        assert!(page.switches().iter().any(|(action, ..)| **action == Action::Plugin(PROFILE_PLUGIN.into())), "off, a switch turns it on");
+        let titles: Vec<&str> =
+            page.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section.title.as_str()) } else { None }).collect();
+        assert_eq!(titles, ["", "Profile", "Colors", "Badges"], "in the order the plugin declared, not by key");
+        assert!(
+            page.switches().iter().all(|(action, ..)| !matches!(action, Action::Flag { key, .. } if key == "showOthers")),
+            "the plugin's own settings stay in its panel"
+        );
+
+        let badges = page.section("Badges").unwrap();
+        assert!(matches!(&badges.items[0], Item::Switch { icon: Some(icon), .. } if icon == "StaffBadge"), "a badge with its icon");
+        assert!(matches!(&badges.items[1], Item::Dropdown { dropdown: Dropdown { id: DropdownId::Setting(_), .. }, .. }), "many choices are a drop-down");
+        let Item::Color { value, swatches, clear, placeholder, .. } = &page.section("Colors").unwrap().items[0] else { panic!("a colour field") };
+        assert_eq!((*value, swatches.len(), clear.is_none(), *placeholder), (None, PALETTE.len(), true, true));
+
+        // A colour picked with one click is written as #rrggbb; it shows in the field and can be cleared
+        let pick = swatches[2].action.clone();
+        act(&paths, &pick, true, &mut view).unwrap();
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        let Item::Color { value, text, clear, swatches, .. } = &page.section("Colors").unwrap().items[0] else { panic!("the colour") };
+        assert_eq!((*value, text.as_str()), (Some(PALETTE[2]), "#3498db"));
+        assert!(swatches[2].picked && clear.is_some());
+        assert_eq!(setting_values(&paths, PROFILE_PLUGIN, &catalog[PROFILE_PLUGIN].settings)["accent"], json!("#3498db"));
+        assert_eq!(parse_color("3498DB"), Some(0x3498db));
+        assert_eq!(parse_color("#12345"), None);
+
+        // The change needs a restart: a gold card says so, with the button
+        let Some(Block::Section(first)) = page.blocks.first() else { panic!() };
+        let Item::Warning { title, text, button } = &first.items[0] else { panic!("the restart card comes first") };
+        assert_eq!((title.as_str(), button.action.clone()), ("Restart required", Action::Relaunch { plain: false }));
+        assert!(text.contains("CustomProfile"));
+        assert!(matches!(page.control(0), Some(Control::Button(Action::PluginAction { .. }))), "the header's buttons, then the card's");
+
+        // Reset puts the page's settings back and nothing else
+        set_setting(&paths, PROFILE_PLUGIN, "showOthers", json!(false)).unwrap();
+        let reset = page.header.buttons.last().unwrap().action.clone();
+        act(&paths, &reset, true, &mut view).unwrap();
+        let values = setting_values(&paths, PROFILE_PLUGIN, &catalog[PROFILE_PLUGIN].settings);
+        assert_eq!((values["accent"].clone(), values["showOthers"].clone()), (json!(""), json!(false)));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_plugin_can_open_its_page_from_its_settings_and_ask_for_a_restart() {
+        let paths = scratch("profile-panel");
+        let catalog = profile_catalog();
+        let mut view = View { settings: Some(PROFILE_PLUGIN.into()), ..View::default() };
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let popup = grid(&page).popup.as_ref().expect("its settings are open");
+        assert_eq!(popup.items.len(), 2, "showOthers and the button that opens the page: {:?}", popup.items);
+        let Item::Button { button, .. } = &popup.items[1] else { panic!() };
+        assert_eq!((button.label.as_str(), button.action.clone(), button.primary), ("Open Custom Profile", Action::Page("profile".into()), true));
+        assert_eq!(act(&paths, &button.action, true, &mut view).unwrap(), Some(Effect::Page("profile".into())));
+        assert_eq!(view.settings, None, "the panel closes as the page opens");
+
+        assert!(
+            build(&paths, "plugins", &catalog, "0.1.0", &view)
+                .blocks
+                .iter()
+                .all(|block| !matches!(block, Block::Section(section) if section.items.iter().any(|item| matches!(item, Item::Warning { .. }))))
+        );
+        act(&paths, &Action::Plugin(PROFILE_PLUGIN.into()), true, &mut view).unwrap();
+        act(&paths, &Action::Plugin("silent-typing".into()), true, &mut view).unwrap();
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let Some(Block::Section(card)) = page.blocks.first() else { panic!("the restart card is at the top") };
+        let Item::Warning { text, .. } = &card.items[0] else { panic!() };
+        assert!(text.contains("CustomProfile") && !text.contains("Silent Typing"), "only plugins that need it are named: {text}");
+        assert!(matches!(page.blocks[1], Block::Search { .. }), "then the search, as before");
         _ = fs::remove_dir_all(&paths.root);
     }
 

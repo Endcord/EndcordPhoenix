@@ -48,6 +48,7 @@
                 return typeof value === "number" && Number.isFinite(value)
                     && (setting.min === undefined || value >= setting.min) && (setting.max === undefined || value <= setting.max);
             case "select": return (setting.options ?? []).some(option => option.value === value);
+            case "color": return typeof value === "string" && /^(#?[0-9a-fA-F]{6})?$/.test(value.trim());
             default: return typeof value === "string";
         }
     };
@@ -314,7 +315,8 @@
                 tags: Array.isArray(exported.tags) ? exported.tags.filter(tag => typeof tag === "string" && tag) : [],
                 warning: typeof exported.warning === "string" && exported.warning ? exported.warning : null,
                 settings: schema,
-                actions: exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {}
+                actions: exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {},
+                restartNeeded: exported.restartNeeded === true
             });
         },
         start(id) {

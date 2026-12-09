@@ -19,6 +19,8 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["popular", "Emotes", "Customisation"],
+    // What it changes comes with users and profiles as Discord loads them: ones already loaded change after a restart
+    restartNeeded: true,
     warning: "Sending emojis as links and claiming Nitro goes against Discord's terms; Endcord marks it as a risk.",
     settings: {
         enableEmojiBypass: { type: "boolean", default: true, description: "Allows sending fake emojis (also bypasses missing permission to use custom emojis)" },

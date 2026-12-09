@@ -181,7 +181,10 @@ fn every_builtin_loads_with_a_name_and_settings() {
 
 #[test]
 fn the_catalog_has_its_plugins_and_endcords_popular_ones() {
-    let shipped = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins")).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "js")).count();
+    let shipped = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|ext| ext == "js"))
+        .count();
     assert_eq!(BUILTIN.len(), shipped, "every plugin file is built in");
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     let mut popular = 0;
@@ -210,22 +213,41 @@ fn every_builtins_options_show_in_its_settings() {
         let info = engine.load(builtin.id, builtin.source).unwrap();
         catalog.insert(
             builtin.id.into(),
-            PluginMeta { name: info.name, description: info.description, tags: info.tags, settings: info.settings, actions: info.actions },
+            PluginMeta {
+                name: info.name,
+                description: info.description,
+                tags: info.tags,
+                settings: info.settings,
+                actions: info.actions,
+                restart: info.restart_needed,
+            },
         );
         tab::set_plugin(&paths, builtin.id, true).unwrap();
     }
-    let (mut flags, mut choices, mut files) = (0, 0, 0);
+    let (mut flags, mut choices, mut files, mut colors) = (0, 0, 0, 0);
     let mut actions = Vec::new();
+    // Settings that belong to a page of their own (CustomProfile's) are on that page, the rest in the plugin's panel
+    let profile = page::build(&paths, "profile", &catalog, "0.0.0", &View::default());
     for (id, meta) in &catalog {
         let view = View { settings: Some(id.clone()), ..View::default() };
-        let built = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
-        let switches = built.switches();
-        let picks = built.choices();
-        let fields: Vec<Action> = built.controls().iter().map(|control| control.action()).filter(|action| matches!(action, Action::Edit { .. })).collect();
+        let panel = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
+            let built = if setting.get("page").is_some() { &profile } else { &panel };
+            let switches = built.switches();
+            // A pick-one setting's choices: buttons, or the choices of its drop-down
+            let mut picks: Vec<(Action, bool)> = built.choices().into_iter().map(|(action, _, picked)| (action.clone(), picked)).collect();
+            for dropdown in built.dropdowns() {
+                picks.extend(dropdown.options.iter().map(|option| (option.action.clone(), option.primary)));
+            }
+            let controls: Vec<Action> = built.controls().iter().map(|control| control.action()).collect();
             let mine = |action: &Action| matches!(action, Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key);
             let rows: Vec<_> = switches.iter().filter(|(action, ..)| mine(action)).collect();
             let buttons: Vec<_> = picks.iter().filter(|(action, ..)| mine(action)).collect();
+            let field = controls.iter().any(|action| matches!(action, Action::Edit { plugin, key: k, .. } if plugin == id && k == key));
+            if setting.get("page").is_some() {
+                actions.extend(rows.iter().map(|(action, ..)| (*action).clone()));
+                actions.extend(buttons.iter().map(|(action, _)| action.clone()));
+            }
             match setting["type"].as_str() {
                 Some("boolean") => {
                     assert_eq!((rows.len(), buttons.len()), (1, 0), "{id}.{key} has one switch");
@@ -233,27 +255,31 @@ fn every_builtins_options_show_in_its_settings() {
                 }
                 Some("select") => {
                     assert!(rows.is_empty() && buttons.len() >= 2, "{id}.{key} has a button per choice");
-                    assert_eq!(buttons.iter().filter(|(.., picked)| *picked).count(), 1, "{id}.{key} has one choice picked");
+                    assert_eq!(buttons.iter().filter(|(_, picked)| *picked).count(), 1, "{id}.{key} has one choice picked");
                     choices += buttons.len();
+                }
+                Some("color") => {
+                    assert!(field, "{id}.{key} has a field for its #rrggbb");
+                    assert!(controls.iter().filter(|action| mine(action)).count() >= page::PALETTE.len(), "{id}.{key} has colours to pick from");
+                    colors += 1;
                 }
                 _ => {
                     assert!(rows.is_empty() && buttons.is_empty(), "{id}.{key} is not a switch");
-                    assert!(
-                        fields.iter().any(|action| matches!(action, Action::Edit { plugin, key: k, .. } if plugin == id && k == key)),
-                        "{id}.{key} is a text field"
-                    );
+                    assert!(field, "{id}.{key} is a text field");
                     files += 1;
                 }
             }
         }
+        let switches = panel.switches();
         actions.extend(switches.iter().map(|(action, ..)| (*action).clone()).filter(|action| matches!(action, Action::Flag { .. })));
-        actions.extend(picks.iter().map(|(action, ..)| (*action).clone()));
+        actions.extend(panel.choices().iter().map(|(action, ..)| (*action).clone()));
     }
     let kinds =
         |kind: &str| catalog.values().flat_map(|meta| meta.settings.as_object().into_iter().flatten()).filter(|(_, setting)| setting["type"] == kind).count();
     assert_eq!(flags, kinds("boolean"), "every on/off option of the built-ins");
     assert!(choices >= 2 * kinds("select"), "pick-one options with two choices or more: {choices}");
     assert_eq!(files, kinds("number") + kinds("string"), "every number and text option is a field");
+    assert_eq!(colors, kinds("color"), "every colour option has its colours");
     assert!(flags > 0 && choices > 0);
 
     // Flip every switch the way Discord would, then hand the files to the engine as the loader does.
@@ -278,12 +304,24 @@ fn message_logger_keeps_deleted_messages_marked() {
     gateway(&mut engine, "MESSAGE_CREATE", message("10", "2", "hello there"));
     let (event, kept) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "10", "channel_id": "100", "guild_id": "200" })));
     assert_eq!(event, "MESSAGE_UPDATE");
-    assert_eq!(kept["content"], "hello there\n-# (deleted)");
+    assert_eq!(kept["content"], "```ansi\n\u{1b}[0;31mhello there\n```\n-# (deleted)", "red, as Endcord's Red text");
     assert_eq!(kept["author"]["id"], "2", "the whole message goes back, not just the text");
 
     let log: Value = serde_json::from_str(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
     assert_eq!(log["deleted"][0]["content"], "hello there");
     assert_eq!(log["deleted"][0]["author"]["username"], "user2");
+
+    gateway(&mut engine, "MESSAGE_CREATE", message("16", "2", "a ```fence``` inside\nline two"));
+    let (_, fenced) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "16", "channel_id": "100" })));
+    assert_eq!(
+        fenced["content"], "```ansi\n\u{1b}[0;31ma `\u{200b}`\u{200b}`fence`\u{200b}`\u{200b}` inside\n\u{1b}[0;31mline two\n```\n-# (deleted)",
+        "every line red, and a fence inside can't end the block"
+    );
+
+    set(&mut engine, "message-logger", "deleteStyle", json!("label"));
+    gateway(&mut engine, "MESSAGE_CREATE", message("17", "2", "plain"));
+    let (_, marked) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "17", "channel_id": "100" })));
+    assert_eq!(marked["content"], "plain\n-# (deleted)");
 
     set(&mut engine, "message-logger", "deleteStyle", json!("strike"));
     gateway(&mut engine, "MESSAGE_CREATE", message("11", "2", "two\n\nlines"));
@@ -302,7 +340,10 @@ fn message_logger_leaves_what_it_is_told_to_alone() {
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("never-seen")), Outcome::Pass);
 
     gateway(&mut engine, "MESSAGE_CREATE", message("11", "1", "mine"));
-    assert!(matches!(gateway(&mut engine, "MESSAGE_DELETE", delete("11")), Outcome::Retype { .. }), "your own are kept unless ignored");
+    let (event, mine) = json_of(gateway(&mut engine, "MESSAGE_DELETE", delete("11")));
+    assert_eq!(event, "MESSAGE_CREATE", "your own come back as a message: Phoenix took it off the screen already");
+    assert_eq!(mine["content"], "```ansi\n\u{1b}[0;31mmine\n```\n-# (deleted)");
+    assert!(mine.get("nonce").is_none(), "without the nonce that would tie it to a message being sent");
     set(&mut engine, "message-logger", "ignoreSelf", json!(true));
     gateway(&mut engine, "MESSAGE_CREATE", message("14", "1", "mine too"));
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE", delete("14")), Outcome::Pass);
@@ -336,10 +377,22 @@ fn message_logger_shows_earlier_versions_of_edits() {
     assert_eq!(embed["content"], again["content"], "an update carrying the same text keeps the earlier versions showing");
     assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", json!({ "id": "20", "channel_id": "100", "embeds": [] })), Outcome::Pass);
     let (_, deleted) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "20", "channel_id": "100" })));
-    assert_eq!(deleted["content"], "-# first (edited)\n-# second (edited)\nthird\n-# (deleted)");
+    assert_eq!(deleted["content"], "-# first (edited)\n-# second (edited)\n```ansi\n\u{1b}[0;31mthird\n```\n-# (deleted)");
 
+    // Your own: the text stays as you wrote it (Discord puts it in the edit box), what it said before goes in a card
     gateway(&mut engine, "MESSAGE_CREATE", message("21", "1", "my typo"));
-    assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", message("21", "1", "my fix")), Outcome::Pass, "your own edits are never marked");
+    let (_, own) = json_of(gateway(&mut engine, "MESSAGE_UPDATE", message("21", "1", "my fix")));
+    assert_eq!(own["content"], "my fix", "your own text isn't marked");
+    assert_eq!(own["embeds"].as_array().map(Vec::len), Some(1));
+    assert_eq!(own["embeds"][0]["description"], "my typo (edited)");
+    assert_eq!(own["embeds"][0]["footer"]["text"], "Message Logger");
+    let (_, twice) = json_of(gateway(&mut engine, "MESSAGE_UPDATE", message("21", "1", "my final")));
+    assert_eq!(twice["embeds"].as_array().map(Vec::len), Some(1), "one card, not one per edit");
+    assert_eq!(twice["embeds"][0]["description"], "my typo (edited)\nmy fix (edited)");
+    let (event, gone) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "21", "channel_id": "100" })));
+    assert_eq!(event, "MESSAGE_CREATE");
+    assert_eq!(gone["content"], "-# my typo (edited)\n-# my fix (edited)\n```ansi\n\u{1b}[0;31mmy final\n```\n-# (deleted)");
+    assert_eq!(gone["embeds"], json!([]), "the card goes: the text has it all");
     set(&mut engine, "message-logger", "logEdits", json!(false));
     gateway(&mut engine, "MESSAGE_CREATE", message("22", "2", "a"));
     assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", message("22", "2", "b")), Outcome::Pass);
@@ -353,7 +406,7 @@ fn message_logger_keeps_what_it_knows_from_a_bulk_delete() {
     assert_eq!(rest["ids"], json!(["31"]));
     gateway(&mut engine, "MESSAGE_CREATE", message("32", "2", "b"));
     let (event, lone) = json_of(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["32"], "channel_id": "100" })));
-    assert_eq!((event.as_str(), lone["content"].as_str()), ("MESSAGE_UPDATE", Some("b\n-# (deleted)")), "a lone message is marked");
+    assert_eq!((event.as_str(), lone["content"].as_str()), ("MESSAGE_UPDATE", Some("```ansi\n\u{1b}[0;31mb\n```\n-# (deleted)")), "a lone message is marked");
     gateway(&mut engine, "MESSAGE_CREATE", message("33", "2", "c"));
     gateway(&mut engine, "MESSAGE_CREATE", message("34", "2", "d"));
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["33", "34"], "channel_id": "100" })), Outcome::Drop);
@@ -574,39 +627,106 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     set(&mut engine, "custom-profile", "staff", json!(true));
     set(&mut engine, "custom-profile", "nitroLevel", json!(3));
     set(&mut engine, "custom-profile", "bio", json!("hello"));
+    set(&mut engine, "custom-profile", "email", json!("panda@example.com"));
     let overrides = host.overrides();
     let (_, mine) = overrides.iter().find(|(user, _)| user == "@me").unwrap();
     let mine: Value = serde_json::from_str(mine).unwrap();
     assert_eq!((mine["global_name"].clone(), mine["accent_color"].clone(), mine["public_flags"].clone()), (json!("Panda"), json!(0x9ccbff), json!(1)));
+    assert_eq!(mine["email"], "panda@example.com", "shown to you only");
 
-    let response = json!({ "status": 200, "body": { "user": { "id": "1", "username": "me" }, "user_profile": { "bio": "real" }, "badges": [] }, "request": { "method": "GET", "path": "/users/1/profile" } });
+    // Your real badges go while custom ones are set, as in Endcord; a badge another plugin added stays after them
+    let response = json!({ "status": 200, "body": {
+        "user": { "id": "1", "username": "me" }, "user_profile": { "bio": "real" },
+        "badges": [{ "id": "hypesquad_house_2", "icon": "011940fd013da3f7fb926e4a1cd2e618" }, { "id": "global_badges_badge_0", "icon": "ecec6869" }]
+    }, "request": { "method": "GET", "path": "/users/1/profile" } });
     let Outcome::Replace(json) = engine.response(&response.to_string()) else { panic!("the profile changes") };
     let profile: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(profile["body"]["user_profile"]["bio"], "hello");
     let ids: Vec<&str> = profile["body"]["badges"].as_array().unwrap().iter().map(|badge| badge["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["staff", "premium"], "in Discord's order");
+    assert_eq!(ids, ["staff", "premium", "global_badges_badge_0"], "in Discord's order, the real ones gone");
     assert_eq!(profile["body"]["badges"][1]["icon"], "2895086c18d5531d499862e41d1155a6", "Gold");
+    assert_eq!(profile["body"]["premium_type"], 2, "a Nitro badge looks like Nitro");
+    assert_eq!(profile["body"]["user_profile"]["theme_colors"], json!([0x9ccbff, 0x9ccbff]), "one colour is both ends");
+    set(&mut engine, "custom-profile", "accentColor2", json!("#eb459e"));
+    let Outcome::Replace(json) = engine.response(&response.to_string()) else { panic!() };
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["body"]["user_profile"]["theme_colors"], json!([0x9ccbff, 0xeb459e]));
 
-    // Shared on Endcord's server, in Endcord's format
+    // Badges of every kind, in Endcord's order: flags, Nitro, boost, the special ones, then the tiered ones
+    set(&mut engine, "custom-profile", "boostLevel", json!(2));
+    set(&mut engine, "custom-profile", "oldName", json!("panda#0001"));
+    set(&mut engine, "custom-profile", "gift", json!("gift_hero"));
+    set(&mut engine, "custom-profile", "tier_account_age", json!(4));
+    let Outcome::Replace(json) = engine.response(&response.to_string()) else { panic!() };
+    let profile: Value = serde_json::from_str(&json).unwrap();
+    let badges = profile["body"]["badges"].as_array().unwrap();
+    let ids: Vec<&str> = badges.iter().map(|badge| badge["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["staff", "premium", "guild_booster_lvl3", "legacy_username", "gift_hero", "tier_account_age", "global_badges_badge_0"]);
+    assert_eq!(badges[3]["description"], "Originally known as panda#0001");
+    assert!(badges[4]["icon"].as_str().unwrap().starts_with("ecec"), "a picture off badge-icons loads through its stand-in");
+    assert_eq!(badges[5]["description"], "Account Age - Blossom");
+    assert_eq!(profile["body"]["legacy_username"], "panda#0001");
+    assert!(profile["body"]["premium_guild_since"].is_string());
+
+    // Not in the Endcord server: sharing says that only you see it, as Endcord does
+    gateway(&mut engine, "READY", json!({ "user": { "id": "1", "username": "me" }, "guilds": [{ "id": "5" }] }));
     engine.action("custom-profile", "share");
     let copied = host.copied();
-    assert!(copied[0].starts_with("**Panda** · Nitro · 1 badge · Bio\n-# ||ecp2 {"), "{copied:?}");
-    let content = format!("**Other**\n-# ||ecp2 {}||", r#"{"globalName":"Other","bio":"hi","badgeFlags":64,"avatar":"https://evil.example/x.png"}"#);
+    assert!(copied[0].starts_with("**Panda** · Boosting 2 months · 4 badges · Bio\n-# ||ecp2 {"), "{copied:?}");
+    assert!(!copied[0].contains("panda@example.com"), "email and phone never leave this computer");
+    assert!(copied[0].contains(r#""nitroLevel":3"#), "the Nitro badge is shared without claiming Nitro, as in Endcord");
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("Only you can see this profile")), "{:?}", host.toasts());
+    gateway(&mut engine, "GUILD_CREATE", json!({ "id": "1543323763695820942" }));
+    engine.action("custom-profile", "share");
+    assert!(host.toasts().last().unwrap().1.contains("Paste it in #profiles"));
+    let typed = engine.command_text("/shareprofile", r#"{"channel_id":"1575191153672986694"}"#).expect("the command writes the message");
+    assert_eq!(typed, host.copied().last().unwrap().as_str(), "the same message as Share copies");
+    engine.action("custom-profile", "join");
+    assert_eq!(host.opened().last().map(String::as_str), Some("https://discord.gg/endcord"));
+
+    // Your share arriving in the channel is what was shared
+    let mut posted = message("49", "1", &typed);
+    posted["channel_id"] = json!("1575191153672986694");
+    gateway(&mut engine, "MESSAGE_CREATE", posted);
+    assert!(host.stored("custom-profile", Area::Data).unwrap().contains("\"published\""));
+
+    // Someone else's, in Endcord's format: their username shows, their display name stays theirs (as in Endcord)
+    let content = format!(
+        "**Other**\n-# ||ecp2 {}||",
+        r#"{"username":"other_one","globalName":"Other","bio":"hi","badgeFlags":64,"avatar":"https://evil.example/x.png"}"#
+    );
     let mut post = message("50", "7", &content);
     post["channel_id"] = json!("1575191153672986694");
     gateway(&mut engine, "MESSAGE_CREATE", post);
     let overrides = host.overrides();
     let (_, other) = overrides.iter().find(|(user, _)| user == "7").expect("the author's profile is laid over them");
-    assert_eq!(serde_json::from_str::<Value>(other).unwrap()["global_name"], "Other");
-    let response = json!({ "status": 200, "body": { "user": { "id": "7", "username": "o" } }, "request": { "method": "GET", "path": "/users/7/profile" } });
+    let other: Value = serde_json::from_str(other).unwrap();
+    assert_eq!((other["username"].as_str(), other.get("global_name")), (Some("other_one"), None));
+    assert!(other.get("email").is_none());
+    let response = json!({ "status": 200, "body": { "user": { "id": "7", "username": "o" }, "badges": [{ "id": "early_supporter", "icon": "7060786766c9c840eb3019e725d2b358" }] }, "request": { "method": "GET", "path": "/users/7/profile" } });
     let Outcome::Replace(json) = engine.response(&response.to_string()) else { panic!() };
     let profile: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!((profile["body"]["user_profile"]["bio"].as_str(), profile["body"]["badges"][0]["id"].as_str()), (Some("hi"), Some("hypesquad_house_1")));
+    assert_eq!(profile["body"]["user_profile"]["bio"].as_str(), Some("hi"));
+    let ids: Vec<&str> = profile["body"]["badges"].as_array().unwrap().iter().map(|badge| badge["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["hypesquad_house_1"], "their custom badges replace their real ones too");
     assert!(host.stored("custom-profile", Area::Data).unwrap().contains("Other"), "kept for the next start");
     assert!(!host.stored("custom-profile", Area::Data).unwrap().contains("evil"), "pictures from elsewhere are dropped");
+    set(&mut engine, "custom-profile", "showOthers", json!(false));
+    assert!(host.overrides().iter().all(|(user, _)| user != "7"), "others' profiles hide with the setting");
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
     gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "50", "channel_id": "1575191153672986694" }));
     assert!(host.overrides().iter().all(|(user, _)| user != "7"), "a profile taken down goes");
-    set(&mut engine, "custom-profile", "isEnabled", json!(false));
-    assert!(host.overrides().is_empty());
+
+    // Reset: nothing left of yours
+    for key in ["globalName", "accentColor", "accentColor2", "staff", "nitroLevel", "bio", "email", "boostLevel", "oldName", "gift", "tier_account_age"] {
+        let value = if key == "staff" {
+            json!(false)
+        } else if ["nitroLevel", "boostLevel", "tier_account_age"].contains(&key) {
+            json!(-1)
+        } else {
+            json!("")
+        };
+        set(&mut engine, "custom-profile", key, value);
+    }
+    assert!(host.overrides().iter().all(|(user, _)| user != "@me"), "{:?}", host.overrides());
     assert!(host.logs().iter().all(|line| line.level != Level::Error), "{:?}", host.logs());
 }

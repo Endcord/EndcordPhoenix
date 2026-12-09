@@ -81,6 +81,9 @@ pub struct PluginInfo {
     /// The plugin's own buttons: `{ key: { label, description } }`
     #[serde(default)]
     pub actions: serde_json::Value,
+    /// Turning it on or off shows fully only after Discord restarts
+    #[serde(default, rename = "restartNeeded")]
+    pub restart_needed: bool,
 }
 
 fn default_category() -> String {

@@ -66,11 +66,13 @@ pub struct Entry {
     pub page: &'static str,
 }
 
-pub const ENTRIES: [Entry; 3] = [
+pub const ENTRIES: [Entry; 4] = [
     // Developer `</>`
     Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, icon: 0x0007, page: "overview" },
     // Connected Apps; PuzzlePiece
     Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, icon: 0x01fa, page: "plugins" },
+    // Developer's icon where the set isn't numbered as measured; Pencil
+    Entry { label: "Custom Profile", title: "Custom Profile", icon_from: 0x10, icon: 0x01e5, page: "profile" },
     // Registered Games; Download
     Entry { label: "Updater", title: "Updater", icon_from: 0x13, icon: 0x00a6, page: "updates" },
 ];
@@ -961,7 +963,8 @@ mod tests {
         FIRST_ID.store(0x20, Ordering::Relaxed);
         assert_eq!(entry_index(0x20), Some(0));
         assert_eq!(entry_index(0x22), Some(2));
-        assert_eq!(entry_index(0x23), None);
+        assert_eq!(entry_index(0x23), Some(3));
+        assert_eq!(entry_index(0x24), None);
         assert_eq!(entry_index(0x1f), None);
         assert_eq!(entry_index(0x01), None);
     }

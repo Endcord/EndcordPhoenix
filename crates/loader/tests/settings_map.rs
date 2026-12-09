@@ -154,3 +154,69 @@ fn the_serde_sites_are_found_by_their_shapes() {
         assert!(endcord_hook::plan(image.read(site.begin, (site.end - site.begin) as usize).unwrap(), 0x1000).is_ok(), "{:#x} can be hooked", site.begin);
     }
 }
+
+/// The names in Discord's icon set, in order (the set numbers icons alphabetically): the table of pointers to them sits
+/// at this file offset on the measured build
+const ICON_NAME_TABLE: usize = 0x1562_d4c8;
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn the_named_icons_are_the_ones_measured() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    if endcord::scan::fingerprint(&bytes).as_deref() != Some(endcord::native_map::MEASURED_BUILD) {
+        println!("not the measured build; the native page stays off there");
+        return;
+    }
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    // Each entry points at its name; names are stored back to back, so one ends where the next entry's starts
+    let pointers: Vec<u64> = (0..800)
+        .map(|index| u64::from_le_bytes(bytes[ICON_NAME_TABLE + index * 8..ICON_NAME_TABLE + index * 8 + 8].try_into().unwrap()))
+        .take_while(|&pointer| pointer > image.image_base && pointer < image.image_base + 0x2000_0000)
+        .collect();
+    let starts: std::collections::HashSet<u64> = pointers.iter().copied().collect();
+    let name = |index: usize| -> String {
+        let rva = (pointers[index] - image.image_base) as u32;
+        let text = image.read(rva, 48).expect("the name is readable");
+        let length = (1..48).find(|&at| starts.contains(&(pointers[index] + at as u64)) || !text[at].is_ascii_alphanumeric()).unwrap_or(48);
+        String::from_utf8_lossy(&text[..length]).into_owned()
+    };
+    for &(wanted, id) in endcord::native_map::ICON_NAMES {
+        assert_eq!(name(usize::from(id)), wanted, "icon {id:#x}");
+    }
+    for (id, wanted) in [
+        (endcord::native_map::ICON_SETTINGS, "Settings"),
+        (endcord::native_map::ICON_CLOSE, "XSmall"),
+        (endcord::native_map::ICON_PENCIL, "Pencil"),
+        (0x02a9, "Warning"),
+    ] {
+        assert_eq!(name(usize::from(id)), wanted, "icon {id:#x}");
+    }
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn discord_lets_the_scroll_wheel_through_its_own_floating_layers() {
+    // BlockMouseExceptScroll (2) is a value Discord itself writes to an Interactivity's hitbox behaviour, through the
+    // accessor the page uses: `call interactivity_of; mov byte ptr [rax+4dfh],2`
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    if endcord::scan::fingerprint(&bytes).as_deref() != Some(endcord::native_map::MEASURED_BUILD) {
+        return;
+    }
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let accessor = endcord::native_map::FUNCTIONS.iter().find(|(name, ..)| *name == "interactivity_of").unwrap().1;
+    let mut found = 0;
+    for site in [0x04e8_3edd_u32, 0x07cf_8024] {
+        let code = image.read(site, 13).expect("readable");
+        let call = i32::from_le_bytes(code[1..5].try_into().unwrap());
+        let target = (site as i64 + 5 + call as i64) as u32;
+        let behaviour = u32::from_le_bytes(code[8..12].try_into().unwrap());
+        if code[0] == 0xe8 && target == accessor && code[5] == 0x90 && code[6..8] == [0xc6, 0x80] && behaviour as usize == endcord::native_map::HITBOX_BEHAVIOR
+        {
+            assert_eq!(code[12], endcord::native_map::BLOCK_MOUSE_EXCEPT_SCROLL);
+            found += 1;
+        }
+    }
+    assert_eq!(found, 2, "both of Discord's own uses were read");
+}

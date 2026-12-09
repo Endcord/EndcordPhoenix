@@ -22,6 +22,8 @@ struct Known {
     actions: Value,
     /// `popular`, `new`, …
     tags: Vec<String>,
+    /// It shows fully only after Discord restarts
+    restart: bool,
     loaded: bool,
     running: bool,
     error: Option<String>,
@@ -83,6 +85,7 @@ impl Plugins {
                         schema: info.settings,
                         actions: info.actions,
                         tags: info.tags,
+                        restart: info.restart_needed,
                         loaded: true,
                         running: false,
                         error: None,
@@ -98,6 +101,7 @@ impl Plugins {
                             schema: Value::Null,
                             actions: Value::Null,
                             tags: Vec::new(),
+                            restart: false,
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
@@ -186,6 +190,7 @@ impl Plugins {
                     tags: known.tags.clone(),
                     settings: known.schema.clone(),
                     actions: known.actions.clone(),
+                    restart: known.restart,
                 };
                 (id.clone(), meta)
             })

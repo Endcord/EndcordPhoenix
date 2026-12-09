@@ -8,6 +8,8 @@ export default definePlugin({
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance"],
+    // What it changes comes with users and profiles as Discord loads them: ones already loaded change after a restart
+    restartNeeded: true,
     start(ctx) {
         ctx.http.onResponse({ method: "GET", path: "/users/:id/profile" }, response => {
             const body = response.body;
