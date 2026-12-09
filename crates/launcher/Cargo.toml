@@ -36,3 +36,8 @@ path = "src/bin/endcord-launch.rs"
 [[bin]]
 name = "endcord-start"
 path = "src/bin/endcord-start.rs"
+
+# Every unsafe block says why it holds
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"

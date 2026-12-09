@@ -212,10 +212,13 @@ fn copy_to_clipboard(text: &str) -> bool {
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: no owner window is needed, and the clipboard is closed again below.
     if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
         return false;
     }
     let mut done = false;
+    // SAFETY: the clipboard is open on this thread. The block is allocated for exactly `units` and written only while
+    // locked. Once SetClipboardData takes it the system owns it, so it is freed here only when that failed.
     unsafe {
         EmptyClipboard();
         let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);

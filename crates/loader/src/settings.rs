@@ -71,7 +71,8 @@ const REACH: usize = 0x7000_0000;
 /// A click opens the folder at most this often, in milliseconds
 const OPEN_DEBOUNCE: u64 = 800;
 
-/// Detours forward all six argument words to the original
+/// Detours forward all six argument words to the original. The mapped functions take at most six, and on Win64 the
+/// words past their own are stack slots in the caller's frame that they never look at.
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
 static LOG: OnceLock<Arc<Log>> = OnceLock::new();
@@ -144,6 +145,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
     if std::env::var_os(CRASH_VARIABLE).is_some() || Config::load(paths).crash_probe {
+        // SAFETY: `crash_probe` only logs. It null-checks what it is handed and always lets the search go on.
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
         log.info("settings: the crash probe is on");
     }
@@ -174,10 +176,13 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     // Per-id hooks go in first so they're live before the sidebar is built. The group is listed only if all four are
     // in, since an uncaught click would select an id Discord doesn't know.
     let mut all = true;
-    all &= unsafe { hook(image, "settings.filter", map.filter, filter_detour, &FILTER_ORIGINAL, hooks, statuses) };
-    all &= unsafe { hook(image, "settings.sections", map.sections, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses) };
-    all &= unsafe { hook(image, "settings.section_view", map.section_view, section_view_detour, &SECTION_VIEW_ORIGINAL, hooks, statuses) };
-    all &= unsafe { hook(image, "settings.section_load", map.section_load, section_load_detour, &SECTION_LOAD_ORIGINAL, hooks, statuses) };
+    // SAFETY: still in init, as this function's caller promises, and every detour takes the six words of `Call`.
+    unsafe {
+        all &= hook(image, "settings.filter", map.filter, filter_detour, &FILTER_ORIGINAL, hooks, statuses);
+        all &= hook(image, "settings.sections", map.sections, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses);
+        all &= hook(image, "settings.section_view", map.section_view, section_view_detour, &SECTION_VIEW_ORIGINAL, hooks, statuses);
+        all &= hook(image, "settings.section_load", map.section_load, section_load_detour, &SECTION_LOAD_ORIGINAL, hooks, statuses);
+    }
     if !all {
         log.warn("settings: a sidebar hook is missing, so the Endcord rows are not added");
         statuses.push(HookStatus { name: "settings.sidebar".into(), active: false, problem: Some("a hook it needs didn't install".into()) });
@@ -185,6 +190,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     }
 
     PROFILE_ON.store(Config::load(paths).enabled(endcord_common::page::PROFILE_PLUGIN), Ordering::Relaxed);
+    // SAFETY: init, before the sidebar is built, as this function's caller promises.
     let listed = unsafe { install_group(image, &map, Config::load(paths).settings_location, log) };
     STARTED_AT.store(now_millis(), Ordering::Relaxed);
     GROUP_ON.store(listed, Ordering::Relaxed);
@@ -196,9 +202,11 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     if !listed {
         return;
     }
+    // SAFETY: as above.
     unsafe { install_flags(image, &map, log) };
 
     if native_requested() && !guard::held_back(Feature::SettingsPage, "settings.native_page", statuses) {
+        // SAFETY: `image` is Discord's live module and Discord's main thread hasn't run yet, as this function's caller promises.
         let ready = unsafe { crate::native_page::prepare(image, fingerprint, &map, first, paths, log) };
         if let Err(problem) = &ready {
             log.warn(&format!("settings: the in-Discord page is off, the rows open Endcord's folder: {problem}"));
@@ -213,7 +221,7 @@ fn map_for(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Lo
     let cache = paths.cache().join(format!("settings-{fingerprint}.json"));
     if let Some(map) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<SettingsMap>(&bytes).ok())
         && map.version == settings_map::MAP_VERSION
-        && unsafe { map_still_fits(image, &map) }
+        && map_still_fits(image, &map)
     {
         return Ok(map);
     }
@@ -232,27 +240,22 @@ fn map_for(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Lo
     Ok(map)
 }
 
-/// The instruction checks `install_group` makes anyway, run on a cached map before it is trusted
-///
-/// # Safety
-/// `image` must be Discord's live module.
-unsafe fn map_still_fits(image: &Image<'_>, map: &SettingsMap) -> bool {
-    let base = image.image_base as usize;
-    let bound = unsafe { std::ptr::read_unaligned((base + map.loop_bound_imm as usize) as *const u32) };
-    bound == map.groups * GROUP_STRIDE
-        && map.table_leas.iter().all(|&(rva, length)| unsafe { lea_points_at(base, rva, length, map.group_table) })
-        && unsafe { lea_points_at(base, map.flag_lea.0, map.flag_lea.1, map.flag_table) }
+/// The instruction checks `install_group` makes anyway, run on a cached map before it is trusted. The cache is a file
+/// on disk, so its addresses are only read through the image, which refuses any outside it.
+fn map_still_fits(image: &Image<'_>, map: &SettingsMap) -> bool {
+    imm32_at(image, map.loop_bound_imm).is_some_and(|bound| Some(bound) == map.groups.checked_mul(GROUP_STRIDE))
+        && map.table_leas.iter().all(|&(rva, length)| lea_points_at(image, rva, length, map.group_table))
+        && lea_points_at(image, map.flag_lea.0, map.flag_lea.1, map.flag_table)
+}
+
+/// The little-endian u32 at `rva`, when the image holds it
+fn imm32_at(image: &Image<'_>, rva: u32) -> Option<u32> {
+    image.read(rva, 4).map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
 /// Whether the 7-byte `lea reg, [rip+disp]` at `rva` loads `target`
-///
-/// # Safety
-/// `base + rva` must be readable code.
-unsafe fn lea_points_at(base: usize, rva: u32, length: u32, target: u32) -> bool {
-    if length != 7 {
-        return false;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts((base + rva as usize) as *const u8, 7) };
+fn lea_points_at(image: &Image<'_>, rva: u32, length: u32, target: u32) -> bool {
+    let Some(bytes) = image.read(rva, 7).filter(|_| length == 7) else { return false };
     let rex_w = bytes[0] & 0xf8 == 0x48;
     let rip_relative = bytes[2] & 0xc7 == 0x05;
     let disp = i32::from_le_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]);
@@ -267,32 +270,40 @@ unsafe fn lea_points_at(base: usize, rva: u32, length: u32, target: u32) -> bool
 unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
     let base = image.image_base as usize;
     let (site, length) = map.flag_lea;
-    if !unsafe { lea_points_at(base, site, length, map.flag_table) } {
+    if !lea_points_at(image, site, length, map.flag_table) {
         log.warn("settings: the flag-table reference is not the instruction mapped, icons left as they are");
         return;
     }
-    let Some(new_table) = (unsafe { alloc_near(base, FLAG_COUNT * 2) }) else {
+    // Discord's table may hold fewer than FLAG_COUNT ids, so this reads on into whatever follows, but never past its section
+    let Some(flags) = image.read(map.flag_table, FLAG_COUNT * 2) else {
+        log.warn("settings: the flag table runs past the image, icons left as they are");
+        return;
+    };
+    let Some(new_table) = alloc_near(base, FLAG_COUNT * 2) else {
         log.warn("settings: couldn't allocate the flag table near the image, icons left as they are");
         return;
     };
-    let first = FIRST_ID.load(Ordering::Relaxed) as usize;
-    unsafe {
-        std::ptr::copy_nonoverlapping((base + map.flag_table as usize) as *const u8, new_table as *mut u8, FLAG_COUNT * 2);
-        let own = ICONS_AS_MEASURED.iter().all(|&(section, icon)| std::ptr::read_unaligned((new_table + section * 2) as *const u16) == icon);
-        if !own {
-            log.info("settings: Discord's icon set isn't numbered as measured, the rows borrow section icons");
-        }
-        for (index, entry) in ENTRIES.iter().enumerate() {
-            let flag = if own { entry.icon } else { std::ptr::read_unaligned((new_table + entry.icon_from as usize * 2) as *const u16) };
-            std::ptr::write_unaligned((new_table + (first + index) * 2) as *mut u16, flag);
-        }
+    let mut flags = flags.to_vec();
+    let flag_of = |flags: &[u8], section: usize| u16::from_le_bytes([flags[section * 2], flags[section * 2 + 1]]);
+    let own = ICONS_AS_MEASURED.iter().all(|&(section, icon)| flag_of(&flags, section) == icon);
+    if !own {
+        log.info("settings: Discord's icon set isn't numbered as measured, the rows borrow section icons");
     }
+    // `install` keeps our ids below FLAG_COUNT
+    let first = FIRST_ID.load(Ordering::Relaxed) as usize;
+    for (index, entry) in ENTRIES.iter().enumerate() {
+        let flag = if own { entry.icon } else { flag_of(&flags, entry.icon_from as usize) };
+        flags[(first + index) * 2..][..2].copy_from_slice(&flag.to_le_bytes());
+    }
+    // SAFETY: `new_table` is a fresh read-write allocation of FLAG_COUNT * 2 bytes, as many as `flags` holds.
+    unsafe { std::ptr::copy_nonoverlapping(flags.as_ptr(), new_table as *mut u8, flags.len()) };
     let site = base + site as usize;
     // A copy out of a rip-relative load's reach would wrap around to somewhere else entirely
     let Some(disp) = displacement(new_table, site + length as usize) else {
         log.warn("settings: the flag table's copy is out of the instruction's reach, icons left as they are");
         return;
     };
+    // SAFETY: `site` is the 7-byte rip-relative lea checked above, whose disp32 starts at +3, and Discord's code isn't running yet.
     if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't repoint the flag table, icons left as they are");
         return;
@@ -326,7 +337,8 @@ unsafe fn hook(
         statuses.push(HookStatus { name: name.into(), active: false, problem: Some("bounds differ from the map".into()) });
         return false;
     }
-    // SAFETY: the bounds were just checked against the exception table, so `code` is the whole function.
+    // SAFETY: the bounds were just checked against the exception table, so `code` is the whole function. Discord's code
+    // isn't running yet, and the detour forwards all of `Call`'s words.
     match unsafe { Hook::install(code, detour as *const () as usize) } {
         Ok(installed) => {
             original.store(installed.original(), Ordering::SeqCst);
@@ -349,12 +361,16 @@ unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize,
     let _scope = guard::enter(Feature::SettingsRows);
     if GROUP_ON.load(Ordering::Relaxed)
         && byte != 0
+        // SAFETY: the filter's second argument points at the id byte, and null is ruled out above.
         && let Some(index) = entry_index(unsafe { *(byte as *const u8) })
     {
         return usize::from(listed(index));
     }
-    let original: Call = unsafe { std::mem::transmute(FILTER_ORIGINAL.load(Ordering::Relaxed)) };
-    unsafe { original(context, byte, c, d, e, f) }
+    // SAFETY: FILTER_ORIGINAL is the filter's trampoline, stored by `hook` in init, and it gets its own arguments back.
+    unsafe {
+        let original: Call = std::mem::transmute(FILTER_ORIGINAL.load(Ordering::Relaxed));
+        original(context, byte, c, d, e, f)
+    }
 }
 
 /// The section label lookup. Ours get our label in the return slot. Discord's keep their answer, whose constant tag
@@ -365,6 +381,7 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         && out != 0
         && let Some(index) = entry_index((id & 0xff) as u8)
     {
+        // SAFETY: `out` is the lookup's own return slot, not null.
         unsafe { write_answer(out, ENTRIES[index].label) };
         return out;
     }
@@ -373,12 +390,17 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         && id & 0xff == 0
         && let Some(title) = crate::native_page::title()
     {
+        // SAFETY: as above.
         unsafe { write_answer(out, title) };
         return out;
     }
-    let original: Call = unsafe { std::mem::transmute(SECTIONS_ORIGINAL.load(Ordering::Relaxed)) };
-    let result = unsafe { original(out, id, c, d, e, f) };
+    // SAFETY: SECTIONS_ORIGINAL is the lookup's trampoline, stored by `hook` in init, and it gets its own arguments back.
+    let result = unsafe {
+        let original: Call = std::mem::transmute(SECTIONS_ORIGINAL.load(Ordering::Relaxed));
+        original(out, id, c, d, e, f)
+    };
     if out != 0 {
+        // SAFETY: the lookup just wrote its five-word answer into `out`.
         let words: [usize; 5] = unsafe { std::ptr::read_unaligned(out as *const [usize; 5]) };
         ANSWER_TAG.store(words[3], Ordering::Relaxed);
     }
@@ -393,6 +415,7 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
 unsafe fn write_answer(out: usize, label: &'static str) {
     let tag = ANSWER_TAG.load(Ordering::Relaxed);
     let words: [usize; 5] = [0x18, label.as_ptr() as usize, label.len(), tag, 0x18];
+    // SAFETY: the caller passes the lookup's return slot, which is five words long. The label is static, so it outlives it.
     unsafe { std::ptr::write_unaligned(out as *mut [usize; 5], words) };
 }
 
@@ -406,27 +429,39 @@ fn section_slot(state: usize) -> Option<*mut u8> {
 /// otherwise.
 unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     let _scope = guard::enter(Feature::SettingsRows);
+    // SAFETY: SECTION_VIEW_ORIGINAL is the view's trampoline, stored by `hook` in init. Every call below passes the
+    // view's own arguments back, with `state` maybe holding a different section byte.
     let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
+        // SAFETY: see `original` above.
         return unsafe { original(out, state, c, d, e, f) };
     }
     if let Some(slot) = section_slot(state) {
+        // SAFETY: `state` is the settings state the view was handed, and its section byte is the one the view itself
+        // reads (checked by `settings_map`). The view runs on Discord's UI thread, the only one that touches it.
         let current = unsafe { *slot };
         if entry_index(current).is_some() {
-            unsafe { *slot = LAST_REAL.load(Ordering::Relaxed) };
-            let result = unsafe { original(out, state, c, d, e, f) };
-            unsafe { *slot = current };
-            return result;
+            // SAFETY: the same byte, put back before returning, and see `original` above.
+            unsafe {
+                *slot = LAST_REAL.load(Ordering::Relaxed);
+                let result = original(out, state, c, d, e, f);
+                *slot = current;
+                return result;
+            }
         }
         if current != 0 {
             LAST_REAL.store(current, Ordering::Relaxed);
             // A real section is showing, however it got there: our page is no longer open.
             crate::native_page::close();
-        } else if let Some(result) = unsafe { crate::native_page::draw(out, f) } {
+        } else {
             // Section 0 while our page is open: draw it. `f` is the view's `&mut Context`.
-            return result;
+            // SAFETY: this is the section view, so `out` is its output slot and this runs inside its render on the UI thread.
+            if let Some(result) = unsafe { crate::native_page::draw(out, f) } {
+                return result;
+            }
         }
     }
+    // SAFETY: see `original` above.
     unsafe { original(out, state, c, d, e, f) }
 }
 
@@ -434,22 +469,36 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
 /// Discord loads anything, so no code sees an id it doesn't know, then opens our page. A real section closes ours.
 unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     let _scope = guard::enter(Feature::SettingsRows);
+    // SAFETY: SECTION_LOAD_ORIGINAL is the load path's trampoline, stored by `hook` in init. Every call below passes its
+    // own arguments back, with `state` maybe holding a different section byte.
     let original: Call = unsafe { std::mem::transmute(SECTION_LOAD_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
+        // SAFETY: see `original` above.
         return unsafe { original(state, b, c, d, e, f) };
     }
-    let Some(slot) = section_slot(state) else { return unsafe { original(state, b, c, d, e, f) } };
+    let Some(slot) = section_slot(state) else {
+        // SAFETY: see `original` above.
+        return unsafe { original(state, b, c, d, e, f) };
+    };
+    // SAFETY: `state` is the settings state the load path was handed, and its section byte is the one a click stores
+    // (checked by `settings_map`). The load runs on Discord's UI thread, the only one that touches it.
     let current = unsafe { *slot };
     match entry_index(current) {
         Some(index) if crate::native_page::open(index) => {
             // Section 0 is a real but empty page no row uses, so any real row clicked next is a change. Ours draws over it.
-            unsafe { *slot = 0 };
-            unsafe { original(state, b, c, d, e, f) }
+            // SAFETY: the same byte, and see `original` above.
+            unsafe {
+                *slot = 0;
+                original(state, b, c, d, e, f)
+            }
         }
         Some(index) => {
             let previous = LAST_REAL.load(Ordering::Relaxed);
-            unsafe { *slot = previous };
-            let result = unsafe { original(state, b, c, d, e, f) };
+            // SAFETY: the same byte, and see `original` above.
+            let result = unsafe {
+                *slot = previous;
+                original(state, b, c, d, e, f)
+            };
             open_entry(index);
             result
         }
@@ -458,6 +507,7 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
                 LAST_REAL.store(current, Ordering::Relaxed);
             }
             crate::native_page::close();
+            // SAFETY: see `original` above.
             unsafe { original(state, b, c, d, e, f) }
         }
     }
@@ -571,10 +621,12 @@ fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
 fn module_dir() -> Option<std::path::PathBuf> {
     let mut module = std::ptr::null_mut();
     let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: FROM_ADDRESS takes any address in a module, here a function of ours, and only writes the handle to `module`.
     if unsafe { GetModuleHandleExW(flags, module_dir as *const () as *const u16, &mut module) } == 0 {
         return None;
     }
     let mut buffer = vec![0u16; 1024];
+    // SAFETY: writes at most `buffer.len()` units into `buffer`, and `module` is our own DLL, loaded while this runs.
     let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     if length == 0 || length >= buffer.len() {
         return None;
@@ -589,6 +641,8 @@ fn module_dir() -> Option<std::path::PathBuf> {
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
 unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: SettingsLocation, log: &Log) -> bool {
+    // The loader writes the address it mapped the module at into its header, so `base + rva` is the byte `image.read`
+    // finds at `rva`. Every address patched here is checked through the image first.
     let base = image.image_base as usize;
     let table = base + map.group_table as usize;
     let groups = map.groups as usize;
@@ -596,22 +650,25 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
 
     // Confirm the instructions are the ones mapped, so a changed build is refused rather than mis-patched.
     let bound_at = base + map.loop_bound_imm as usize;
-    if unsafe { std::ptr::read_unaligned(bound_at as *const u32) } != map.groups * GROUP_STRIDE {
+    if imm32_at(image, map.loop_bound_imm) != Some(map.groups * GROUP_STRIDE) {
         log.warn("settings: the sidebar loop bound is not the instruction mapped, group not added");
         return false;
     }
-    if !map.table_leas.iter().all(|&(rva, length)| unsafe { lea_points_at(base, rva, length, map.group_table) }) {
+    if !map.table_leas.iter().all(|&(rva, length)| lea_points_at(image, rva, length, map.group_table)) {
         log.warn("settings: the sidebar table references are not the instructions mapped, group not added");
         return false;
     }
+    let Some(original) = image.read(map.group_table, groups * stride) else {
+        log.warn("settings: the sidebar group table runs past the image, group not added");
+        return false;
+    };
 
     // The template is a real group with a visible heading (discriminant 0, 1 hides it), so ours gets a valid, shown one
-    let Some(template) = (0..groups).find(|&group| {
-        let entry = table + group * stride;
-        let disc = unsafe { std::ptr::read_unaligned(entry as *const u32) };
-        let ptr = unsafe { std::ptr::read_unaligned((entry + 0x08) as *const usize) };
-        let len = unsafe { std::ptr::read_unaligned((entry + 0x10) as *const usize) };
-        disc == 0 && (1..=64).contains(&len) && unsafe { readable(ptr, len) }
+    let word_at = |entry: &[u8], at: usize| usize::from_le_bytes(entry[at..at + 8].try_into().expect("8 bytes"));
+    let Some(template) = original.chunks_exact(stride).position(|entry| {
+        let disc = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let (ptr, len) = (word_at(entry, 0x08), word_at(entry, 0x10));
+        disc == 0 && (1..=64).contains(&len) && readable(ptr, len)
     }) else {
         log.warn("settings: no sidebar group has a visible heading to use as a template, group not added");
         return false;
@@ -623,7 +680,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
 
     // A heading holds the i18n key (+0x08) and the resolved text (+0x18). Our key won't translate, so both get our heading.
     let mut ours = [0u8; GROUP_STRIDE as usize];
-    unsafe { std::ptr::copy_nonoverlapping((table + template * stride) as *const u8, ours.as_mut_ptr(), stride) };
+    ours.copy_from_slice(&original[template * stride..][..stride]);
     let mut word = |offset: usize, value: usize| ours[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     word(0x08, HEADING.as_ptr() as usize);
     word(0x10, HEADING.len());
@@ -634,11 +691,12 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
     word(0x38, run.len());
 
     // A table of one more group, near the image so the rip-relative loads can still reach it.
-    let Some(new_table) = (unsafe { alloc_near(base, (groups + 1) * stride) }) else {
+    let Some(new_table) = alloc_near(base, (groups + 1) * stride) else {
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
     let tables = GroupTables { original: table, copy: new_table, count: groups, ours, bound_at };
+    // SAFETY: `original` is the `groups` groups read above, `copy` was just sized for one more, and nothing reads it yet.
     let place = unsafe { tables.fill(location) };
 
     // Every table load must reach the new table: checked before anything is written, so a failure changes nothing
@@ -657,13 +715,16 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
 
     // Raise the loop bound by one group, and repoint every table load at the new table.
     let new_bound = (map.groups + 1) * GROUP_STRIDE;
+    // SAFETY: `bound_at` is the imm32 checked above, and Discord's code isn't running yet.
     if unsafe { patch_code(bound_at, &new_bound.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't raise the sidebar loop bound, group not added");
         return false;
     }
     for (site, disp) in repoints {
+        // SAFETY: each site is a 7-byte rip-relative lea checked above, whose disp32 starts at +3.
         if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
             // Put the bound back so the walk never reads past the old table through an unpatched load.
+            // SAFETY: as for raising it.
             _ = unsafe { patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes()) };
             log.warn("settings: couldn't repoint a sidebar table reference, group not added");
             return false;
@@ -688,11 +749,12 @@ impl GroupTables {
         (0..self.count)
             .find(|&group| {
                 let entry = self.original + group * GROUP_STRIDE as usize;
-                let run = unsafe { std::ptr::read_unaligned((entry + 0x30) as *const usize) };
-                let len = unsafe { std::ptr::read_unaligned((entry + 0x38) as *const usize) };
+                // SAFETY: `group` is below `count`, so the entry is inside the table the caller vouches for.
+                let (run, len) =
+                    unsafe { (std::ptr::read_unaligned((entry + 0x30) as *const usize), std::ptr::read_unaligned((entry + 0x38) as *const usize)) };
+                // SAFETY: the id run is only read once `readable` has found all `len` bytes committed and readable.
                 (1..=0x40).contains(&len)
-                    && unsafe { readable(run, len) }
-                    && unsafe { std::slice::from_raw_parts(run as *const u8, len) }.iter().any(|id| wanted.contains(id))
+                    && unsafe { readable(run, len) && std::slice::from_raw_parts(run as *const u8, len).iter().any(|id| wanted.contains(id)) }
             })
             .map_or(self.count, |group| if below { group + 1 } else { group })
     }
@@ -704,7 +766,10 @@ impl GroupTables {
     /// thread between frames).
     unsafe fn fill(&self, location: SettingsLocation) -> usize {
         let stride = GROUP_STRIDE as usize;
+        // SAFETY: the caller's promise about `original` is the one `place` needs.
         let place = unsafe { self.place(location) };
+        // SAFETY: `place` is at most `count`, so the three copies write exactly `count + 1` groups into `copy` and read
+        // `count` from `original`. The two tables are separate allocations.
         unsafe {
             std::ptr::copy_nonoverlapping(self.original as *const u8, self.copy as *mut u8, place * stride);
             std::ptr::copy_nonoverlapping(self.ours.as_ptr(), (self.copy + place * stride) as *mut u8, stride);
@@ -725,9 +790,12 @@ impl GroupTables {
     /// On Discord's UI thread, between frames.
     unsafe fn hide(&self) -> bool {
         let stride = GROUP_STRIDE as usize;
+        // SAFETY: `bound_at` is the imm32 `install_group` checked. The sidebar code runs only on this thread inside a
+        // frame, and the caller is between frames.
         if unsafe { patch_code(self.bound_at, &((self.count * stride) as u32).to_le_bytes()) }.is_err() {
             return false;
         }
+        // SAFETY: both tables hold at least `count` groups, and nothing walks them between frames.
         unsafe { std::ptr::copy_nonoverlapping(self.original as *const u8, self.copy as *mut u8, self.count * stride) };
         true
     }
@@ -737,8 +805,12 @@ impl GroupTables {
     /// # Safety
     /// As [`Self::hide`].
     unsafe fn show(&self, location: SettingsLocation) -> bool {
-        unsafe { self.fill(location) };
-        unsafe { patch_code(self.bound_at, &(((self.count + 1) * GROUP_STRIDE as usize) as u32).to_le_bytes()) }.is_ok()
+        // SAFETY: between frames on the UI thread nothing reads `copy`, and these are the tables `install_group` built.
+        // The bound goes back up only once the table holds our group again.
+        unsafe {
+            self.fill(location);
+            patch_code(self.bound_at, &(((self.count + 1) * GROUP_STRIDE as usize) as u32).to_le_bytes()).is_ok()
+        }
     }
 }
 
@@ -749,6 +821,8 @@ pub(crate) fn move_group(location: SettingsLocation) {
     if HIDDEN.load(Ordering::Relaxed) {
         return;
     }
+    // SAFETY: assumes the documented caller, a page button run on the UI thread between frames, so nothing reads the
+    // copy while it changes. Its bound stays at `count + 1`, which the copy keeps holding.
     let place = unsafe { tables.fill(location) };
     log_info(&format!("settings: Endcord Settings group moved to {location:?} (group {place})"));
 }
@@ -790,12 +864,15 @@ pub(crate) fn keep_visibility() {
     }
 }
 
+/// Only from the key hook, which runs on Discord's UI thread as it takes a message, between frames
 fn set_hidden(hidden: bool) {
     let Some(tables) = GROUPS.get() else { return };
     let done = if hidden {
+        // SAFETY: on the UI thread between frames, as both callers are.
         unsafe { tables.hide() }
     } else {
         let location = PATHS.get().map(|paths| Config::load(paths).settings_location).unwrap_or_default();
+        // SAFETY: as above.
         unsafe { tables.show(location) }
     };
     if done {
@@ -820,6 +897,7 @@ pub(crate) fn apply_login() {
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     if !config.start_on_login {
+        // SAFETY: both names are NUL-terminated UTF-16 that outlive the call.
         let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) };
         // 2: there was none
         if result != 0 && result != 2 {
@@ -839,6 +917,7 @@ pub(crate) fn apply_login() {
         command.push_str(" --minimized");
     }
     let data = wide(&command);
+    // SAFETY: the names and `data` are NUL-terminated UTF-16 that outlive the call, and the size given is `data`'s in bytes.
     let result = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), REG_SZ, data.as_ptr() as *const c_void, (data.len() * 2) as u32) };
     if result == 0 {
         log_info(&format!("settings: Start with Windows runs {command}"));
@@ -847,16 +926,14 @@ pub(crate) fn apply_login() {
     }
 }
 
-/// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down.
-///
-/// # Safety
-/// Only allocates, writes nothing.
-pub(crate) unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
+/// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down. Only allocates.
+pub(crate) fn alloc_near(base: usize, size: usize) -> Option<usize> {
     const GRANULARITY: usize = 0x1_0000;
     let aligned = |at: usize| (at + GRANULARITY - 1) & !(GRANULARITY - 1);
     let high = base.saturating_add(REACH);
     let mut at = aligned(base);
     while at < high {
+        // SAFETY: MEM_RESERVE only maps free address space. If anything is already at `at`, the call fails.
         let page = unsafe { VirtualAlloc(at as *const c_void, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
         if !page.is_null() {
             return Some(page as usize);
@@ -866,6 +943,7 @@ pub(crate) unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
     let low = base.saturating_sub(REACH).max(GRANULARITY);
     let mut at = aligned(base).saturating_sub(GRANULARITY);
     while at > low {
+        // SAFETY: as above.
         let page = unsafe { VirtualAlloc(at as *const c_void, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
         if !page.is_null() {
             return Some(page as usize);
@@ -881,12 +959,16 @@ pub(crate) unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
 /// `at` must be inside this process's executable image, and no thread may be running these bytes while they change.
 pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
     let mut old: PAGE_PROTECTION_FLAGS = 0;
+    // SAFETY: only loosens protection on the image range the caller vouches for.
     if unsafe { VirtualProtect(at as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
         return Err(());
     }
+    // SAFETY: the range is in the image and was just made writable, and the caller keeps threads out of it.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+    // SAFETY: the same range was just written, so it is mapped and readable.
     let landed = unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) } == bytes;
     let mut ignored: PAGE_PROTECTION_FLAGS = 0;
+    // SAFETY: restores the saved protection on the same range and flushes it. No memory is read or written.
     unsafe {
         VirtualProtect(at as *const c_void, bytes.len(), old, &mut ignored);
         FlushInstructionCache(GetCurrentProcess(), at as *const c_void, bytes.len());
@@ -894,15 +976,13 @@ pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
     if landed { Ok(()) } else { Err(()) }
 }
 
-/// Whether `length` bytes at `address` are committed and readable
-///
-/// # Safety
-/// Only queries memory, never reads `address`.
-pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
+/// Whether `length` bytes at `address` are committed and readable. Only asks Windows, never reads `address`.
+pub(crate) fn readable(address: usize, length: usize) -> bool {
     if !(0x1_0000..=0x7fff_ffff_ffff).contains(&address) {
         return false;
     }
-    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery takes any address and writes only `info`, at most the size given.
     if unsafe { VirtualQuery(address as *const c_void, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return false;
     }
@@ -913,11 +993,15 @@ pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
 /// Logs where a fault happened and never handles the exception
 unsafe extern "system" fn crash_probe(pointers: *mut EXCEPTION_POINTERS) -> i32 {
     if let Some(log) = LOG.get()
+        // SAFETY: Windows hands the handler valid exception pointers, or null, which `as_ref` turns into None.
         && let Some(pointers) = unsafe { pointers.as_ref() }
+        // SAFETY: as above, for the record and context they point at.
         && let Some(record) = unsafe { pointers.ExceptionRecord.as_ref() }
+        // SAFETY: as above.
         && let Some(context) = unsafe { pointers.ContextRecord.as_ref() }
     {
-        let return_address = if unsafe { readable(context.Rsp as usize, 8) } { unsafe { std::ptr::read_unaligned(context.Rsp as *const u64) } } else { 0 };
+        // SAFETY: the word at the faulting thread's stack pointer is only read once `readable` has found it committed.
+        let return_address = unsafe { if readable(context.Rsp as usize, 8) { std::ptr::read_unaligned(context.Rsp as *const u64) } else { 0 } };
         let access = if record.NumberParameters > 1 { record.ExceptionInformation[1] as u64 } else { 0 };
         log.error(&format!(
             "crash probe: exception {:#x} at {} in {}, access {access:#x}, return {}",

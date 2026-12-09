@@ -14,3 +14,8 @@ iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "d
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+
+# Every unsafe block says why it holds
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"

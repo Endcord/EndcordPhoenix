@@ -19,6 +19,7 @@ pub fn set_cache(cache: PathBuf) {
 
 fn send(command: &str) -> u32 {
     let wide: Vec<u16> = command.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` ends in a zero and outlives the call. No reply buffer (null, length 0) and no window to notify.
     unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) }
 }
 

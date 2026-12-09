@@ -95,18 +95,22 @@ pub fn target(url: &[u8]) -> Option<String> {
 /// # Safety
 /// `field` is a `String` owned by Discord's media loader and not used elsewhere during the call.
 pub unsafe fn rewrite_in_place(field: usize) -> bool {
-    if !unsafe { crate::settings::readable(field, 24) } {
+    if !crate::settings::readable(field, 24) {
         return false;
     }
+    // SAFETY: the three words were just found readable.
     let [capacity, pointer, length] = unsafe { std::ptr::read_unaligned(field as *const [usize; 3]) };
-    if pointer == 0 || length == 0 || length > capacity || capacity > 1 << 20 || !unsafe { crate::settings::readable(pointer, capacity) } {
+    if pointer == 0 || length == 0 || length > capacity || capacity > 1 << 20 || !crate::settings::readable(pointer, capacity) {
         return false;
     }
+    // SAFETY: the whole capacity was found readable, and `length` is within it.
     let url = unsafe { std::slice::from_raw_parts(pointer as *const u8, length) };
     let Some(picture) = target(url) else { return false };
     if picture.len() > capacity {
         return false;
     }
+    // SAFETY: the caller vouches `field` is a live String nobody else touches, so its buffer is writable heap. The picture
+    // fits its capacity, checked above, and is ASCII, so the String stays UTF-8. `url` is not used past this point.
     unsafe {
         std::ptr::copy_nonoverlapping(picture.as_ptr(), pointer as *mut u8, picture.len());
         std::ptr::write_unaligned((field + 16) as *mut usize, picture.len());
@@ -146,18 +150,23 @@ mod tests {
         let mut buffer = built.clone().into_bytes();
         buffer.reserve(8);
         let mut field: [usize; 3] = [buffer.capacity(), buffer.as_mut_ptr() as usize, buffer.len()];
+        // SAFETY: `field` describes `buffer` the way a String does, and both live through the call.
         assert!(unsafe { rewrite_in_place(field.as_mut_ptr() as usize) });
+        // SAFETY: a plain read of a live local. Volatile, since the write went through an address the compiler can't see.
         let length = unsafe { std::ptr::read_volatile(&field[2]) };
         assert_eq!(&buffer[..length], picture.as_bytes());
+        // SAFETY: as above.
         assert_eq!(unsafe { std::ptr::read_volatile(&field[0]) }, buffer.capacity(), "the capacity stays");
 
         // An address without a stand-in, or a released one, stays as it is
         let mut other = b"https://cdn.discordapp.com/avatars/123/0123456789abcdef0123456789abcdef.png".to_vec();
         let mut field: [usize; 3] = [other.capacity(), other.as_mut_ptr() as usize, other.len()];
+        // SAFETY: as above, for `other`.
         assert!(!unsafe { rewrite_in_place(field.as_mut_ptr() as usize) });
         release("test-rewrite");
         let mut again = built.into_bytes();
         let mut field: [usize; 3] = [again.capacity(), again.as_mut_ptr() as usize, again.len()];
+        // SAFETY: as above, for `again`.
         assert!(!unsafe { rewrite_in_place(field.as_mut_ptr() as usize) });
         assert!(target(again.as_slice()).is_none());
         // After a real hash that happens to hold the mark
@@ -177,6 +186,7 @@ mod tests {
         let mut buffer = format!("https://c.example/{key}").into_bytes();
         buffer.shrink_to_fit();
         let mut field: [usize; 3] = [buffer.capacity(), buffer.as_mut_ptr() as usize, buffer.len()];
+        // SAFETY: `field` describes `buffer` the way a String does, and both live through the call.
         assert!(!unsafe { rewrite_in_place(field.as_mut_ptr() as usize) });
         release("test-long");
     }

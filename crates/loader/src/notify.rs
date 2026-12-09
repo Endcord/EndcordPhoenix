@@ -47,40 +47,40 @@ fn fill(field: &mut [u16], text: &str) {
 fn icon() -> HICON {
     let exe = std::env::current_exe().ok().map(|path| wide(&path.display().to_string()));
     if let Some(exe) = exe {
+        // SAFETY: the module handle is the main module's, and `exe` ends in a zero and outlives the call.
         let icon = unsafe { ExtractIconW(GetModuleHandleW(std::ptr::null()), exe.as_ptr(), 0) };
         if icon as usize > 1 {
             return icon;
         }
     }
+    // SAFETY: a null instance with IDI_APPLICATION asks for a stock system icon.
     unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
 }
 
 fn window() -> Option<HWND> {
     let class = wide("EndcordNotify");
+    // SAFETY: a null name asks for the main module, which is always loaded.
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let mut definition: WNDCLASSW = unsafe { std::mem::zeroed() };
-    definition.lpfnWndProc = Some(DefWindowProcW);
-    definition.hInstance = instance;
-    definition.lpszClassName = class.as_ptr();
+    let definition = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance, lpszClassName: class.as_ptr(), ..Default::default() };
+    // SAFETY: `class` ends in a zero and outlives the call, and Windows copies it. A second registration just fails.
     unsafe { RegisterClassW(&definition) };
     let title = wide("Endcord Phoenix");
     // Message-only: enough for the tray icon, and no system broadcasts piling up on a thread that rarely pumps
+    // SAFETY: both strings end in a zero and outlive the call. The class was registered above, or by an earlier call.
     let window = unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null()) };
     (!window.is_null()).then_some(window)
 }
 
 fn run(queue: Receiver<(String, String)>) {
     let Some(window) = window() else { return };
-    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-    data.hWnd = window;
-    data.uID = 1;
-    data.hIcon = icon();
+    let mut data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: 1, hIcon: icon(), ..Default::default() };
     fill(&mut data.szTip, "Endcord Phoenix");
     let mut shown_at: Option<Instant> = None;
     loop {
-        let mut message: MSG = unsafe { std::mem::zeroed() };
+        let mut message = MSG::default();
+        // SAFETY: pumps this thread's own queue. Its only window uses DefWindowProcW.
         while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            // SAFETY: as above, with the message PeekMessageW just filled in.
             unsafe {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -93,12 +93,14 @@ fn run(queue: Receiver<(String, String)>) {
                 fill(&mut data.szInfoTitle, &title);
                 fill(&mut data.szInfo, &text);
                 let verb = if shown_at.is_some() { NIM_MODIFY } else { NIM_ADD };
-                if unsafe { Shell_NotifyIconW(verb, &data) } != 0 || unsafe { Shell_NotifyIconW(NIM_ADD, &data) } != 0 {
+                // SAFETY: `data` carries its size, our window, which is never destroyed, and strings `fill` ended in a zero.
+                if unsafe { Shell_NotifyIconW(verb, &data) != 0 || Shell_NotifyIconW(NIM_ADD, &data) != 0 } {
                     shown_at = Some(Instant::now());
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
                 if shown_at.is_some_and(|at| at.elapsed() > KEEP_ICON) {
+                    // SAFETY: as above.
                     unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
                     shown_at = None;
                 }
@@ -107,6 +109,7 @@ fn run(queue: Receiver<(String, String)>) {
         }
     }
     if shown_at.is_some() {
+        // SAFETY: as above.
         unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
     }
 }

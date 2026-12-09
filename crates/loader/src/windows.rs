@@ -1,7 +1,7 @@
 //! Inside Discord's process: the image in memory, the hook, and the threads that keep plugins and status current.
 
 use std::ffi::c_void;
-use std::mem::{size_of, zeroed};
+use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -213,7 +213,8 @@ pub(crate) fn reload_plugins() {
 
 /// For the log: base, size, state, protection and type of the region at `address`
 fn describe_region(address: usize) -> String {
-    let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery takes any address and writes only `info`, whose size it is given.
     if unsafe { VirtualQuery(address as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return "VirtualQuery failed".into();
     }
@@ -293,6 +294,8 @@ fn init() -> Result<(), ()> {
         _ = status.save(&paths);
     };
 
+    // SAFETY: the main module stays mapped for the life of the process. Hooks later patch a few of its bytes in place,
+    // assuming nothing still reading this slice depends on them.
     let Some(bytes) = (unsafe { main_image() }) else {
         refuse(&mut status, "Discord's image isn't fully readable in memory".into());
         return Err(());
@@ -362,12 +365,17 @@ fn init() -> Result<(), ()> {
             continue;
         }
         let before = describe_region(code.as_ptr() as usize);
+        // Taken before the write: `code` reads the patched bytes afterwards
+        let was = hex16(code);
+        // SAFETY: `code` is a whole function from the exception table (guessed bounds were skipped), Discord's main thread is
+        // suspended so nothing runs it, and on_frame has the handler's signature.
         match unsafe { Hook::install(code, detour) } {
             Ok(hook) => {
                 log.info(&format!("{name} region before the write: {before}; after: {}", describe_region(hook.target())));
                 FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
                 // Read the patch back so the log proves the jump landed. A later "no frames" then means the function
                 // isn't on the live path (inlined, or the wrong one).
+                // SAFETY: the target is the start of `code`, mapped and at least this long.
                 let now = unsafe { std::slice::from_raw_parts(hook.target() as *const u8, code.len().min(16)) };
                 log.info(&format!(
                     "hooked {name} at {:#x} (image {:#x}, code slice {:#x}, function {:#x}..{:#x}, {} bytes), trampoline {:#x}; first bytes were [{}], now [{}]",
@@ -378,7 +386,7 @@ fn init() -> Result<(), ()> {
                     function.end,
                     function.end - function.begin,
                     hook.original(),
-                    hex16(code),
+                    was,
                     hex16(now)
                 ));
                 status.hooks.push(HookStatus { name: name.clone(), active: true, problem: None });
@@ -509,29 +517,37 @@ const LARGEST_FRAME: usize = 256 << 20;
 
 /// The frame's bytes, when the argument has one of the two shapes it is known to have and every byte is readable. A
 /// fault reading Discord's memory isn't a panic, so nothing would catch it: each read is checked first.
+///
+/// # Safety
+/// `data` may point anywhere. The slice is Discord's buffer: use it only during the frame call that passed `data`.
 unsafe fn frame_bytes<'a>(data: *const FrameBytes) -> Option<&'a [u8]> {
-    if data.is_null() || !unsafe { settings::readable(data as usize, size_of::<FrameBytes>()) } {
-        return None;
-    }
-    let data = unsafe { &*data };
-    let (pointer, length) = if data.first != 0 {
-        (data.first, data.second)
-    } else {
-        if data.second == 0 || !unsafe { settings::readable(data.second, 24) } {
+    // SAFETY: `readable` only queries memory, and every read below comes after a check of its exact range.
+    unsafe {
+        if data.is_null() || !settings::readable(data as usize, size_of::<FrameBytes>()) {
             return None;
         }
-        let vec = unsafe { std::ptr::read_unaligned(data.second as *const [usize; 3]) };
-        (vec[1], vec[2])
-    };
-    if pointer == 0 || length == 0 || length > LARGEST_FRAME || !unsafe { settings::readable(pointer, length) } {
-        return None;
+        let data = std::ptr::read_unaligned(data);
+        let (pointer, length) = if data.first != 0 {
+            (data.first, data.second)
+        } else {
+            if data.second == 0 || !settings::readable(data.second, 24) {
+                return None;
+            }
+            let vec = std::ptr::read_unaligned(data.second as *const [usize; 3]);
+            (vec[1], vec[2])
+        };
+        if pointer == 0 || length == 0 || length > LARGEST_FRAME || !settings::readable(pointer, length) {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(pointer as *const u8, length))
     }
-    Some(unsafe { std::slice::from_raw_parts(pointer as *const u8, length) })
 }
 
 /// Detour for Phoenix's gateway frame handler `(out, session, frame bytes, …)`, the last three passed through
 unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const FrameBytes, a4: usize, a5: usize, a6: usize) -> usize {
     let _scope = guard::enter(Feature::Gateway);
+    // SAFETY: init stores the trampoline before Discord's main thread resumes, so no frame gets here first. It runs the
+    // original handler, whose signature FrameHandler spells out.
     let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
     let entered = FRAME_ENTERED.fetch_add(1, Ordering::Relaxed) + 1;
     if entered.is_power_of_two()
@@ -541,6 +557,7 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     }
     let replacement = catch_unwind(AssertUnwindSafe(|| {
         let loader = LOADER.get()?;
+        // SAFETY: the bytes are used only inside this call, before the original handler runs.
         let bytes = unsafe { frame_bytes(data) };
         if !FRAME_SEEN.swap(true, Ordering::Relaxed) {
             // Once: log that the detour runs and which argument shape it got. Addresses and lengths only, never contents.
@@ -548,7 +565,15 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
                 Some(b) => format!("frame_bytes read {} bytes, looks like json={}", b.len(), b.first() == Some(&b'{')),
                 None => "frame_bytes could NOT read the third argument (the calling convention differs)".to_owned(),
             };
-            let (first, second) = unsafe { data.as_ref() }.map_or((0, 0), |raw| (raw.first, raw.second));
+            // SAFETY: `readable` only queries memory, and the two words are read only once they check out.
+            let (first, second) = unsafe {
+                if !data.is_null() && settings::readable(data as usize, size_of::<FrameBytes>()) {
+                    let raw = std::ptr::read_unaligned(data);
+                    (raw.first, raw.second)
+                } else {
+                    (0, 0)
+                }
+            };
             loader.log.info(&format!(
                 "first gateway frame intercepted: the hook is live. {shape}; args out={out:#x} session={session:#x} data={:#x} first={first:#x} second={second:#x} a4={a4:#x} a5={a5:#x} a6={a6:#x}",
                 data as usize
@@ -573,9 +598,11 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     .ok()
     .flatten();
     match replacement {
+        // SAFETY: Discord's own arguments, passed on unchanged.
         None => guard::discord(|| unsafe { original(out, session, data, a4, a5, a6) }),
         Some(bytes) => {
             let view = FrameBytes { first: bytes.as_ptr() as usize, second: bytes.len() };
+            // SAFETY: `view` has the direct shape and points at `bytes`, both kept alive until the handler returns.
             let result = guard::discord(|| unsafe { original(out, session, &view, a4, a5, a6) });
             drop(bytes);
             result
@@ -584,16 +611,24 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
 }
 
 /// The main module, as one slice, if every page of it can be read
+///
+/// # Safety
+/// The slice is Discord's live image, which hooks patch in place. Readers must not rely on patched bytes staying put.
 unsafe fn main_image() -> Option<&'static [u8]> {
+    // SAFETY: a null name asks for the main module, which is always loaded.
     let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
     if base == 0 {
         return None;
     }
-    let pe = unsafe { *((base + 0x3c) as *const u32) } as usize;
-    let size = unsafe { *((base + pe + 24 + 56) as *const u32) } as usize;
+    // SAFETY: the Windows loader mapped this module from a valid PE, so e_lfanew and SizeOfImage lie in its header page.
+    let size = unsafe {
+        let pe = std::ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
+        std::ptr::read_unaligned((base + pe + 24 + 56) as *const u32) as usize
+    };
     let mut at = base;
     while at < base + size {
-        let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery takes any address and writes only `info`, whose size it is given.
         if unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
             return None;
         }
@@ -602,6 +637,7 @@ unsafe fn main_image() -> Option<&'static [u8]> {
         }
         at = info.BaseAddress as usize + info.RegionSize;
     }
+    // SAFETY: every region from base to base + size was just found committed and readable, and the module is never unloaded.
     Some(unsafe { std::slice::from_raw_parts(base as *const u8, size) })
 }
 
@@ -614,14 +650,17 @@ mod tests {
         let data = b"{\"t\":null}".to_vec();
         // Direct (pointer, length)
         let direct = FrameBytes { first: data.as_ptr() as usize, second: data.len() };
+        // SAFETY: `data` outlives the returned slice.
         assert_eq!(unsafe { frame_bytes(&direct) }, Some(data.as_slice()));
         // Borrowed: first == 0, second points at the owner's three words [ignored, pointer, length]
         let words: [usize; 3] = [0xdead, data.as_ptr() as usize, data.len()];
         let borrowed = FrameBytes { first: 0, second: words.as_ptr() as usize };
+        // SAFETY: as above, and `words` lives through the call.
         assert_eq!(unsafe { frame_bytes(&borrowed) }, Some(data.as_slice()));
         // A null pointer in either shape yields nothing rather than a bad read
         let empty: [usize; 3] = [0, 0, 0];
         let null = FrameBytes { first: 0, second: empty.as_ptr() as usize };
+        // SAFETY: frame_bytes takes any pointer, and this one leads to a null buffer.
         assert_eq!(unsafe { frame_bytes(&null) }, None);
     }
 

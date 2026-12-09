@@ -74,11 +74,13 @@ pub fn fetch_now(request: Request, timeout: Duration) -> Answer {
     receiver.recv_timeout(timeout).unwrap_or_else(|_| Answer::Failed("timed out".into()))
 }
 
+/// A WinHTTP handle this module opened and alone closes
 struct Handle(*mut core::ffi::c_void);
 
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: the handle is ours and closed only here, after the handles opened from it, which drop first.
             unsafe { WinHttpCloseHandle(self.0) };
         }
     }
@@ -103,15 +105,19 @@ fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
     let url = wide(&request.url);
     let mut host = vec![0u16; 256];
     let mut path = vec![0u16; 4096];
-    let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
-    parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
-    parts.lpszHostName = host.as_mut_ptr();
-    parts.dwHostNameLength = host.len() as u32;
-    parts.lpszUrlPath = path.as_mut_ptr();
-    parts.dwUrlPathLength = path.len() as u32;
     let mut extra = vec![0u16; 8192];
-    parts.lpszExtraInfo = extra.as_mut_ptr();
-    parts.dwExtraInfoLength = extra.len() as u32;
+    let mut parts = URL_COMPONENTS {
+        dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
+        lpszHostName: host.as_mut_ptr(),
+        dwHostNameLength: host.len() as u32,
+        lpszUrlPath: path.as_mut_ptr(),
+        dwUrlPathLength: path.len() as u32,
+        lpszExtraInfo: extra.as_mut_ptr(),
+        dwExtraInfoLength: extra.len() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `url` ends in a zero (length 0 says so), and each buffer in `parts` comes with its length in u16s. On success
+    // the lengths written back are less than those.
     if unsafe { WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts) } == 0 {
         return Err("not an address".into());
     }
@@ -122,17 +128,21 @@ fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
     target.push(0);
 
     let agent = wide("EndcordPhoenix");
+    // SAFETY: `agent` ends in a zero and the proxy strings are optional and null.
     let session = Handle(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0) });
     if session.0.is_null() {
         return Err("WinHTTP didn't open".into());
     }
     let timeout = Duration::from_secs(15).as_millis() as i32;
+    // SAFETY: `session` was checked open above.
     unsafe { WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout) };
+    // SAFETY: as above, and `host` ends in a zero.
     let connection = Handle(unsafe { WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0) });
     if connection.0.is_null() {
         return Err("couldn't connect".into());
     }
     let method = wide(&request.method.to_ascii_uppercase());
+    // SAFETY: `connection` was checked open, `method` and `target` end in a zero, and the rest are optional and null.
     let handle = Handle(unsafe {
         WinHttpOpenRequest(connection.0, method.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE)
     });
@@ -150,6 +160,8 @@ fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
     }
     let headers = wide(&headers);
     let body = request.body.as_deref().unwrap_or_default().as_bytes();
+    // SAFETY: `handle` was checked open. The headers end in a zero, which u32::MAX (-1) tells WinHTTP, and the body is
+    // passed with its own length. Both outlive this blocking call.
     let sent = unsafe {
         WinHttpSendRequest(
             handle.0,
@@ -161,11 +173,13 @@ fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
             0,
         )
     };
+    // SAFETY: the reserved argument must be null.
     if sent == 0 || unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
         return Err("no answer".into());
     }
     let mut status: u32 = 0;
     let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: WINHTTP_QUERY_FLAG_NUMBER writes one u32, into `status`, whose size `size` gives.
     unsafe {
         WinHttpQueryHeaders(
             handle.0,
@@ -180,6 +194,7 @@ fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
     let mut chunk = vec![0u8; 64 << 10];
     loop {
         let mut read: u32 = 0;
+        // SAFETY: `chunk` is passed with its length, and `read` comes back no larger.
         if unsafe { WinHttpReadData(handle.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read) } == 0 {
             return Err("the answer broke off".into());
         }

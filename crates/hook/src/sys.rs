@@ -27,8 +27,9 @@ pub struct Hook {
     active: bool,
 }
 
-// The hook only holds addresses, and the code they point at is process-wide.
+// SAFETY: a Hook is plain addresses. The code they name is process-wide and the trampoline is never freed.
 unsafe impl Send for Hook {}
+// SAFETY: the only method that writes memory takes `&mut self`.
 unsafe impl Sync for Hook {}
 
 impl Hook {
@@ -41,23 +42,28 @@ impl Hook {
         let moved = plan(function, target as u64)?;
         let length = covered(&moved);
 
-        let page = unsafe { alloc_near(target, TRAMPOLINE_SIZE) }.ok_or(Error::Memory("reserving a trampoline within 2 GiB of the function"))?;
+        let page = alloc_near(target, TRAMPOLINE_SIZE).ok_or(Error::Memory("reserving a trampoline within 2 GiB of the function"))?;
+        // SAFETY: only called before the patch is written, while no code can jump into `page`.
+        let fail = |error| unsafe { release(page, error) };
         let code = match relocate(&moved, page as u64, (target + length) as u64) {
             Ok(code) if code.len() <= TRAMPOLINE_SIZE => code,
-            Ok(_) => return Err(unsafe { release(page, Error::Relocate("the trampoline outgrew its page".into())) }),
-            Err(error) => return Err(unsafe { release(page, error) }),
+            Ok(_) => return Err(fail(Error::Relocate("the trampoline outgrew its page".into()))),
+            Err(error) => return Err(fail(error)),
         };
+        // SAFETY: `page` is a fresh read-write allocation of TRAMPOLINE_SIZE bytes and `code` fits, checked above.
         unsafe { ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len()) };
         let mut old: PAGE_PROTECTION_FLAGS = 0;
+        // SAFETY: changes the protection of our own trampoline page only.
         if unsafe { VirtualProtect(page as *const c_void, TRAMPOLINE_SIZE, PAGE_EXECUTE_READ, &mut old) } == 0 {
-            return Err(unsafe { release(page, Error::Memory("making the trampoline executable")) });
+            return Err(fail(Error::Memory("making the trampoline executable")));
         }
 
         let mut patch = vec![0xcc; length];
         patch[..JUMP_LEN].copy_from_slice(&jump(detour as u64));
         let saved = function[..length].to_vec();
+        // SAFETY: `plan` decoded `length` bytes from `function`, so the patch stays inside it, and the caller keeps threads out.
         if let Err(error) = unsafe { write_code(target, &patch) } {
-            return Err(unsafe { release(page, error) });
+            return Err(fail(error));
         }
         Ok(Hook { target, saved, trampoline: page, active: true })
     }
@@ -81,6 +87,7 @@ impl Hook {
     /// No thread may be running the patched bytes while they are restored.
     pub unsafe fn uninstall(&mut self) -> Result<(), Error> {
         if self.active {
+            // SAFETY: `saved` was read from `target` at install, so this writes back the same range, and the caller keeps threads out.
             unsafe { write_code(self.target, &self.saved) }?;
             self.active = false;
         }
@@ -88,29 +95,39 @@ impl Hook {
     }
 }
 
+/// # Safety
+/// `page` must come from `alloc_near` and nothing may use it afterwards.
 unsafe fn release(page: usize, error: Error) -> Error {
+    // SAFETY: the caller hands over a page of ours that no code runs in.
     unsafe { VirtualFree(page as *mut c_void, 0, MEM_RELEASE) };
     error
 }
 
 /// Writes `bytes` over code at `at`, restoring the page's protection afterwards
+///
+/// # Safety
+/// `at..at + bytes.len()` must be mapped code that no thread runs during the write.
 unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), Error> {
     let mut old: PAGE_PROTECTION_FLAGS = 0;
+    // SAFETY: only loosens protection on the range the caller vouches for.
     if unsafe { VirtualProtect(at as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
         return Err(Error::Memory("making the function writable"));
     }
     // Image pages can come back copy-on-write, which is writable. Anything else must not be written, or the copy faults.
-    let writable =
-        unsafe { query(at) }.is_some_and(|info| matches!(info.Protect, PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READWRITE | PAGE_WRITECOPY));
+    let writable = query(at).is_some_and(|info| matches!(info.Protect, PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READWRITE | PAGE_WRITECOPY));
     if !writable {
         let mut ignored: PAGE_PROTECTION_FLAGS = 0;
+        // SAFETY: puts back the protection VirtualProtect just reported for the same range.
         unsafe { VirtualProtect(at as *const c_void, bytes.len(), old, &mut ignored) };
         return Err(Error::Memory("making the function writable"));
     }
+    // SAFETY: the range is mapped and writable, checked above, and the caller keeps threads out of it.
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
     // If the patch doesn't read back as written, nothing was patched and the caller must not treat the function as hooked
+    // SAFETY: the same range was just written, so it is mapped and readable.
     let landed = unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) } == bytes;
     let mut ignored: PAGE_PROTECTION_FLAGS = 0;
+    // SAFETY: restores the saved protection on the same range and flushes it. No memory is read or written.
     unsafe {
         VirtualProtect(at as *const c_void, bytes.len(), old, &mut ignored);
         FlushInstructionCache(GetCurrentProcess(), at as *const c_void, bytes.len());
@@ -118,30 +135,34 @@ unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), Error> {
     if landed { Ok(()) } else { Err(Error::Memory("the patch landing in memory")) }
 }
 
-unsafe fn query(at: usize) -> Option<MEMORY_BASIC_INFORMATION> {
-    let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
-    let got = unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-    (got != 0).then_some(info)
+fn query(at: usize) -> Option<MEMORY_BASIC_INFORMATION> {
+    // SAFETY: all zeroes is a valid MEMORY_BASIC_INFORMATION, and VirtualQuery takes any address and writes only `info`.
+    unsafe {
+        let mut info: MEMORY_BASIC_INFORMATION = zeroed();
+        let got = VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>());
+        (got != 0).then_some(info)
+    }
 }
 
-unsafe fn try_alloc(at: usize, size: usize) -> Option<usize> {
+fn try_alloc(at: usize, size: usize) -> Option<usize> {
+    // SAFETY: MEM_RESERVE only maps free address space. If anything is already at `at`, the call fails.
     let page = unsafe { VirtualAlloc(at as *const c_void, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
     (!page.is_null()).then_some(page as usize)
 }
 
 /// Read-write memory within `REACH` of `target`: free regions above it first, then below
-unsafe fn alloc_near(target: usize, size: usize) -> Option<usize> {
+fn alloc_near(target: usize, size: usize) -> Option<usize> {
     let align_up = |at: usize| (at + GRANULARITY - 1) & !(GRANULARITY - 1);
     let high = target.saturating_add(REACH);
     let low = target.saturating_sub(REACH).max(GRANULARITY);
 
     let mut at = align_up(target);
     while at + size < high {
-        let info = unsafe { query(at) }?;
+        let info = query(at)?;
         let end = info.BaseAddress as usize + info.RegionSize;
         if info.State == MEM_FREE
             && end >= at + size
-            && let Some(page) = unsafe { try_alloc(at, size) }
+            && let Some(page) = try_alloc(at, size)
         {
             return Some(page);
         }
@@ -150,9 +171,9 @@ unsafe fn alloc_near(target: usize, size: usize) -> Option<usize> {
 
     let mut at = (target & !(GRANULARITY - 1)).saturating_sub(GRANULARITY);
     while at > low {
-        let info = unsafe { query(at) }?;
+        let info = query(at)?;
         if info.State == MEM_FREE {
-            if let Some(page) = unsafe { try_alloc(at, size) } {
+            if let Some(page) = try_alloc(at, size) {
                 return Some(page);
             }
             at = at.saturating_sub(GRANULARITY);

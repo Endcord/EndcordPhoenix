@@ -10,6 +10,8 @@ type Add = unsafe extern "C" fn(u64, u64) -> u64;
 
 /// Executable memory holding `code`
 fn executable(code: &[u8]) -> &'static [u8] {
+    assert!(code.len() <= 0x1000);
+    // SAFETY: a fresh read-write-execute page, checked non-null, that `code` fits in. It is never freed, so the slice can be 'static.
     unsafe {
         let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
         assert!(!page.is_null());
@@ -36,25 +38,36 @@ fn add_plus_thousand() -> &'static [u8] {
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn doubled(a: u64, b: u64) -> u64 {
-    let original: Add = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::SeqCst)) };
-    2 * unsafe { original(a, b) }
+    // SAFETY: the test stores the trampoline of the hooked `add_plus_thousand`, an Add, before any call can reach this detour.
+    unsafe {
+        let original: Add = std::mem::transmute(ORIGINAL.load(Ordering::SeqCst));
+        2 * original(a, b)
+    }
 }
 
 #[test]
 fn a_hooked_function_runs_the_detour_and_the_trampoline_runs_the_original() {
     let function = add_plus_thousand();
+    // SAFETY: `function` is the executable code built above, with Add's signature.
     let call: Add = unsafe { std::mem::transmute(function.as_ptr()) };
+    // SAFETY: as above, not hooked yet.
     assert_eq!(unsafe { call(1, 2) }, 1003);
 
+    // SAFETY: the slice ends before the int3 padding, so it is the whole function. Nothing else runs it, and `doubled` is an Add.
     let mut hook = unsafe { Hook::install(&function[..function.len() - 11], doubled as *const () as usize) }.unwrap();
     ORIGINAL.store(hook.original(), Ordering::SeqCst);
+    // SAFETY: the hook jumps to `doubled`, which has the same signature and finds ORIGINAL already set.
     assert_eq!(unsafe { call(1, 2) }, 2006, "the call went through the detour");
+    // SAFETY: the trampoline runs the original function, so it is an Add too.
     let original: Add = unsafe { std::mem::transmute(hook.original()) };
+    // SAFETY: as above.
     assert_eq!(unsafe { original(5, 5) }, 1010, "the trampoline still loads the constant it did");
     let offset = hook.original().abs_diff(hook.target());
     assert!(offset < 0x8000_0000, "the trampoline is {offset:#x} away, out of rel32 reach");
 
+    // SAFETY: this thread is the only one that runs `function`, and it is not inside it.
     unsafe { hook.uninstall() }.unwrap();
+    // SAFETY: the original bytes are back, so this is the plain Add again.
     assert_eq!(unsafe { call(1, 2) }, 1003, "uninstalled, the original bytes are back");
     assert!(!hook.is_active());
 }
@@ -63,7 +76,10 @@ fn a_hooked_function_runs_the_detour_and_the_trampoline_runs_the_original() {
 fn a_function_too_short_to_patch_is_left_alone() {
     // lea rax,[rcx+rdx]; ret
     let function = executable(&[0x48, 0x8d, 0x04, 0x11, 0xc3]);
+    // SAFETY: `function` is the whole function and no other thread runs it. The install is expected to refuse.
     assert_eq!(unsafe { Hook::install(function, doubled as *const () as usize) }.err(), Some(Error::TooShort));
+    // SAFETY: the refused install left the code alone, and it takes two u64 and returns one.
     let call: Add = unsafe { std::mem::transmute(function.as_ptr()) };
+    // SAFETY: as above.
     assert_eq!(unsafe { call(2, 3) }, 5);
 }
