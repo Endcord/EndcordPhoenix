@@ -1,6 +1,8 @@
 //! `ctx.net.fetch` for plugins: HTTPS through WinHTTP, one thread per request.
 //! Only `https://`, with a generic user agent and none of Discord's cookies or credentials, so the token never leaves.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -16,6 +18,42 @@ const MOST: usize = 8 << 20;
 /// Across all plugins
 const IN_FLIGHT: usize = 16;
 static FLYING: AtomicUsize = AtomicUsize::new(0);
+/// Per plugin, so one can't take every slot
+const PLUGIN_IN_FLIGHT: usize = 6;
+static PER_PLUGIN: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// A slot for one of `plugin`'s requests, given back when dropped
+struct Slot(String);
+
+impl Slot {
+    fn take(plugin: &str) -> Result<Self, &'static str> {
+        if FLYING.fetch_add(1, Ordering::Relaxed) >= IN_FLIGHT {
+            FLYING.fetch_sub(1, Ordering::Relaxed);
+            return Err("too many requests at once");
+        }
+        let mut counts = PER_PLUGIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = counts.entry(plugin.to_owned()).or_default();
+        if *count >= PLUGIN_IN_FLIGHT {
+            FLYING.fetch_sub(1, Ordering::Relaxed);
+            return Err("this plugin has too many requests at once");
+        }
+        *count += 1;
+        Ok(Self(plugin.to_owned()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        FLYING.fetch_sub(1, Ordering::Relaxed);
+        let mut counts = PER_PLUGIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = counts.get_mut(&self.0) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.0);
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -43,7 +81,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// `done` runs on the request's thread
-pub fn fetch(request: Request, done: impl FnOnce(Answer) + Send + 'static) {
+pub fn fetch(plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 'static) {
     if !request.url.to_ascii_lowercase().starts_with("https://") {
         done(Answer::Failed("only https:// addresses are fetched".into()));
         return;
@@ -52,25 +90,25 @@ pub fn fetch(request: Request, done: impl FnOnce(Answer) + Send + 'static) {
         done(Answer::Failed(format!("{} isn't a method plugins may use", request.method)));
         return;
     }
-    if FLYING.fetch_add(1, Ordering::Relaxed) >= IN_FLIGHT {
-        FLYING.fetch_sub(1, Ordering::Relaxed);
-        done(Answer::Failed("too many requests at once".into()));
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("endcord-fetch".into()).spawn(move || {
+    let slot = match Slot::take(plugin) {
+        Ok(slot) => slot,
+        Err(problem) => {
+            done(Answer::Failed(problem.into()));
+            return;
+        }
+    };
+    // A thread that doesn't start drops the closure, and with it the slot
+    _ = std::thread::Builder::new().name("endcord-fetch".into()).spawn(move || {
         let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&request))).unwrap_or_else(|_| Answer::Failed("the request failed".into()));
-        FLYING.fetch_sub(1, Ordering::Relaxed);
+        drop(slot);
         done(answer);
     });
-    if spawned.is_err() {
-        FLYING.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 /// `ctx.net.fetchSync`: waits up to `timeout`. After a timeout the request finishes in the background and is dropped.
-pub fn fetch_now(request: Request, timeout: Duration) -> Answer {
+pub fn fetch_now(plugin: &str, request: Request, timeout: Duration) -> Answer {
     let (sender, receiver) = std::sync::mpsc::channel();
-    fetch(request, move |answer| _ = sender.send(answer));
+    fetch(plugin, request, move |answer| _ = sender.send(answer));
     receiver.recv_timeout(timeout).unwrap_or_else(|_| Answer::Failed("timed out".into()))
 }
 
@@ -214,14 +252,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_plugin_cannot_take_every_request_slot() {
+        let held: Vec<Slot> = (0..PLUGIN_IN_FLIGHT).map(|_| Slot::take("greedy").unwrap()).collect();
+        assert!(Slot::take("greedy").is_err());
+        assert!(Slot::take("other").is_ok(), "others still get theirs");
+        drop(held);
+        assert!(Slot::take("greedy").is_ok(), "given back once done");
+    }
+
+    #[test]
     fn only_https_is_fetched() {
         let (sender, receiver) = std::sync::mpsc::channel();
         let request = Request { url: "http://example.invalid/".into(), method: "GET".into(), headers: Vec::new(), body: None };
-        fetch(request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
+        fetch("test", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
         assert!(receiver.recv().unwrap());
         let (sender, receiver) = std::sync::mpsc::channel();
         let request = Request { url: "https://example.invalid/".into(), method: "DELETE".into(), headers: Vec::new(), body: None };
-        fetch(request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
+        fetch("test", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
         assert!(receiver.recv().unwrap(), "only GET, POST and HEAD");
     }
 
@@ -235,7 +282,7 @@ mod tests {
             headers: vec![("Accept".into(), "text/plain".into()), ("Authorization".into(), "never sent".into())],
             body: None,
         };
-        fetch(request, move |answer| {
+        fetch("test", request, move |answer| {
             _ = sender.send(match answer {
                 Answer::Done { status, body } => (status, body.len(), body.contains("oneko")),
                 Answer::Failed(error) => panic!("{error}"),
@@ -251,11 +298,11 @@ mod tests {
     fn fetches_right_away_or_times_out() {
         let url = "https://raw.githubusercontent.com/adryd325/oneko.js/c4ee66353b11a44e4a5b7e914a81f8d33111555e/oneko.js";
         let request = || Request { url: url.into(), method: "GET".into(), headers: Vec::new(), body: None };
-        match fetch_now(request(), Duration::from_secs(10)) {
+        match fetch_now("test", request(), Duration::from_secs(10)) {
             Answer::Done { status, body } => assert!(status == 200 && body.contains("oneko")),
             Answer::Failed(error) => panic!("{error}"),
         }
-        assert!(matches!(fetch_now(request(), Duration::from_millis(1)), Answer::Failed(error) if error == "timed out"));
-        assert!(matches!(fetch_now(Request { url: "http://example.com".into(), ..request() }, Duration::from_secs(1)), Answer::Failed(_)));
+        assert!(matches!(fetch_now("test", request(), Duration::from_millis(1)), Answer::Failed(error) if error == "timed out"));
+        assert!(matches!(fetch_now("test", Request { url: "http://example.com".into(), ..request() }, Duration::from_secs(1)), Answer::Failed(_)));
     }
 }

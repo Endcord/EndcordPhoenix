@@ -110,7 +110,7 @@ impl Host for PhoenixHost {
         {
             let id = plugin.to_owned();
             match serde_json::from_str::<crate::net::Request>(json) {
-                Ok(parsed) => crate::net::fetch(parsed, move |answer| crate::windows::fetched(id, request, answer)),
+                Ok(parsed) => crate::net::fetch(plugin, parsed, move |answer| crate::windows::fetched(id, request, answer)),
                 Err(error) => crate::windows::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
             }
         }
@@ -118,11 +118,11 @@ impl Host for PhoenixHost {
         let _ = (plugin, request, json);
     }
 
-    fn fetch_now(&self, _plugin: &str, json: &str) -> String {
+    fn fetch_now(&self, plugin: &str, json: &str) -> String {
         #[cfg(windows)]
         {
             let answer = match serde_json::from_str::<crate::net::Request>(json) {
-                Ok(parsed) => crate::net::fetch_now(parsed, std::time::Duration::from_millis(2500)),
+                Ok(parsed) => crate::net::fetch_now(plugin, parsed, std::time::Duration::from_millis(2500)),
                 Err(error) => crate::net::Answer::Failed(error.to_string()),
             };
             match answer {
@@ -132,7 +132,7 @@ impl Host for PhoenixHost {
         }
         #[cfg(not(windows))]
         {
-            let _ = json;
+            let _ = (plugin, json);
             r#"{"error":"fetchSync isn't available here"}"#.into()
         }
     }
