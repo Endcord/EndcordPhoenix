@@ -66,7 +66,8 @@ cargo build --release -p endcord-launcher -p endcord-loader
 target\release\endcord-launch --restart --dll target\release\endcord.dll
 ```
 
-`endcord-launch` prints what the loader found and hooked. `--plain` starts Discord without Endcord, `--no-update` skips
+After a Discord update, `endcord-check` (or `endcord-check <Discord.exe>`) runs every lookup against the build and
+lists what still works and what a failure turns off. `endcord-launch` prints what the loader found and hooked. `--plain` starts Discord without Endcord, `--no-update` skips
 the update check once, and `--dry-run` checks a build in a Discord that never runs.
 
 ## Settings

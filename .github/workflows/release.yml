@@ -1,7 +1,8 @@
 name: Release
 
 # A tag like v0.2.0 builds and publishes a release. The launcher's updater expects a version tag and an
-# endcord-phoenix-windows-x64.zip with endcord.dll, endcord-launch.exe and endcord-start.exe at its top level.
+# endcord-phoenix-windows-x64.zip with endcord.dll, endcord-launch.exe and endcord-start.exe at its top level
+# (endcord-check.exe rides along for checking a new Discord build).
 
 on:
   push:
@@ -35,7 +36,7 @@ jobs:
         run: |
           $out = "endcord-phoenix-windows-x64"
           New-Item -ItemType Directory -Force $out | Out-Null
-          foreach ($file in "endcord.dll", "endcord-launch.exe", "endcord-start.exe") {
+          foreach ($file in "endcord.dll", "endcord-launch.exe", "endcord-start.exe", "endcord-check.exe") {
             Copy-Item "target/release/$file" $out
           }
           Copy-Item README.md, LICENSE $out
