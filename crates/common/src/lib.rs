@@ -26,6 +26,7 @@ pub mod guard;
 pub mod page;
 pub mod pe;
 pub mod sha256;
+pub mod snapshot;
 pub mod tab;
 pub mod update;
 
