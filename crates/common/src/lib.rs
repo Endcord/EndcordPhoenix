@@ -557,6 +557,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "one-ping-per-dm",
     "oneko",
     "ping-notifications",
+    "polish-wording",
     "relationship-notifier",
     "remind-me",
     "reply-ping-control",

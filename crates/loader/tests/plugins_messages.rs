@@ -190,3 +190,19 @@ fn custom_commands_are_made_used_and_deleted() {
     again.start("custom-commands").unwrap();
     assert_eq!(command(&mut again, "/sig").as_deref(), Some("line one\nline two"));
 }
+
+#[test]
+fn polish_wording_fixes_what_its_settings_say() {
+    let (mut engine, host) = with(&["polish-wording"]);
+    assert_eq!(send(&mut engine, "5", "dont do that, Im busy").as_deref(), Some("don't do that, I'm busy"), "apostrophes, on by default");
+    assert_eq!(send(&mut engine, "5", "all good here"), None);
+    engine.set_setting("polish-wording", "fixCapitalization", "true").unwrap();
+    engine.set_setting("polish-wording", "fixPunctuation", "true").unwrap();
+    assert_eq!(send(&mut engine, "5", "hi there. i think so\nsee https://ex.test/a").as_deref(), Some("Hi there. I think so.\nSee https://ex.test/a"));
+    assert_eq!(send(&mut engine, "5", "use `npm i` now").as_deref(), Some("Use `npm i` now."), "code stays as typed");
+    engine.set_setting("polish-wording", "expandContractions", "true").unwrap();
+    assert_eq!(send(&mut engine, "5", "Dont stop").as_deref(), Some("Do not stop."));
+    engine.set_setting("polish-wording", "quickDisable", "true").unwrap();
+    assert_eq!(send(&mut engine, "5", "dont stop"), None);
+    no_errors(&host);
+}

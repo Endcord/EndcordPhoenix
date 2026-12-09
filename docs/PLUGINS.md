@@ -1,6 +1,6 @@
 # Plugins
 
-The 65 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 66 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -47,6 +47,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
 | oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
 | PingNotifications | `ping-notifications` | Customizable notifications with improved mention formatting | Chat, Friends, Notifications, Servers | gateway |
+| PolishWording | `polish-wording` | Tweaks your messages to make them look nicer and have better grammar. See settings | Chat | requests |
 | OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
 | RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests |
@@ -201,6 +202,7 @@ Phoenix and the Electron build.
 - NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
 - PingNotifications reads mutes from what Discord sends at start and as you change them, and a click on its
   notification doesn't open the message.
+- PolishWording changes messages you send, not edits, since Phoenix's edits don't pass through Endcord.
 - RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.
