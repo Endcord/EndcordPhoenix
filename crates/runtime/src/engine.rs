@@ -28,11 +28,19 @@ pub struct Options {
     pub job_budget: Duration,
     /// Per plugin, since each has a runtime of its own
     pub memory_limit: usize,
+    /// A plugin whose promise jobs fill every turn this long without end is stopped
+    pub runaway: Duration,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { budget: Duration::from_millis(50), start_budget: Duration::from_secs(1), job_budget: Duration::from_millis(10), memory_limit: 64 << 20 }
+        Self {
+            budget: Duration::from_millis(50),
+            start_budget: Duration::from_secs(1),
+            job_budget: Duration::from_millis(10),
+            memory_limit: 64 << 20,
+            runaway: Duration::from_secs(10),
+        }
     }
 }
 
@@ -217,6 +225,8 @@ struct Vm {
     runtime: Runtime,
     context: Context,
     deadline: Rc<Cell<Option<Instant>>>,
+    /// Since when its jobs have filled every turn
+    busy_since: Cell<Option<Instant>>,
 }
 
 impl Vm {
@@ -228,7 +238,7 @@ impl Vm {
         let watch = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
         let context = Context::full(&runtime)?;
-        Ok(Self { runtime, context, deadline })
+        Ok(Self { runtime, context, deadline, busy_since: Cell::new(None) })
     }
 }
 
@@ -311,14 +321,30 @@ impl Engine {
         self.plugins.iter().any(|plugin| plugin.vm.as_ref().is_some_and(|vm| vm.runtime.is_job_pending()))
     }
 
-    /// One turn of left-over promise jobs: each running plugin gets up to `job_budget` for its own
+    /// One turn of left-over promise jobs: each running plugin gets up to `job_budget` for its own. One whose jobs never
+    /// run out for `runaway` is stopped, so it can't keep a core busy for good.
     pub fn run_jobs(&mut self) {
+        let mut runaway = Vec::new();
         for plugin in &self.plugins {
-            if let Some(vm) = &plugin.vm
-                && vm.runtime.is_job_pending()
-            {
+            let Some(vm) = &plugin.vm else { continue };
+            if vm.runtime.is_job_pending() {
                 self.timed(&plugin.info.id, vm, self.options.job_budget, |_| ());
             }
+            if !vm.runtime.is_job_pending() {
+                vm.busy_since.set(None);
+                continue;
+            }
+            let since = vm.busy_since.get().unwrap_or_else(Instant::now);
+            vm.busy_since.set(Some(since));
+            if since.elapsed() >= self.options.runaway {
+                runaway.push((plugin.info.id.clone(), plugin.info.name.clone()));
+            }
+        }
+        for (id, name) in runaway {
+            let seconds = self.options.runaway.as_secs();
+            self.host.log(&id, Level::Error, &format!("its promise jobs ran for {seconds} s without end, so it was stopped"));
+            self.host.toast(&id, &format!("{name} was stopped: it kept working in the background without end. Turn it off and on to try again."));
+            _ = self.stop(&id);
         }
     }
 

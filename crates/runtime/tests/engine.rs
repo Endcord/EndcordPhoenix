@@ -270,6 +270,23 @@ fn an_endless_promise_chain_holds_up_only_its_own_plugin() {
 }
 
 #[test]
+fn a_plugin_whose_promises_never_end_is_stopped() {
+    let host = StandIn::new();
+    let options = Options { start_budget: Duration::from_millis(100), runaway: Duration::from_millis(300), ..Options::default() };
+    let mut engine = Engine::new(host.clone(), options).unwrap();
+    running(&mut engine, "chain", "const spin = () => { Promise.resolve().then(spin); }; spin();");
+    running(&mut engine, "fine", "");
+    let until = Instant::now() + Duration::from_secs(5);
+    while engine.memory("chain").is_some() && Instant::now() < until {
+        engine.run_jobs();
+    }
+    assert_eq!(engine.memory("chain"), None, "stopped");
+    assert!(engine.memory("fine").is_some(), "the others go on");
+    assert!(host.toasts().iter().any(|(plugin, text)| plugin == "chain" && text.contains("was stopped")), "{:?}", host.toasts());
+    assert!(!engine.jobs_pending());
+}
+
+#[test]
 fn the_thread_answers_while_a_plugin_spins_on_promises() {
     let host = StandIn::new();
     let thread = EngineThread::spawn(host.clone(), Options { start_budget: Duration::from_millis(100), ..Options::default() }).unwrap();
