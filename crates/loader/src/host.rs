@@ -80,6 +80,10 @@ impl Host for PhoenixHost {
         self.me.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
+    fn language(&self) -> String {
+        endcord_common::i18n::Language::from_code(endcord_common::Config::load(&self.paths).language.as_deref()).code().to_owned()
+    }
+
     fn pet(&self, plugin: &str, spec: &str) -> u32 {
         #[cfg(windows)]
         {

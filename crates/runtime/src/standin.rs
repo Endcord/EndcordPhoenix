@@ -15,6 +15,7 @@ pub struct LogLine {
 
 #[derive(Default)]
 struct State {
+    language: Option<String>,
     logs: Vec<LogLine>,
     toasts: Vec<(String, String)>,
     stored: HashMap<(String, Area), String>,
@@ -136,6 +137,11 @@ impl StandIn {
         self.state().me = Some(user_json.to_owned());
     }
 
+    /// What `ctx.language` answers
+    pub fn set_language(&self, code: &str) {
+        self.state().language = Some(code.to_owned());
+    }
+
     /// What `discord.request` gets for `method path`
     pub fn answer(&self, method: &str, path: &str, response: ApiResponse) {
         self.state().answers.insert((method.to_uppercase(), path.to_owned()), response);
@@ -171,6 +177,10 @@ impl Host for StandIn {
 
     fn me(&self) -> Option<String> {
         self.state().me.clone()
+    }
+
+    fn language(&self) -> String {
+        self.state().language.clone().unwrap_or_else(|| "en".into())
     }
 
     fn pet(&self, plugin: &str, spec: &str) -> u32 {

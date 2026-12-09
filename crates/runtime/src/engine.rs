@@ -803,6 +803,8 @@ impl Engine {
         native.set("me", Function::new(ctx.clone(), move || host.me().map(|json| without_private(&json)))?)?;
         native.set("platform", Function::new(ctx.clone(), platform)?)?;
         native.set("version", Function::new(ctx.clone(), || ENDCORD_VERSION)?)?;
+        let host = self.host.clone();
+        native.set("language", Function::new(ctx.clone(), move || host.language())?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("toast", Function::new(ctx.clone(), move |text: String| host.toast(&plugin, &text))?)?;

@@ -68,6 +68,10 @@ pub trait Host: Send + Sync + 'static {
     fn me(&self) -> Option<String> {
         None
     }
+    /// The language Endcord's pages are in, as a code like `en` or `tr`
+    fn language(&self) -> String {
+        "en".into()
+    }
     /// Shows a pet that walks over the client's window (`ui.pet`) from its JSON spec. Returns its number, or 0 when the
     /// host draws none.
     fn pet(&self, _plugin: &str, _spec: &str) -> u32 {

@@ -131,6 +131,9 @@
             id,
             platform: native.platform(),
             endcordVersion: native.version(),
+            get language() {
+                return native.language();
+            },
             settings: Object.freeze(settings),
             onSettingsChange: listener => add(running("onSettingsChange").settings, listener),
             log,

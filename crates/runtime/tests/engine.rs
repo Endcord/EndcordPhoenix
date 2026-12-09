@@ -107,6 +107,17 @@ fn a_secret_in_a_thrown_error_never_reaches_the_log_either() {
 }
 
 #[test]
+fn a_plugin_reads_the_language_each_time() {
+    let (mut engine, host) = engine();
+    running(&mut engine, "p", "ctx.gateway.on(\"X\", () => ctx.ui.toast(ctx.language));");
+    engine.gateway("X", "{}");
+    host.set_language("tr");
+    engine.gateway("X", "{}");
+    let toasts: Vec<String> = host.toasts().into_iter().map(|(_, text)| text).collect();
+    assert_eq!(toasts, ["en", "tr"]);
+}
+
+#[test]
 fn a_plugin_knows_where_it_runs() {
     let (mut engine, host) = engine();
     running(&mut engine, "p", "ctx.ui.toast(ctx.platform + \" \" + ctx.endcordVersion);");

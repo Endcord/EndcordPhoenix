@@ -107,8 +107,8 @@ Besides `name`, `description`, `authors` and `permissions`, a plugin may declare
   turns those off, and the Plugins page says so.
 - `warning: "..."`: shown on its card and page when it can surprise someone. The card also gets a RISKY tag.
 
-At runtime `ctx.platform` is `windows`, `linux`, `macos`, `android` or `ios`, and `ctx.endcordVersion` is the running
-Endcord's version.
+At runtime `ctx.platform` is `windows`, `linux`, `macos`, `android` or `ios`, `ctx.endcordVersion` is the running
+Endcord's version, and `ctx.language` is the language Endcord's pages are in (`en` or `tr`), for a plugin's own text.
 
 ## Permissions
 
