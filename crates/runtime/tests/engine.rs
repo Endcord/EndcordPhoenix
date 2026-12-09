@@ -217,6 +217,91 @@ fn runaway_memory_is_refused() {
 }
 
 #[test]
+fn a_plugin_over_its_memory_limit_fails_alone() {
+    let host = StandIn::new();
+    let mut engine = Engine::new(host.clone(), Options { memory_limit: 16 << 20, ..Options::default() }).unwrap();
+    running(&mut engine, "hog", r#"const kept = []; ctx.gateway.on("GROW", () => { for (;;) kept.push(new Array(100000).fill(1)); });"#);
+    running(&mut engine, "fine", r#"ctx.gateway.intercept("X", () => ({ length: new Array(300000).fill(1).length }));"#);
+    engine.gateway("GROW", "{}");
+    assert!(errors(&host, "hog").iter().any(|error| error.contains("out of memory")), "{:?}", host.logs());
+    assert!(engine.memory("hog").unwrap() > 12 << 20, "it keeps what it took");
+    assert_eq!(parse(engine.gateway("X", "{}"))["length"], 300000, "the others have their own memory");
+    assert!(errors(&host, "fine").is_empty());
+    engine.stop("hog").unwrap();
+    assert_eq!(engine.memory("hog"), None);
+}
+
+#[test]
+fn an_endless_promise_chain_holds_up_only_its_own_plugin() {
+    let host = StandIn::new();
+    let mut engine = Engine::new(host.clone(), Options { start_budget: Duration::from_millis(100), ..Options::default() }).unwrap();
+    running(&mut engine, "chain", "const spin = () => { Promise.resolve().then(spin); }; spin();");
+    running(&mut engine, "fine", r#"ctx.gateway.intercept("MESSAGE_CREATE", m => ({ ...m, ok: true }));"#);
+    assert!(engine.jobs_pending());
+    let began = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(parse(engine.gateway("MESSAGE_CREATE", "{}"))["ok"], true);
+    }
+    assert!(began.elapsed() < Duration::from_millis(400), "20 events took {:?}", began.elapsed());
+
+    // A turn gives the chain its own slice, and it goes on in the next
+    let began = Instant::now();
+    engine.run_jobs();
+    assert!(began.elapsed() < Duration::from_millis(100), "a turn took {:?}", began.elapsed());
+    assert!(engine.jobs_pending());
+}
+
+#[test]
+fn the_thread_answers_while_a_plugin_spins_on_promises() {
+    let host = StandIn::new();
+    let thread = EngineThread::spawn(host.clone(), Options { start_budget: Duration::from_millis(100), ..Options::default() }).unwrap();
+    thread.load("chain".into(), plugin("const spin = () => { Promise.resolve().then(spin); }; spin();")).unwrap();
+    thread.start("chain".into()).unwrap();
+    thread.load("fine".into(), plugin(r#"ctx.gateway.intercept("MESSAGE_CREATE", m => ({ ...m, ok: true }));"#)).unwrap();
+    thread.start("fine".into()).unwrap();
+    let began = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(thread.gateway("MESSAGE_CREATE".into(), "{}".into()), Outcome::Replace(r#"{"ok":true}"#.into()));
+    }
+    assert!(began.elapsed() < Duration::from_millis(500), "20 events took {:?}", began.elapsed());
+}
+
+#[test]
+fn left_over_promise_jobs_finish_in_later_turns() {
+    let host = StandIn::new();
+    let mut engine = Engine::new(host.clone(), Options { start_budget: Duration::from_millis(30), ..Options::default() }).unwrap();
+    running(
+        &mut engine,
+        "long",
+        r#"let left = 200000; const step = () => { if (--left > 0) Promise.resolve().then(step); else ctx.storage.set("done", true); }; step();"#,
+    );
+    assert!(engine.jobs_pending(), "more than its start budget");
+    let until = Instant::now() + Duration::from_secs(10);
+    while engine.jobs_pending() && Instant::now() < until {
+        engine.run_jobs();
+    }
+    assert_eq!(host.stored("long", Area::Data).as_deref(), Some(r#"{"done":true}"#), "{:?}", host.logs());
+}
+
+#[test]
+fn stopping_a_plugin_frees_its_runtime() {
+    let (mut engine, host) = engine();
+    running(&mut engine, "other", r#"ctx.gateway.intercept("A", () => ({ other: true }));"#);
+    let held = Arc::strong_count(&host);
+    engine.load("p", &plugin(r#"ctx.gateway.on("A", () => {});"#)).unwrap();
+    assert_eq!((engine.memory("p"), Arc::strong_count(&host)), (None, held), "loading keeps no runtime");
+    engine.start("p").unwrap();
+    let used = engine.memory("p").unwrap();
+    assert!(used < 1 << 20, "a plugin's runtime is small: {used} bytes");
+    assert!(Arc::strong_count(&host) > held, "its functions hold the host");
+    engine.stop("p").unwrap();
+    assert_eq!((engine.memory("p"), Arc::strong_count(&host)), (None, held), "every function it had is gone");
+    assert_eq!(parse(engine.gateway("A", "{}"))["other"], true);
+    engine.start("p").unwrap();
+    assert!(engine.memory("p").is_some(), "starting again makes a new one");
+}
+
+#[test]
 fn plugins_cant_see_or_break_each_other_or_the_engine() {
     let (mut engine, host) = engine();
     running(&mut engine, "a", r#"globalThis.secret = "a's";"#);
