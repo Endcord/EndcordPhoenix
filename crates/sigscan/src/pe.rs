@@ -42,6 +42,10 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
             Layout::Mapped => (rva as usize, mapped_size),
         };
         let data = bytes.get(start..start + length).ok_or(Error::Truncated("section data"))?;
+        // A section that would run past 4 GiB of RVAs makes every `rva + offset` overflow, so it's left out
+        if u32::try_from(data.len()).ok().and_then(|len| rva.checked_add(len)).is_none() {
+            continue;
+        }
         sections.push(Section { name, rva, data, characteristics });
     }
 
