@@ -45,7 +45,7 @@ export type SettingDefinition = SettingLayout & (
     | { type: "select"; default: string | number | boolean; description: string; options: { label: string; value: string | number | boolean }[] }
     /** `#rrggbb`, or "" for none. Shown as a field that opens a colour picker */
     | { type: "color"; default: string; description: string }
-    /** `secret` hides the value on the settings page */
+    /** `secret` hides the value on the settings page and in the plugin's log lines */
     | { type: "string"; default: string; description: string; secret?: boolean });
 
 export type SettingsSchema = Record<string, SettingDefinition>;

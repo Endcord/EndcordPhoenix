@@ -14,7 +14,16 @@
             return String(value);
         }
     };
-    const text = values => values.map(describe).join(" ");
+    // A secret setting's value never reaches the log, even when the plugin logs it
+    const redact = line => {
+        let out = line;
+        for (const [key, setting] of Object.entries(schema)) {
+            const secret = values[key];
+            if (setting?.secret === true && typeof secret === "string" && secret.length >= 4) out = out.split(secret).join("••••••");
+        }
+        return out;
+    };
+    const text = parts => redact(parts.map(describe).join(" "));
     const log = Object.freeze({
         info: (...values) => native.log("info", text(values)),
         warn: (...values) => native.log("warn", text(values)),

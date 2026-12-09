@@ -70,6 +70,18 @@ fn a_plugin_for_a_newer_endcord_or_another_platform_is_refused() {
 }
 
 #[test]
+fn a_secret_setting_never_reaches_the_log() {
+    let (mut engine, host) = engine();
+    let module = r#"export default definePlugin({ name: "T", description: "t", authors: [],
+        settings: { key: { type: "string", default: "sk-test-1234", description: "API key", secret: true } },
+        start(ctx) { ctx.log.info("using", ctx.settings.key, { key: ctx.settings.key }); } });"#;
+    engine.load("p", module).unwrap();
+    engine.start("p").unwrap();
+    let line = host.logs().into_iter().map(|line| format!("{line:?}")).find(|line| line.contains("using")).unwrap();
+    assert!(!line.contains("sk-test-1234"), "{line}");
+}
+
+#[test]
 fn reads_the_definition() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({
