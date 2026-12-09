@@ -277,6 +277,9 @@ mod curl {
         let method = request.method.to_ascii_uppercase();
         let body = request.body.clone().unwrap_or_default().into_bytes();
         let mut command = Command::new("curl");
+        if let Some(environment) = crate::unix::environment() {
+            command.env_clear().envs(environment.iter().map(|(name, value)| (name, value)));
+        }
         // --disable must come first: it keeps ~/.curlrc from adding cookies, credentials or plain http
         // --globoff: `[1-9]` and `{a,b}` in a link would otherwise make one request into many, past the request limits
         command.args([

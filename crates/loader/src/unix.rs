@@ -3,8 +3,10 @@
 //! the plugins that need no hooks. Nothing is hooked and nothing in Discord's memory is written: the calling conventions
 //! and offsets of these builds haven't been measured.
 
+use std::ffi::{CStr, OsString, c_char, c_int, c_void};
 use std::panic::catch_unwind;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
 use endcord_common::{DiscordBuild, LOADER_FILE, LocatorStatus, PRELOAD, Paths, REPORT_ONLY, Status};
@@ -21,13 +23,50 @@ const NOT_MEASURED: &str = "report only: hooks aren't measured on this platform 
 #[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
 static CONSTRUCTOR: extern "C" fn() = constructor;
 
+/// The environment as it was when the constructor ran, with this library out of the preload list. Discord may call C
+/// `setenv` on other threads later, which Rust's own lock doesn't cover, so everything after the constructor reads this
+/// copy instead of the live environment.
+static ENVIRONMENT: OnceLock<Vec<(OsString, OsString)>> = OnceLock::new();
+
+/// The environment curl is started with: see [`ENVIRONMENT`]
+pub(crate) fn environment() -> Option<&'static [(OsString, OsString)]> {
+    ENVIRONMENT.get().map(Vec::as_slice)
+}
+
 extern "C" fn constructor() {
     // A panic must not unwind into the dynamic loader
     _ = catch_unwind(|| {
         if taken_from_preload() {
-            _ = std::thread::Builder::new().name("endcord-start".into()).spawn(|| _ = catch_unwind(start));
+            _ = ENVIRONMENT.set(std::env::vars_os().collect());
+            let paths = Paths::discover();
+            _ = std::thread::Builder::new().name("endcord-start".into()).spawn(move || _ = catch_unwind(|| start(paths)));
         }
     });
+}
+
+#[repr(C)]
+struct DlInfo {
+    file: *const c_char,
+    base: *mut c_void,
+    symbol: *const c_char,
+    address: *mut c_void,
+}
+
+#[cfg_attr(target_os = "linux", link(name = "dl"))]
+unsafe extern "C" {
+    fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
+}
+
+/// This library's file name as the dynamic loader opened it, which the launcher's `--dll` may have changed
+fn own_file_name() -> Option<String> {
+    let mut info = DlInfo { file: std::ptr::null(), base: std::ptr::null_mut(), symbol: std::ptr::null(), address: std::ptr::null_mut() };
+    // SAFETY: `constructor` is code in this library and `info` is a writable DlInfo with the C layout.
+    if unsafe { dladdr(constructor as *const c_void, &mut info) } == 0 || info.file.is_null() {
+        return None;
+    }
+    // SAFETY: dladdr gave a NUL-terminated path the loader keeps for as long as the library is loaded.
+    let path = unsafe { CStr::from_ptr(info.file) }.to_str().ok()?;
+    Some(path.rsplit('/').next()?.to_owned())
 }
 
 /// Whether this library was preloaded, taking it out of the list so Discord's child processes start without it. A test
@@ -37,7 +76,8 @@ fn taken_from_preload() -> bool {
 
     let (variable, _) = PRELOAD;
     let Some(list) = std::env::var_os(variable) else { return false };
-    let Some(rest) = endcord_common::preload_without(list.as_bytes(), LOADER_FILE) else { return false };
+    let own = own_file_name().unwrap_or_else(|| LOADER_FILE.to_owned());
+    let Some(rest) = endcord_common::preload_without(list.as_bytes(), &own) else { return false };
     // SAFETY: the dynamic loader runs a preloaded library's constructors before main, while the process has one thread.
     unsafe {
         if rest.is_empty() {
@@ -49,11 +89,10 @@ fn taken_from_preload() -> bool {
     true
 }
 
-fn start() {
+fn start(paths: Paths) {
     if running::loader().is_some() {
         return;
     }
-    let paths = Paths::discover();
     let log = running::open_log(&paths);
     log.info(&format!("Endcord Phoenix {} in Discord on {} (pid {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::process::id()));
     log.warn(NOT_MEASURED);
