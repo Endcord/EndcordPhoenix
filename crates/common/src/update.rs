@@ -263,6 +263,11 @@ impl Paths {
         self.updates().join("staged")
     }
 
+    /// The files the last update replaced, to go back to
+    pub fn previous(&self) -> PathBuf {
+        self.updates().join("previous")
+    }
+
     /// The last update check, so the in-Discord Updater page can show it
     pub fn update_check(&self) -> PathBuf {
         self.updates().join("check.json")
@@ -328,10 +333,22 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
         _ = fs::remove_dir_all(paths.staged());
         return Ok(None);
     }
-    for file in &staged.files {
-        let from = paths.staged().join(file);
+    keep_previous(paths, install, current, &staged.files)?;
+    put_in_place(&paths.staged(), install, &staged.files)?;
+    for file in RETIRED {
+        _ = fs::remove_file(install.join(file));
+    }
+    _ = fs::remove_dir_all(paths.staged());
+    Ok(Some(staged.version))
+}
+
+/// Copies `files` from `from` into `install`. A file in use is renamed to `<name>.old` first, which Windows allows for
+/// a running program.
+fn put_in_place(from: &Path, install: &Path, files: &[String]) -> io::Result<()> {
+    for file in files {
+        let source = from.join(file);
         let to = install.join(file);
-        if to.exists() && fs::copy(&from, &to).is_ok() {
+        if to.exists() && fs::copy(&source, &to).is_ok() {
             continue;
         }
         if to.exists() {
@@ -339,13 +356,41 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
             _ = fs::remove_file(&aside);
             fs::rename(&to, &aside)?;
         }
-        fs::copy(&from, &to)?;
+        fs::copy(&source, &to)?;
     }
-    for file in RETIRED {
-        _ = fs::remove_file(install.join(file));
+    Ok(())
+}
+
+/// Saves the installed copies of what an update is about to replace, as `current`
+fn keep_previous(paths: &Paths, install: &Path, current: &str, files: &[String]) -> io::Result<()> {
+    let keep = paths.previous();
+    _ = fs::remove_dir_all(&keep);
+    fs::create_dir_all(&keep)?;
+    let mut kept = Vec::new();
+    for file in files {
+        if install.join(file).is_file() {
+            fs::copy(install.join(file), keep.join(file))?;
+            kept.push(file.clone());
+        }
     }
+    let previous = Staged { version: current.to_owned(), files: kept, staged_at: 0 };
+    write_atomic(&keep.join("update.json"), &serde_json::to_vec_pretty(&previous).map_err(io::Error::other)?)
+}
+
+/// The version the last update replaced, when its files are all still kept
+pub fn previous(paths: &Paths) -> Option<Staged> {
+    let previous: Staged = serde_json::from_slice(&fs::read(paths.previous().join("update.json")).ok()?).ok()?;
+    let whole = !previous.files.is_empty() && previous.files.iter().all(|file| UPDATABLE.contains(&file.as_str()) && paths.previous().join(file).is_file());
+    whole.then_some(previous)
+}
+
+/// Puts back the version the last update replaced. Returns it.
+pub fn roll_back(paths: &Paths, install: &Path) -> io::Result<Option<String>> {
+    let Some(previous) = previous(paths) else { return Ok(None) };
+    put_in_place(&paths.previous(), install, &previous.files)?;
+    _ = fs::remove_dir_all(paths.previous());
     _ = fs::remove_dir_all(paths.staged());
-    Ok(Some(staged.version))
+    Ok(Some(previous.version))
 }
 
 /// Whether `candidate` is newer than `current`, `v` optional. False when either isn't a version.
@@ -493,6 +538,26 @@ mod tests {
         assert!(!install.join("evil.bat").exists());
         assert!(super::staged(&paths).is_none(), "the staged folder is gone once applied");
         assert_eq!(apply_staged(&paths, &install, "0.2.0").unwrap(), None, "nothing to apply twice");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn an_update_can_be_taken_back() {
+        let paths = scratch("roll-back");
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("endcord.dll"), b"0.1.0 dll").unwrap();
+        fs::write(install.join("endcord-launch.exe"), b"0.1.0 launcher").unwrap();
+        assert!(previous(&paths).is_none());
+        stage(&paths, &[("endcord.dll".into(), b"0.2.0 dll".to_vec()), ("endcord-launch.exe".into(), b"0.2.0 launcher".to_vec())], "0.2.0", 1).unwrap();
+        apply_staged(&paths, &install, "0.1.0").unwrap();
+        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.2.0 dll");
+        assert_eq!(previous(&paths).unwrap().version, "0.1.0");
+        assert_eq!(roll_back(&paths, &install).unwrap().as_deref(), Some("0.1.0"));
+        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.1.0 dll");
+        assert_eq!(fs::read(install.join("endcord-launch.exe")).unwrap(), b"0.1.0 launcher");
+        assert!(previous(&paths).is_none(), "once");
+        assert_eq!(roll_back(&paths, &install).unwrap(), None);
         _ = fs::remove_dir_all(&paths.root);
     }
 
