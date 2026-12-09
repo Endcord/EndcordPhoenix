@@ -1921,8 +1921,12 @@ fn run(control: usize, on: bool, app: usize) {
     let result = std::panic::catch_unwind(|| {
         let paths = PATHS.get()?;
         let action = control_action(control)?;
+        // While the plugins are being synced their catalog is busy: the page's last one stands in. Read before the view
+        // is locked, since drawing locks the cache first.
+        let catalog = crate::running::plugin_catalog()
+            .or_else(|| CACHE.lock().ok().and_then(|cache| cache.as_ref().map(|cached| cached.catalog.clone())))
+            .unwrap_or_default();
         let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let catalog = crate::running::plugin_catalog().unwrap_or_default();
         let outcome = page::act_in(paths, &catalog, &action, on, &mut view);
         SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         // Any control but the eyedropper puts it away
@@ -2316,7 +2320,8 @@ fn update_linked() {
     let Some(paths) = PATHS.get().cloned() else { return };
     _ = std::thread::Builder::new().name("endcord-update-plugins".into()).spawn(move || {
         let Some(loader) = crate::running::loader() else { return };
-        let catalog = crate::running::plugin_catalog().unwrap_or_default();
+        // A background thread can wait for a sync in progress, rather than see no catalog and refuse every plugin
+        let catalog = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).catalog();
         let (mut updated, mut refused, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         for (id, link) in endcord_common::tab::linked_plugins(&paths) {
             let fetched = crate::net::get_bytes(&link)
