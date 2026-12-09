@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The loader and launcher are Windows-only. Linux checks that the other crates stay portable.
-        os: [windows-latest, ubuntu-latest]
+        # The loader and launcher are Windows-only. Linux (x86-64) and macOS (arm64) check that the other crates stay portable.
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -32,13 +32,46 @@ jobs:
       - name: Clippy (Windows)
         if: runner.os == 'Windows'
         run: cargo clippy --workspace --all-targets
-      - name: Test the portable crates (Linux)
-        if: runner.os == 'Linux'
+      - name: Test the portable crates
+        if: runner.os != 'Windows'
         run: cargo test -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
-      - name: Clippy the portable crates (Linux)
-        if: runner.os == 'Linux'
+      - name: Clippy the portable crates
+        if: runner.os != 'Windows'
         run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
       - name: Test the profiles mirror (Linux)
         if: runner.os == 'Linux'
         # Since Node 21, --test doesn't search a folder, so name the file
         run: node --test tools/profiles-mirror/mirror.test.mjs
+
+  mobile:
+    name: check (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+          - target: aarch64-apple-ios
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Clippy the crates that are plain Rust
+        run: cargo clippy --target ${{ matrix.target }} -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
+      - name: Check the runtime (Android)
+        if: matrix.target == 'aarch64-linux-android'
+        # QuickJS is C, so the build script needs the NDK's compiler for the target
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang" AR_aarch64_linux_android="$bin/llvm-ar" \
+            cargo check --target ${{ matrix.target }} -p endcord-runtime
+      - name: Check the runtime (iOS)
+        if: matrix.target == 'aarch64-apple-ios'
+        run: cargo check --target ${{ matrix.target }} -p endcord-runtime
