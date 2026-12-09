@@ -109,15 +109,17 @@ fn init() -> Result<(), ()> {
         }
     };
 
+    // What resolved is hooked and the rest of Endcord runs: the settings pages, the message hooks and the plugins don't
+    // need the gateway, so a build that moved it loses only gateway events
     let located = scan::locate(&image, &paths.cache(), &fingerprint);
     let located = match located {
         Ok(located) => located,
         Err(located) => {
-            status.locators = located.statuses;
-            status.scan_ms = located.millis;
-            let failed: Vec<String> = status.locators.iter().filter(|locator| locator.found.is_none()).map(|locator| locator.name.clone()).collect();
-            refuse(&mut status, format!("this Discord build isn't one Endcord knows: {} didn't resolve", failed.join(", ")));
-            return Err(());
+            let failed: Vec<String> = located.statuses.iter().filter(|locator| locator.found.is_none()).map(|locator| locator.name.clone()).collect();
+            let problem = format!("{} didn't resolve on this Discord build, so plugins get no gateway events", failed.join(", "));
+            log.warn(&problem);
+            status.problem = Some(problem);
+            located
         }
     };
     status.locators = located.statuses.clone();
@@ -207,10 +209,13 @@ fn init() -> Result<(), ()> {
     pets::set_cache(paths.cache());
     crate::sound::set_cache(paths.cache());
 
-    status.state = if hooks.is_empty() { "refused".into() } else { "running".into() };
+    // Nothing at all found: not a Discord build Endcord knows (or not Discord), so it stays out entirely
     if hooks.is_empty() {
-        status.problem = Some("no hook could be installed".into());
+        let problem = status.problem.take().map_or_else(|| "no hook could be installed".to_owned(), |problem| format!("{problem}, and nothing else could be hooked"));
+        refuse(&mut status, problem);
+        return Err(());
     }
+    status.state = "running".into();
     status.updated_at = unix_millis(SystemTime::now());
     _ = status.save(&paths);
 

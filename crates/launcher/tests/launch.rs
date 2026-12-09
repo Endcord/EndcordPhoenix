@@ -31,7 +31,7 @@ fn the_loader_gets_in_refuses_a_stranger_and_the_program_still_runs() {
     assert_eq!(status.pid, launched.pid);
     assert_eq!(status.state, "refused");
     assert!(status.problem.unwrap().contains("gateway.frame"));
-    assert!(status.hooks.is_empty(), "nothing was hooked");
+    assert!(status.hooks.iter().all(|hook| !hook.active), "nothing was hooked");
     let log = std::fs::read_to_string(Paths::at(&home).log()).unwrap();
     assert!(log.contains("hooking nothing"));
 

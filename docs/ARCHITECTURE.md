@@ -87,7 +87,7 @@ section back before Discord's load path runs.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
 - A locator finds exactly one function or it fails. Locators are data in a JSON manifest, not code. Several matches is a
-  failure, not a guess, and the loader refuses a build where any main locator fails rather than hook the wrong code.
+  failure, not a guess: a locator that fails is left unhooked rather than hooking the wrong code.
 
 ## Event flow
 
@@ -159,9 +159,11 @@ The launcher starts Discord suspended and runs `endcord_init` in a remote thread
 instruction, so the gateway hook is in place before the first frame.
 
 Nothing in the loader may take Discord down. `endcord_init` and the frame detour are each wrapped so any failure ends in
-running the original unchanged, and the watcher thread catches its own panics. If any locator in the manifest fails to
-resolve to exactly one function, the loader hooks nothing, writes why to `status.json`, and Discord runs as if Endcord
-weren't there. A build Endcord doesn't recognise gets a plain Discord, never a half-hooked one.
+running the original unchanged, and the watcher thread catches its own panics. A locator in the manifest that doesn't
+resolve to exactly one function is left unhooked and named in `status.json` and on the Endcord page, and everything that
+doesn't need it still runs: a build that moved the gateway handler loses gateway events, not the settings pages or the
+message hooks. Only when nothing at all can be hooked (not a Discord build Endcord knows, or not Discord) does the
+loader stay out entirely, and Discord runs as if Endcord weren't there.
 
 ### Surviving Discord updates
 
