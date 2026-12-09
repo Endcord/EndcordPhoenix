@@ -26,8 +26,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod boot;
 pub mod guard;
-pub mod page;
+pub mod i18n;
+mod i18n_tr;
 pub mod p256;
+pub mod page;
 pub mod pe;
 pub mod sha256;
 pub mod snapshot;
@@ -259,6 +261,8 @@ pub struct Config {
     pub start_minimized: bool,
     /// Where the Endcord Settings group sits in Discord's settings sidebar
     pub settings_location: SettingsLocation,
+    /// The pages' language, as `i18n::Language::code` gives it. None is English.
+    pub language: Option<String>,
     /// Write every event the plugins see to the log
     pub debug_log: bool,
     /// Log where Discord crashes, from the next start (`ENDCORD_CRASH_PROBE` does the same)
@@ -282,6 +286,7 @@ impl Default for Config {
             start_on_login: false,
             start_minimized: false,
             settings_location: SettingsLocation::default(),
+            language: None,
             debug_log: false,
             crash_probe: false,
             plugin_profiles: BTreeMap::new(),

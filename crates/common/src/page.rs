@@ -86,6 +86,8 @@ pub enum DropdownId {
     Tags,
     /// A select setting on the Custom Profile page, by its index in the plugin's settings
     Setting(u16),
+    /// The pages' language (Endcord page)
+    Language,
 }
 
 /// Page state that isn't in the files. The loader keeps it while Discord runs.
@@ -242,6 +244,8 @@ pub enum Action {
     StartMinimized,
     /// Where the Endcord Settings group sits in the sidebar
     Location(SettingsLocation),
+    /// The pages' language, by its code
+    Language(String),
     /// Open a drop-down, or close it
     Dropdown(Option<DropdownId>),
     /// Pick or unpick a tag in the tag filter. The list stays open.
@@ -1599,6 +1603,12 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
         .collect();
     general.dropdown("Position in the settings sidebar", "", pick_one(DropdownId::Location, view, locations));
+    let picked = crate::i18n::Language::from_code(config.language.as_deref());
+    let languages = crate::i18n::Language::ALL
+        .iter()
+        .map(|&language| Button { label: language.name().into(), action: Action::Language(language.code().into()), primary: language == picked })
+        .collect();
+    general.dropdown("Language", "", pick_one(DropdownId::Language, view, languages));
     general.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
     general.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
     general.button(
@@ -2017,11 +2027,127 @@ fn safety(paths: &Paths, version: &str) -> Section {
 
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
-    match page {
+    let mut built = match page {
         "plugins" => plugins(paths, catalog, view),
         "updates" => updater(paths, version),
         "profile" => profile(paths, catalog, view),
         _ => endcord(paths, version, view),
+    };
+    localize(&mut built, crate::i18n::Language::from_code(Config::load(paths).language.as_deref()));
+    built
+}
+
+/// Puts every label, description and note of `page` in `language`. What people typed, and names, stay as they are.
+fn localize(page: &mut Page, language: crate::i18n::Language) {
+    if language == crate::i18n::Language::English {
+        return;
+    }
+    each_text(page, |text| {
+        if let Some(found) = crate::i18n::translate(language, text) {
+            *text = found;
+        }
+    });
+}
+
+/// Calls `put` on every label, description, title, note and placeholder of `page`: the text a language changes. Text
+/// people typed and plugin names aren't passed.
+pub fn each_text(page: &mut Page, mut put: impl FnMut(&mut String)) {
+    fn buttons(buttons: &mut [Button], put: &mut impl FnMut(&mut String)) {
+        for button in buttons {
+            put(&mut button.label);
+        }
+    }
+    fn dropdown(dropdown: &mut Dropdown, put: &mut impl FnMut(&mut String)) {
+        put(&mut dropdown.text);
+        buttons(&mut dropdown.options, put);
+        if let Some((search, _)) = &mut dropdown.search {
+            put(&mut search.placeholder);
+        }
+    }
+    fn items(items: &mut [Item], put: &mut impl FnMut(&mut String)) {
+        for item in items {
+            match item {
+                Item::Switch { label, description, .. } => {
+                    put(label);
+                    put(description);
+                }
+                Item::Button { label, description, button } => {
+                    put(label);
+                    put(description);
+                    put(&mut button.label);
+                }
+                Item::Choices { label, description, choices } => {
+                    put(label);
+                    put(description);
+                    buttons(choices, put);
+                }
+                Item::Dropdown { label, description, dropdown: field } => {
+                    put(label);
+                    put(description);
+                    dropdown(field, put);
+                }
+                Item::Text { label, description, text, placeholder, .. } | Item::Color { label, description, text, placeholder, .. } => {
+                    put(label);
+                    put(description);
+                    if *placeholder {
+                        put(text);
+                    }
+                }
+                Item::Warning { title, text, button } => {
+                    put(title);
+                    put(text);
+                    put(&mut button.label);
+                }
+                Item::Note(text) => put(text),
+            }
+        }
+    }
+    let header = &mut page.header;
+    put(&mut header.title);
+    put(&mut header.subtitle);
+    if let Some(status) = &mut header.status {
+        put(&mut status.text);
+    }
+    buttons(&mut header.buttons, &mut put);
+    buttons(&mut header.filters, &mut put);
+    for block in &mut page.blocks {
+        match block {
+            Block::Section(section) => {
+                put(&mut section.title);
+                items(&mut section.items, &mut put);
+            }
+            Block::Search { search, dropdowns } => {
+                put(&mut search.placeholder);
+                for field in dropdowns {
+                    dropdown(field, &mut put);
+                }
+            }
+            Block::Grid(grid) => {
+                put(&mut grid.title);
+                for card in &mut grid.cards {
+                    match card {
+                        Card::Plugin { description, tags, .. } => {
+                            put(description);
+                            for tag in tags {
+                                put(&mut tag.text);
+                            }
+                        }
+                        Card::Stat { label, detail, .. } => {
+                            put(label);
+                            put(&mut detail.text);
+                        }
+                    }
+                }
+                if let Some(popup) = &mut grid.popup {
+                    put(&mut popup.description);
+                    items(&mut popup.items, &mut put);
+                }
+            }
+            Block::Actions { title, buttons: list } => {
+                put(title);
+                buttons(list, &mut put);
+            }
+        }
     }
 }
 
@@ -2144,6 +2270,10 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::DebugLog => config_change(&|config| config.debug_log = on).map(|()| None),
         Action::CrashProbe => config_change(&|config| config.crash_probe = on).map(|()| None),
         Action::Location(location) if on => config_change(&|config| config.settings_location = *location).map(|()| Some(Effect::Location(*location))),
+        Action::Language(code) if on => {
+            let language = crate::i18n::Language::from_code(Some(code));
+            config_change(&|config| config.language = (language != crate::i18n::Language::English).then(|| language.code().to_owned())).map(|()| None)
+        }
         Action::ClearCache if on => match fs::remove_dir_all(paths.cache()) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(None),
@@ -2281,6 +2411,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         // A picked choice stays picked, and a button only acts when pressed
         Action::Choice { .. }
         | Action::Location(_)
+        | Action::Language(_)
         | Action::ClearCache
         | Action::TurnBackOn
         | Action::InstallFromLink
@@ -3125,6 +3256,38 @@ mod tests {
             warnings(&paths),
             [("2 plugins have trouble".to_owned(), "Alpha didn't start (start took longer than 1000 ms). Beta logged 9 errors".to_owned())]
         );
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_pages_speak_turkish_when_asked_and_keep_names_and_typing() {
+        let paths = scratch("turkish");
+        let mut view = View::default();
+        let english = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        assert!(english.section("Developer").is_some(), "English until asked");
+
+        assert_eq!(act(&paths, &Action::Language("tr".into()), true, &mut view).unwrap(), None);
+        assert_eq!(Config::load(&paths).language.as_deref(), Some("tr"));
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        assert!(page.section("Geliştirici").is_some() && page.section("Sorun giderme").is_some());
+        assert!(page.blocks.iter().any(|block| matches!(block, Block::Section(section) if section.items.iter().any(
+            |item| matches!(item, Item::Button { label, .. } if label == "Önbelleği temizle")
+        ))));
+        assert_eq!(page.header.title, NAME, "the name stays");
+
+        let plugins = build(&paths, "plugins", &silent_typing(), "0.1.0", &view);
+        assert_eq!(plugins.header.title, "Eklentiler");
+        let names: Vec<&str> = plugins
+            .blocks
+            .iter()
+            .filter_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None })
+            .flat_map(|grid| grid.cards.iter())
+            .filter_map(|card| if let Card::Plugin { name, .. } = card { Some(name.as_str()) } else { None })
+            .collect();
+        assert!(!names.is_empty() && names.iter().all(|name| !name.contains("Eklenti")), "plugin names stay: {names:?}");
+
+        act(&paths, &Action::Language("en".into()), true, &mut view).unwrap();
+        assert_eq!(Config::load(&paths).language, None, "English is the default, so it isn't written");
         _ = fs::remove_dir_all(&paths.root);
     }
 
