@@ -33,7 +33,8 @@ Everything lives under `%APPDATA%\EndcordPhoenix`:
 |---|---|
 | `config.json` | Which plugins are on, update options, Endcord's own options |
 | `settings/<id>.json` | Each plugin's options |
-| `storage/` | Data plugins keep |
+| `storage/` | Data plugins keep, at most 4 MB each |
+| `snapshots/` | Copies of `config.json` and every plugin's settings: one a day and one before a profile switch, fourteen at most. The Endcord page restores them |
 | `status.json` | What the loader found, hooked and runs |
 | `crash.json` | A fault inside one of Endcord's hooks, written as it happens and read at the next start |
 | `guard.json` | Crashes per Discord build. A hook that crashed stays off on that build until the Endcord page or `endcord-launch --reset-guard` turns it back on |
@@ -71,6 +72,8 @@ section back before Discord's load path runs.
 - Each call has a time budget, 50 ms by default. A plugin over budget is interrupted (it can't catch that) and the event
   passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
   plugin per turn. A plugin whose jobs fill every turn for ten seconds is stopped and says so in a toast.
+- A plugin's storage and settings files hold at most 4 MB each, and it has at most 6 of the 16 web requests that can
+  be in flight at once. A secret setting's value is cut out of its log lines.
 - Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
   timers and commands: `gateway`, `requests`, `net`, `users`, `clipboard` and `open`
   ([PLUGINS.md](PLUGINS.md#permissions) lists what each covers). The bridge refuses the rest in Rust, so patching
