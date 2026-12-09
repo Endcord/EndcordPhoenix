@@ -373,6 +373,7 @@ fn init() -> Result<(), ()> {
             Ok(hook) => {
                 log.info(&format!("{name} region before the write: {before}; after: {}", describe_region(hook.target())));
                 FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
+                guard::trampoline(hook.original(), Feature::Gateway);
                 // Read the patch back so the log proves the jump landed. A later "no frames" then means the function
                 // isn't on the live path (inlined, or the wrong one).
                 // SAFETY: the target is the start of `code`, mapped and at least this long.

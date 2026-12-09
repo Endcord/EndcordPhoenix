@@ -342,6 +342,7 @@ unsafe fn hook(
     match unsafe { Hook::install(code, detour as *const () as usize) } {
         Ok(installed) => {
             original.store(installed.original(), Ordering::SeqCst);
+            guard::trampoline(installed.original(), Feature::SettingsRows);
             log_info(&format!("settings: hooked {name} at {:#x}", installed.target()));
             statuses.push(HookStatus { name: name.into(), active: true, problem: None });
             hooks.push(installed);

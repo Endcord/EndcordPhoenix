@@ -102,6 +102,34 @@ impl Feature {
 /// Features off on this build, one bit each
 static TRIPPED: AtomicU32 = AtomicU32::new(0);
 
+/// Room for every hook the loader installs (the action notices take the most, a few dozen)
+const MAX_TRAMPOLINES: usize = 256;
+/// A trampoline is the moved instructions plus a jump back, well inside this, alone in its own allocation
+const TRAMPOLINE_SPAN: usize = 256;
+static TRAMPOLINES: [AtomicUsize; MAX_TRAMPOLINES] = [const { AtomicUsize::new(0) }; MAX_TRAMPOLINES];
+static TRAMPOLINE_FEATURES: [AtomicU32; MAX_TRAMPOLINES] = [const { AtomicU32::new(0) }; MAX_TRAMPOLINES];
+static TRAMPOLINE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Notes where a hook put the instructions it moved out of Discord's function. Discord's call to the original runs
+/// through them outside any scope, so a fault there is otherwise nobody's, though only a bad relocation causes one.
+pub fn trampoline(start: usize, feature: Feature) {
+    let index = TRAMPOLINE_COUNT.fetch_add(1, Ordering::AcqRel);
+    if index < MAX_TRAMPOLINES {
+        TRAMPOLINE_FEATURES[index].store(feature as u32, Ordering::Relaxed);
+        TRAMPOLINES[index].store(start, Ordering::Release);
+    }
+}
+
+/// The feature whose trampoline holds `address`
+fn trampoline_feature(address: usize) -> Option<Feature> {
+    let count = TRAMPOLINE_COUNT.load(Ordering::Acquire).min(MAX_TRAMPOLINES);
+    (0..count).find_map(|index| {
+        let start = TRAMPOLINES[index].load(Ordering::Acquire);
+        let inside = start != 0 && address.wrapping_sub(start) < TRAMPOLINE_SPAN;
+        inside.then(|| Feature::ALL.get(TRAMPOLINE_FEATURES[index].load(Ordering::Relaxed) as usize).copied()).flatten()
+    })
+}
+
 pub fn tripped(feature: Feature) -> bool {
     TRIPPED.load(Ordering::Relaxed) & feature.bit() != 0
 }
@@ -369,9 +397,9 @@ mod handler {
         }
         let state = CURRENT.try_with(Cell::get).unwrap_or(0);
         let place = Place::of(address);
-        let feature = match (feature_of(state), place) {
-            (Some(feature), _) => feature.id(),
-            (None, Place::Endcord(_)) => ENDCORD,
+        let feature = match (super::trampoline_feature(address), feature_of(state), place) {
+            (Some(feature), ..) | (None, Some(feature), _) => feature.id(),
+            (None, None, Place::Endcord(_)) => ENDCORD,
             _ => return,
         };
         let Some(path) = PATH.get() else { return };
@@ -506,6 +534,16 @@ mod tests {
         }
         assert_eq!(running(), None);
         assert_eq!(feature_of(FAULTED | (Feature::Pets as u8 + 1)), Some(Feature::Pets), "a noted fault keeps the feature");
+    }
+
+    #[test]
+    fn a_fault_in_a_trampoline_is_its_hooks() {
+        let start = 0x7ff6_1234_0000;
+        trampoline(start, Feature::Typing);
+        assert_eq!(trampoline_feature(start), Some(Feature::Typing));
+        assert_eq!(trampoline_feature(start + 40), Some(Feature::Typing), "inside the moved instructions");
+        assert_eq!(trampoline_feature(start + TRAMPOLINE_SPAN), None);
+        assert_eq!(trampoline_feature(start - 1), None);
     }
 
     #[test]

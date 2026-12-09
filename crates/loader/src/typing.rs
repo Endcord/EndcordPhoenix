@@ -98,6 +98,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     match unsafe { Hook::install(code, typing_detour as *const () as usize) } {
         Ok(hook) => {
             ORIGINAL.store(hook.original(), Ordering::SeqCst);
+            guard::trampoline(hook.original(), Feature::Typing);
             log.info(&format!("typing: hooked {:#x} in {} ms", function.begin, started.elapsed().as_millis()));
             statuses.push(HookStatus { name: "client.typing".into(), active: true, problem: None });
             hooks.push(hook);

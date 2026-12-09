@@ -333,6 +333,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         match unsafe { Hook::install(code, detour) } {
             Ok(hook) => {
                 original.store(hook.original(), Ordering::SeqCst);
+                guard::trampoline(hook.original(), feature);
                 log.info(&format!("{name}: hooked {:#x} (offset {:#x})", site.begin, site.offset));
                 statuses.push(HookStatus { name: name.into(), active: true, problem: None });
                 hooks.push(hook);

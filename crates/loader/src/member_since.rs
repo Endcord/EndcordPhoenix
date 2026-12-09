@@ -96,6 +96,7 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
     match unsafe { Hook::install(code, format_detour as *const () as usize) } {
         Ok(hook) => {
             ORIGINAL.store(hook.original(), Ordering::SeqCst);
+            guard::trampoline(hook.original(), Feature::MemberSince);
             log.info(&format!("member since: hooked {:#x} in {} ms", function.begin, started.elapsed().as_millis()));
             statuses.push(HookStatus { name: "profile.member_since".into(), active: true, problem: None });
             hooks.push(hook);

@@ -206,6 +206,9 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
             Ok(hook) => {
                 // SAFETY: the stub's last 8 bytes are its jump slot, written just above, and the block isn't executable yet.
                 unsafe { std::ptr::write_unaligned((here + code.len() - 8) as *mut u64, hook.original() as u64) };
+                // The stub in front of the detour is ours too
+                guard::trampoline(here, Feature::Actions);
+                guard::trampoline(hook.original(), Feature::Actions);
                 hooked[kind] += 1;
                 hooks.push(hook);
             }
