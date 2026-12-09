@@ -57,5 +57,5 @@ node --test tools/profiles-mirror/
   as before.
 - A profile picture uploaded with a message has a Discord address that expires after about a day. Every run writes the
   current address, so a picture only goes missing while the mirror isn't running.
-- If the bot can't read the channel (a missing permission or intent), the run fails, and the last published copy stays
-  as it is.
+- If the bot can't read the channel (a missing permission), reads it without the messages' text (the Message Content
+  intent is off), or finds no profile at all, the run fails, and the last published copy stays as it is.

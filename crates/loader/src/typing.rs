@@ -123,11 +123,16 @@ fn blocked(channel: u64) -> bool {
     {
         return blocked;
     }
-    let blocked = crate::windows::request_blocked("POST", &format!("/channels/{channel}/typing"));
-    if let Ok(mut answer) = ANSWER.try_lock() {
-        *answer = Some((channel, Instant::now(), blocked));
+    match crate::windows::request_blocked("POST", &format!("/channels/{channel}/typing")) {
+        Some(blocked) => {
+            if let Ok(mut answer) = ANSWER.try_lock() {
+                *answer = Some((channel, Instant::now(), blocked));
+            }
+            blocked
+        }
+        // The plugins were busy (a translation being fetched): the last answer for this channel stands, however old
+        None => ANSWER.try_lock().ok().and_then(|answer| answer.filter(|(last, _, _)| *last == channel).map(|(_, _, blocked)| blocked)).unwrap_or(false),
     }
-    blocked
 }
 
 /// Stands in for the typing function: `(client, channel_id, text ptr, text len, restored_draft)`. Skipped when the

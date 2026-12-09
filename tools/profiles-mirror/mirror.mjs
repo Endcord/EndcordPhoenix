@@ -24,8 +24,22 @@ const MOST_PAGES = 200;
 const DATA_LINE = /\n-# \|\|ecp2 (\{[^\n]*\})\|\|$/;
 const SNOWFLAKE = /^\d{1,25}$/;
 
-/** Whether a message's text is a shared profile, in either of Endcord's formats */
-export const isProfile = content => typeof content === "string" && content.length <= 4000 && (content.startsWith("ecp1 ") || DATA_LINE.test(content));
+/**
+ * Whether a message's text is a shared profile, in either of Endcord's formats: its data has to read as a JSON object
+ * with something in it, so a newer message that doesn't read never hides an older one that does (Endcord skips those
+ * too). The plugin checks the fields themselves, as it checks every message.
+ */
+export const isProfile = content => {
+    if (typeof content !== "string" || content.length > 4000) return false;
+    const json = content.startsWith("ecp1 ") ? content.slice(5) : DATA_LINE.exec(content)?.[1];
+    if (json === undefined) return false;
+    try {
+        const data = JSON.parse(json);
+        return Boolean(data) && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length > 0;
+    } catch {
+        return false;
+    }
+};
 
 const newer = (a, b) => (a.length !== b.length ? a.length > b.length : a > b);
 
@@ -37,6 +51,8 @@ export async function collect(page, { channel = PROFILES_CHANNEL_ID, now = new D
     const byAuthor = new Map();
     let newest = null;
     let before;
+    let seen = 0;
+    let withText = 0;
     for (let count = 0; count < MOST_PAGES; count++) {
         const messages = await page(before);
         if (!Array.isArray(messages) || messages.length === 0) break;
@@ -45,6 +61,8 @@ export async function collect(page, { channel = PROFILES_CHANNEL_ID, now = new D
             const author = String(message?.author?.id ?? "");
             if (!SNOWFLAKE.test(id) || !SNOWFLAKE.test(author)) continue;
             if (newest === null || newer(id, newest)) newest = id;
+            seen++;
+            if (message.content) withText++;
             if (!isProfile(message.content)) continue;
             const kept = byAuthor.get(author);
             if (kept && !newer(id, kept.message)) continue;
@@ -57,6 +75,9 @@ export async function collect(page, { channel = PROFILES_CHANNEL_ID, now = new D
         before = messages.reduce((oldest, message) => (newer(oldest, String(message.id)) ? String(message.id) : oldest), String(messages[0].id));
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     }
+    // Discord sends a bot messages without their text when its Message Content intent is off: every profile would look
+    // deleted, so nothing is published
+    if (seen > 0 && withText === 0) throw new Error("the channel's messages came without their text: turn on the bot's Message Content intent");
     const profiles = [...byAuthor.values()].sort((a, b) => (newer(a.message, b.message) ? -1 : 1));
     return { version: 1, channel, updated: now.toISOString(), newest, profiles };
 }
@@ -92,9 +113,9 @@ async function main() {
     const out = process.argv[2] ?? "profiles.json";
     const channel = process.env.PROFILES_CHANNEL_ID || PROFILES_CHANNEL_ID;
     const mirror = await collect(botPages(token, channel), { channel });
-    if (mirror.profiles.length === 0 && mirror.newest === null) {
-        // An empty answer is more likely a missing permission or intent than an empty channel: keep the last copy
-        throw new Error("the channel came back empty: check the bot's permissions in #profiles and its Message Content intent");
+    if (mirror.profiles.length === 0) {
+        // No profile at all is far likelier a missing permission or intent than an empty channel: keep the last copy
+        throw new Error("no profile came back: check the bot's permissions in #profiles and its Message Content intent");
     }
     await writeFile(out, `${JSON.stringify(mirror, null, 1)}\n`);
     console.log(`${mirror.profiles.length} profiles written to ${out}`);

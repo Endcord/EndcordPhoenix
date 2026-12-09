@@ -51,7 +51,12 @@ static FRAME_LOG: OnceLock<Arc<Log>> = OnceLock::new();
 /// thread)
 pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
     let loader = LOADER.get()?;
-    let folder = loader.folder.try_lock().ok()?;
+    // A panic in the watch thread leaves the lock poisoned; the folder itself is still whole
+    let folder = match loader.folder.try_lock() {
+        Ok(folder) => folder,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
     Some(folder.catalog())
 }
 
@@ -103,13 +108,31 @@ pub(crate) fn ask_response(response: String, wait: Duration) -> Option<Outcome> 
     outcome
 }
 
+/// `net.fetch` answers that came while Endcord was still starting (a plugin's start() may fetch), handed over once it
+/// has started
+static EARLY_ANSWERS: Mutex<Vec<(String, u32, crate::net::Answer)>> = Mutex::new(Vec::new());
+
 /// Hands a `net.fetch` answer back to the plugin that asked
 pub(crate) fn fetched(plugin: String, request: u32, answer: crate::net::Answer) {
-    let Some(loader) = LOADER.get() else { return };
+    let Some(loader) = LOADER.get() else {
+        EARLY_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((plugin, request, answer));
+        // Started meanwhile: it may already have handed the early ones over
+        if LOADER.get().is_some() {
+            hand_over_early_answers();
+        }
+        return;
+    };
     loader.engine.post(move |engine| match answer {
         crate::net::Answer::Done { status, body } => engine.fetched(&plugin, request, status, &body, ""),
         crate::net::Answer::Failed(error) => engine.fetched(&plugin, request, 0, "", &error),
     });
+}
+
+fn hand_over_early_answers() {
+    let early = std::mem::take(&mut *EARLY_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    for (plugin, request, answer) in early {
+        fetched(plugin, request, answer);
+    }
 }
 
 /// A message typed as `/name …`: what the plugin with that command makes of it, if one has it
@@ -163,19 +186,19 @@ static DEBUG_LOG: AtomicBool = AtomicBool::new(false);
 const REQUEST_WAIT: Duration = Duration::from_millis(100);
 
 /// Whether the running plugins block a request (`http.onRequest` returning false). Asks the engine only when a plugin
-/// listens to requests at all; an engine that doesn't answer within `REQUEST_WAIT` counts as "not blocked", so Discord's
-/// UI never waits longer than that.
-pub(crate) fn request_blocked(method: &str, path: &str) -> bool {
-    let Some(loader) = LOADER.get() else { return false };
+/// listens to requests at all. None when the engine didn't answer within `REQUEST_WAIT` (busy with something else), so
+/// Discord's UI never waits longer than that and the caller can go by its last answer.
+pub(crate) fn request_blocked(method: &str, path: &str) -> Option<bool> {
+    let Some(loader) = LOADER.get() else { return Some(false) };
     if !loader.engine.wants().requests() {
-        return false;
+        return Some(false);
     }
     let request = serde_json::json!({ "method": method, "path": path, "query": {}, "body": null }).to_string();
-    let outcome = loader.engine.call(REQUEST_WAIT, move |engine| engine.request(&request)).unwrap_or(Outcome::Pass);
+    let outcome = loader.engine.call(REQUEST_WAIT, move |engine| engine.request(&request));
     if DEBUG_LOG.load(Ordering::Relaxed) {
-        loader.log.info(&format!("debug: {method} {path}: {}", describe(&outcome)));
+        loader.log.info(&format!("debug: {method} {path}: {}", outcome.as_ref().map_or("no answer in time", describe)));
     }
-    matches!(outcome, Outcome::Drop)
+    outcome.map(|outcome| matches!(outcome, Outcome::Drop))
 }
 
 fn describe(outcome: &Outcome) -> &'static str {
@@ -316,6 +339,12 @@ fn init() -> Result<(), ()> {
 
     let mut hooks = Vec::new();
     for (name, function) in &located.functions {
+        // Guessed bounds (a function the exception table doesn't list) may start inside another function
+        if function.guessed {
+            log.warn(&format!("{name}: its bounds are only guessed, so it isn't hooked"));
+            status.hooks.push(HookStatus { name: name.clone(), active: false, problem: Some("its bounds are only guessed".into()) });
+            continue;
+        }
         let Some(code) = image.read(function.begin, (function.end - function.begin) as usize) else { continue };
         let detour = match name.as_str() {
             "gateway.frame" => on_frame as *const () as usize,
@@ -377,6 +406,7 @@ fn init() -> Result<(), ()> {
     if LOADER.set(loader).is_err() {
         return Ok(());
     }
+    hand_over_early_answers();
     std::thread::Builder::new().name("endcord-watch".into()).spawn(watch).map_err(|_| ())?;
     Ok(())
 }
@@ -461,15 +491,29 @@ struct FrameBytes {
 
 type FrameHandler = unsafe extern "C-unwind" fn(usize, usize, *const FrameBytes, usize, usize, usize) -> usize;
 
+/// The largest frame looked at; READY can be several megabytes
+const LARGEST_FRAME: usize = 256 << 20;
+
+/// The frame's bytes, when the argument has one of the two shapes it is known to have and every byte is readable. A
+/// fault reading Discord's memory isn't a panic, so nothing would catch it: each read is checked first.
 unsafe fn frame_bytes<'a>(data: *const FrameBytes) -> Option<&'a [u8]> {
-    let data = unsafe { data.as_ref() }?;
+    if data.is_null() || !unsafe { settings::readable(data as usize, size_of::<FrameBytes>()) } {
+        return None;
+    }
+    let data = unsafe { &*data };
     let (pointer, length) = if data.first != 0 {
         (data.first, data.second)
     } else {
-        let vec = unsafe { (data.second as *const [usize; 3]).as_ref() }?;
+        if data.second == 0 || !unsafe { settings::readable(data.second, 24) } {
+            return None;
+        }
+        let vec = unsafe { std::ptr::read_unaligned(data.second as *const [usize; 3]) };
         (vec[1], vec[2])
     };
-    (pointer != 0).then(|| unsafe { std::slice::from_raw_parts(pointer as *const u8, length) })
+    if pointer == 0 || length == 0 || length > LARGEST_FRAME || !unsafe { settings::readable(pointer, length) } {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(pointer as *const u8, length) })
 }
 
 /// Stands in for Phoenix's gateway frame handler: (out, session, frame bytes, and three more passed through)

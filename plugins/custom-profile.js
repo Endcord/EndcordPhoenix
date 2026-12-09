@@ -34,6 +34,8 @@ const DATA_LINE = /\n-# \|\|ecp2 (\{[^\n]*\})\|\|$/;
 /** The copy of the profiles channel Endcord keeps on GitHub, and how often it is read */
 const MIRROR_URL = "https://raw.githubusercontent.com/Endcord/EndcordPhoenix/profiles-mirror/profiles.json";
 const MIRROR_EVERY = 10 * 60 * 1000;
+/** Profiles read from the copy per call */
+const MIRROR_BATCH = 100;
 /** The first read waits this long after Discord connects, so Discord has its own work done first */
 const MIRROR_FIRST = 15_000;
 const MAX_CONTENT = 2000;
@@ -1624,7 +1626,8 @@ export default definePlugin({
             }
         }
         const save = () => ctx.storage.set("shared", cache);
-        const applied = [];
+        // What is laid over each user now: its fields as JSON, and how to take them off again
+        const applied = new Map();
         const guilds = new Set();
         let me = ctx.discord.me()?.id ?? null;
 
@@ -1667,17 +1670,24 @@ export default definePlugin({
         };
 
         // Lays every known profile over its user; again whenever one changes
+        // Only users whose fields changed are laid over again: with hundreds of shared profiles, doing them all on every
+        // change ran past the time a plugin has
         const sync = () => {
-            for (const dispose of applied.splice(0)) dispose();
-            const wanted = [];
+            const wanted = new Map();
             const own = mine();
-            if (own) wanted.push(["@me", own, true]);
+            if (own) wanted.set("@me", userFields(own, true));
             if (ctx.settings.showOthers) {
-                for (const [userId, entry] of Object.entries(cache.profiles)) if (!isMe(userId)) wanted.push([userId, entry.d, false]);
+                for (const [userId, entry] of Object.entries(cache.profiles)) if (!isMe(userId)) wanted.set(userId, userFields(entry.d, false));
             }
-            for (const [userId, data, self] of wanted) {
-                const fields = userFields(data, self);
-                if (Object.keys(fields).length) applied.push(ctx.ui.overrideUser(userId, fields));
+            for (const [userId, laid] of [...applied]) {
+                const fields = wanted.get(userId);
+                if (fields && Object.keys(fields).length && JSON.stringify(fields) === laid.json) continue;
+                laid.dispose();
+                applied.delete(userId);
+            }
+            for (const [userId, fields] of wanted) {
+                if (applied.has(userId) || !Object.keys(fields).length) continue;
+                applied.set(userId, { json: JSON.stringify(fields), dispose: ctx.ui.overrideUser(userId, fields) });
             }
         };
         sync();
@@ -1719,11 +1729,13 @@ export default definePlugin({
         // ---- The profiles channel ----
         const newer = (a, b) => (a.length !== b.length ? a.length > b.length : a > b);
         // A profile message, from the channel or the mirror: kept when it is newer than what its author had
+        // The same message again is read again: an edit, or fresh addresses for its uploaded pictures (they expire)
         const accept = (author, id, content, attachments) => {
             const current = cache.profiles[author];
-            if (current && !newer(id, current.m)) return false;
+            if (current && newer(current.m, id)) return false;
             const data = readProfileMessage(content, attachments);
             if (!data) return false;
+            if (current && current.m === id && JSON.stringify(current.d) === JSON.stringify(data)) return false;
             cache.profiles[author] = { m: id, d: data };
             if (isMe(author)) {
                 // Shared: by Share, by /shareprofile, or from another computer
@@ -1747,13 +1759,18 @@ export default definePlugin({
         ctx.gateway.on("MESSAGE_UPDATE", onMessage);
         // Seen among the intercepts, which come before MessageLogger's (it turns a deletion into an edit, so the deletion
         // itself never reaches the listeners); nothing about the event changes here
+        // A profile whose message is gone. Yours: nothing of it is shared any more, so a later save says so rightly
+        const forget = author => {
+            delete cache.profiles[author];
+            if (isMe(author)) ctx.storage.set("published", { f: fingerprint(null) });
+        };
         const dropMessages = (channel, ids) => {
             if (channel !== PROFILES_CHANNEL_ID) return;
             const gone = new Set(ids);
             let changed = false;
             for (const [author, entry] of Object.entries(cache.profiles)) {
                 if (!gone.has(entry.m)) continue;
-                delete cache.profiles[author];
+                forget(author);
                 changed = true;
             }
             if (changed) {
@@ -1769,31 +1786,64 @@ export default definePlugin({
         });
 
         // ---- The mirror: a copy of the whole channel, so profiles Discord never sent show too ----
-        // Each entry is a message as the channel has it (its author, id, text and files); the same rules read it. A
-        // profile the mirror no longer has was deleted, unless its message came after the mirror was made.
+        // Each entry is the newest profile message of its author as the channel has it (its id, text and files); the
+        // same rules read it. Whatever was kept that is no newer than the copy and isn't the copy's message was deleted:
+        // the author's profile is the copy's (an older message of theirs, when their newer one went), or none. A big
+        // copy is read a hundred profiles at a time, so no one call runs past the time a plugin has.
+        let mirroring = false;
         const applyMirror = mirror => {
-            if (!mirror || mirror.version !== 1 || mirror.channel !== PROFILES_CHANNEL_ID || !Array.isArray(mirror.profiles)) return false;
+            if (mirroring || !mirror || mirror.version !== 1 || mirror.channel !== PROFILES_CHANNEL_ID || !Array.isArray(mirror.profiles)) return;
             const newest = typeof mirror.newest === "string" && SNOWFLAKE.test(mirror.newest) ? mirror.newest : null;
-            let changed = false;
-            const listed = new Set();
+            const listed = new Map();
             for (const entry of mirror.profiles.slice(0, 50_000)) {
                 const author = String(entry?.author ?? "");
                 const id = String(entry?.message ?? "");
                 if (!SNOWFLAKE.test(author) || !SNOWFLAKE.test(id) || typeof entry.content !== "string") continue;
-                listed.add(author);
                 const files = Array.isArray(entry.attachments) ? entry.attachments.filter(file => typeof file?.filename === "string" && typeof file?.url === "string") : [];
-                if (accept(author, id, entry.content, files)) changed = true;
+                listed.set(author, { id, content: entry.content, files });
             }
-            if (newest) {
-                for (const [author, entry] of Object.entries(cache.profiles)) {
-                    if (!listed.has(author) && !newer(entry.m, newest)) {
-                        delete cache.profiles[author];
-                        changed = true;
+            // An empty copy while profiles are known is far likelier a broken copy than a channel emptied
+            if (!listed.size && Object.keys(cache.profiles).length) return;
+            const authors = [...listed.keys()];
+            let changed = false;
+            mirroring = true;
+            const step = from => {
+                try {
+                    for (const author of authors.slice(from, from + MIRROR_BATCH)) {
+                        const { id, content, files } = listed.get(author);
+                        const current = cache.profiles[author];
+                        // Newer than the copy: it came after the copy was made, and stays
+                        if (current && newest && newer(current.m, newest)) continue;
+                        if (current && current.m !== id && newer(current.m, id)) {
+                            forget(author);
+                            changed = true;
+                        }
+                        if (accept(author, id, content, files)) changed = true;
                     }
+                } catch (error) {
+                    mirroring = false;
+                    throw error;
                 }
-                if (cache.newest == null || newer(newest, cache.newest)) cache.newest = newest;
-            }
-            return changed;
+                if (from + MIRROR_BATCH < authors.length) {
+                    setTimeout(() => step(from + MIRROR_BATCH), 0);
+                    return;
+                }
+                mirroring = false;
+                if (newest) {
+                    for (const [author, entry] of Object.entries(cache.profiles)) {
+                        if (!listed.has(author) && !newer(entry.m, newest)) {
+                            forget(author);
+                            changed = true;
+                        }
+                    }
+                    if (cache.newest == null || newer(newest, cache.newest)) cache.newest = newest;
+                }
+                if (changed) {
+                    save();
+                    sync();
+                }
+            };
+            step(0);
         };
         let mirrorFailed = false;
         const readMirror = () => {
@@ -1806,10 +1856,7 @@ export default definePlugin({
                 })
                 .then(mirror => {
                     mirrorFailed = false;
-                    if (applyMirror(mirror)) {
-                        save();
-                        sync();
-                    }
+                    applyMirror(mirror);
                 })
                 .catch(error => {
                     // Said once, not every ten minutes; the profiles already kept stay
@@ -1844,7 +1891,8 @@ export default definePlugin({
             const data = mine();
             const published = ctx.storage.get("published");
             const print = fingerprint(data);
-            if (!data && !published) {
+            // Nothing set, and nothing (any longer) shared
+            if (!data && (!published || published.f === print)) {
                 if (saved) ctx.ui.toast("Saved.");
                 return;
             }

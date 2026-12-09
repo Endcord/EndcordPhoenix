@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, FlowControl, Instruction, InstructionBlock, OpKind};
+use iced_x86::{BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionBlock, OpKind};
 
 /// `jmp qword ptr [rip+0]` and the 8-byte address after it: reaches anywhere, needs nothing near the target
 pub const JUMP_LEN: usize = 14;
@@ -87,13 +87,15 @@ pub fn covered(moved: &[Instruction]) -> usize {
     moved.iter().map(Instruction::len).sum()
 }
 
-/// `moved` re-encoded to run at `at`, then a jump to `back`: the trampoline's code
+/// `moved` re-encoded to run at `at`, then a jump to `back`: the trampoline's code. The jump is part of what is encoded:
+/// a moved branch that can't reach its target from `at` becomes an indirect one whose address the encoder puts after
+/// the last instruction, and that last instruction must be the jump back, or the code would run into that address.
 pub fn relocate(moved: &[Instruction], at: u64, back: u64) -> Result<Vec<u8>, Error> {
-    let block = InstructionBlock::new(moved, at);
+    let mut instructions = moved.to_vec();
+    instructions.push(Instruction::with_branch(Code::Jmp_rel32_64, back).map_err(|error| Error::Relocate(error.to_string()))?);
+    let block = InstructionBlock::new(&instructions, at);
     let encoded = BlockEncoder::encode(64, block, BlockEncoderOptions::NONE).map_err(|error| Error::Relocate(error.to_string()))?;
-    let mut code = encoded.code_buffer;
-    code.extend_from_slice(&jump(back));
-    Ok(code)
+    Ok(encoded.code_buffer)
 }
 
 /// `jmp qword ptr [rip+0]` to `to`
@@ -144,11 +146,48 @@ mod tests {
         code.extend_from_slice(&[0x90; 8]);
         code.push(0xc3);
         let moved = plan(&code, 0x1000).unwrap();
-        let trampoline = relocate(&moved, 0x2000, 0x1000 + covered(&moved) as u64).unwrap();
-        let slot = trampoline.len() - 8;
-        let decoded: Vec<Instruction> = Decoder::with_ip(64, &trampoline[..slot], 0x2000, DecoderOptions::NONE).iter().collect();
+        let back = 0x1000 + covered(&moved) as u64;
+        let trampoline = relocate(&moved, 0x2000, back).unwrap();
+        let decoded: Vec<Instruction> = Decoder::with_ip(64, &trampoline, 0x2000, DecoderOptions::NONE).iter().collect();
         assert_eq!(decoded[0].ip_rel_memory_address(), 0x1107, "the operand still points where it did");
-        assert_eq!(decoded.last().unwrap().ip_rel_memory_address(), 0x2000 + slot as u64, "the jump back reads the slot after it");
-        assert_eq!(&trampoline[trampoline.len() - 8..], &(0x1000 + covered(&moved) as u64).to_le_bytes());
+        let last = decoded.last().unwrap();
+        assert_eq!((last.flow_control(), last.near_branch64()), (FlowControl::UnconditionalBranch, back), "then the jump back");
+    }
+
+    /// Runs `trampoline` (placed at `at`) in the decoder: the instructions in order until the first unconditional jump
+    fn until_the_jump(trampoline: &[u8], at: u64) -> Vec<Instruction> {
+        let mut seen = Vec::new();
+        for instruction in Decoder::with_ip(64, trampoline, at, DecoderOptions::NONE) {
+            seen.push(instruction);
+            if matches!(instruction.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch) {
+                break;
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_call_too_far_for_the_trampoline_still_comes_back() {
+        // push rbx; call +0x70000000; mov rbx,rcx; nop x6 — with the trampoline 0x70000000 below the function, the call's
+        // target is out of a rel32's reach and goes through an address the encoder puts after the code
+        let mut code = vec![0x53, 0xe8, 0x00, 0x00, 0x00, 0x70, 0x48, 0x89, 0xcb];
+        code.extend_from_slice(&[0x90; 6]);
+        code.push(0xc3);
+        let target = 0x7ff6_8000_0000;
+        let at = target - 0x7000_0000;
+        let moved = plan(&code, target).unwrap();
+        let back = target + covered(&moved) as u64;
+        let trampoline = relocate(&moved, at, back).unwrap();
+        let run = until_the_jump(&trampoline, at);
+        let jump = run.last().unwrap();
+        assert!(run.len() > moved.len(), "every moved instruction runs before the jump: {run:?}");
+        let goes_back = match jump.flow_control() {
+            FlowControl::UnconditionalBranch => jump.near_branch64() == back,
+            _ => {
+                let slot = (jump.ip_rel_memory_address() - at) as usize;
+                trampoline[slot..slot + 8] == back.to_le_bytes()
+            }
+        };
+        assert!(goes_back, "the last thing it does is jump back: {jump:?}");
     }
 }

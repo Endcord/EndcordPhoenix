@@ -388,10 +388,16 @@ fn rewrite_content(original: &str) -> Option<String> {
     }
     let request = serde_json::json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
     let wait = if crate::windows::slow_requests() { SLOW_WAIT } else { WAIT };
-    if let Some(Outcome::Replace(json)) = crate::windows::ask_request(request.to_string(), wait)
-        && let Some(text) = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|changed| changed["body"]["content"].as_str().map(str::to_owned))
-    {
-        content = text;
+    match crate::windows::ask_request(request.to_string(), wait) {
+        Some(Outcome::Replace(json)) => {
+            if let Some(text) = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|changed| changed["body"]["content"].as_str().map(str::to_owned))
+            {
+                content = text;
+            }
+        }
+        // A plugin blocked it (its handler returned false): held back the way an empty message is
+        Some(Outcome::Drop) => content = String::new(),
+        _ => {}
     }
     // Empty is a choice too: SecretGuard holds a message back that way, and Discord refuses an empty one
     (content != original).then_some(content)

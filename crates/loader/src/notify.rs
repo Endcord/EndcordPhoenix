@@ -13,8 +13,8 @@ use windows_sys::Win32::UI::Shell::{
     ExtractIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, HICON, IDI_APPLICATION, LoadIconW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, TranslateMessage,
-    WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, HICON, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    TranslateMessage, WNDCLASSW,
 };
 
 /// How long the icon stays after the last notification
@@ -66,8 +66,9 @@ fn window() -> Option<HWND> {
     definition.lpszClassName = class.as_ptr();
     unsafe { RegisterClassW(&definition) };
     let title = wide("Endcord Phoenix");
-    let window =
-        unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null()) };
+    // A message-only window: the tray icon works with it, and it gets none of the system's broadcasts, which this thread
+    // only reads now and then
+    let window = unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null()) };
     (!window.is_null()).then_some(window)
 }
 

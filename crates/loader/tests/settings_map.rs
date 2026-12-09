@@ -17,10 +17,6 @@ fn installed_exe() -> std::path::PathBuf {
     std::path::PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe")
 }
 
-fn derive() -> SettingsMap {
-    derive_with(|_, _| {})
-}
-
 fn derive_with(check: impl FnOnce(&Image<'_>, &SettingsMap)) -> SettingsMap {
     let path = installed_exe();
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -37,7 +33,15 @@ fn derive_with(check: impl FnOnce(&Image<'_>, &SettingsMap)) -> SettingsMap {
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
 fn derives_the_addresses_measured_on_the_installed_build() {
-    let map = derive();
+    let map = derive_with(|image, map| {
+        // The four functions the sidebar hooks have bounds from the exception table, not guessed ones: a hook refuses
+        // guessed bounds, which would take the Endcord rows away
+        for (name, (begin, end)) in [("filter", map.filter), ("sections", map.sections), ("section_view", map.section_view), ("section_load", map.section_load)]
+        {
+            let function = image.function_containing(begin).unwrap_or_else(|| panic!("{name} is a function"));
+            assert_eq!((function.begin, function.end, function.guessed), (begin, end, false), "{name}");
+        }
+    });
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_some() {
         return; // another build: deriving at all is the check
     }
@@ -252,4 +256,22 @@ fn phoenix_draws_the_gradients_the_colour_picker_writes() {
         assert_eq!(offset_of(name), Some(offset as u32), "{name}");
     }
     assert_eq!((offset_of("color"), offset_of("percentage")), (Some(0), Some(16)), "a stop: its colour, then where it sits");
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn the_gateway_frame_hook_has_real_bounds() {
+    // Hooks refuse bounds only guessed (a function the exception table doesn't list): the gateway hook must not be one
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let fingerprint = endcord::scan::fingerprint(&bytes).expect("a fingerprint");
+    let cache = std::env::temp_dir().join(format!("endcord-locate-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&cache);
+    for pass in ["derived", "cached"] {
+        let located = endcord::scan::locate(&image, &cache, &fingerprint).unwrap_or_else(|located| located);
+        let (_, frame) = located.functions.iter().find(|(name, _)| name == "gateway.frame").unwrap_or_else(|| panic!("found when {pass}"));
+        assert!(!frame.guessed, "gateway.frame's bounds are the exception table's when {pass}");
+    }
+    _ = std::fs::remove_dir_all(&cache);
 }

@@ -34,5 +34,18 @@ test("profiles are told from other messages", () => {
     assert.ok(isProfile('**Me**\n-# ||ecp2 {"bio":"hi"}||'));
     assert.ok(!isProfile("ecp1"));
     assert.ok(!isProfile("hello ecp1 {}"));
+    assert.ok(!isProfile("ecp1 {}"), "nothing in it");
+    assert.ok(!isProfile("ecp1 {broken"), "doesn't read");
     assert.ok(!isProfile(undefined));
+});
+
+test("an unreadable newer message doesn't hide an older profile", async () => {
+    const pages = [[message("20", "9", "ecp1 {oops"), message("10", "9", 'ecp1 {"username":"kept"}')]];
+    const mirror = await collect(async () => pages.shift() ?? [], { delay: 0 });
+    assert.deepEqual(mirror.profiles.map(profile => profile.message), ["10"]);
+});
+
+test("messages without their text (no Message Content intent) publish nothing", async () => {
+    const pages = [[message("20", "9", ""), message("10", "8", "")]];
+    await assert.rejects(collect(async () => pages.shift() ?? [], { delay: 0 }), /Message Content intent/);
 });

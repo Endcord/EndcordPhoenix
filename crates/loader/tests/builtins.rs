@@ -807,10 +807,11 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     let fetches = host.fetches();
     let (plugin, request, asked) = fetches.last().expect("a new address is read at once").clone();
     assert!(asked.contains("https://example.com/profiles.json"));
+    // Made before message 48 came in: 48 is newer than the copy, so it stays
     let mirror = json!({
-        "version": 1, "channel": "1575191153672986694", "newest": "60",
+        "version": 1, "channel": "1575191153672986694", "newest": "45",
         "profiles": [
-            { "author": "9", "message": "55", "content": r#"ecp1 {"username":"mirrored","avatar":"att:a.png"}"#, "attachments": [{ "filename": "a.png", "url": "https://cdn.discordapp.com/attachments/1/2/a.png" }] },
+            { "author": "9", "message": "44", "content": r#"ecp1 {"username":"mirrored","avatar":"att:a.png"}"#, "attachments": [{ "filename": "a.png", "url": "https://cdn.discordapp.com/attachments/1/2/a.png" }] },
             { "author": "8", "message": "40", "content": r#"ecp1 {"username":"older"}"# }
         ]
     });

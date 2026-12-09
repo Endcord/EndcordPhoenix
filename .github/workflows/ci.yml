@@ -42,4 +42,5 @@ jobs:
         run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
       - name: Test the profiles mirror (Linux)
         if: runner.os == 'Linux'
-        run: node --test tools/profiles-mirror/
+        # The file itself: from Node 21 on, a folder given to --test isn't searched
+        run: node --test tools/profiles-mirror/mirror.test.mjs

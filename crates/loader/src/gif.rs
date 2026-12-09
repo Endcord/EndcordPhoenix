@@ -83,6 +83,11 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
             }
             0x2c => {
                 let (left, top, w, h) = (reader.word()?, reader.word()?, reader.word()?, reader.word()?);
+                // A frame is never larger than the picture (and the picture is capped): a bigger one would ask for
+                // gigabytes of memory
+                if w > width || h > height {
+                    return None;
+                }
                 let packed = reader.byte()?;
                 if packed & 0x80 != 0 {
                     palette = reader.take(3 << ((packed & 7) + 1))?;

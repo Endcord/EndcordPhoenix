@@ -327,7 +327,7 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
         return Err("the selection call isn't the instruction mapped".into());
     }
     SELECTED_ORIGINAL.store(base + mapper as usize, Ordering::SeqCst);
-    let new_rel = (stub as i64 - (site as i64 + 5)) as i32;
+    let new_rel = crate::settings::displacement(stub, site + 5).ok_or("the highlight stub is out of the call's reach")?;
     unsafe { patch_code(site + 1, &new_rel.to_le_bytes()) }.map_err(|()| "couldn't redirect the selection call".to_owned())?;
 
     _ = BUILDERS.set(builders);

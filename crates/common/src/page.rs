@@ -1276,6 +1276,10 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         let target = action.get("opens").and_then(Value::as_str).filter(|page| !page.is_empty());
         let pressed = match target {
             Some(page) => Action::Page(page.to_owned()),
+            // A button that works on what its page holds unsaved (Share) saves that first here too
+            None if action.get("saves").and_then(Value::as_bool) == Some(true) => {
+                Action::Draft(Box::new(Action::PluginAction { plugin: id.into(), key: key.clone() }))
+            }
             None => Action::PluginAction { plugin: id.into(), key: key.clone() },
         };
         section.button(row, "", Button { label, action: pressed, primary: target.is_some() });

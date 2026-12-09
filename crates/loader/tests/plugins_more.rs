@@ -467,3 +467,82 @@ fn a_profile_deleted_while_message_logger_is_on_goes_too() {
     assert!(host.overrides().iter().all(|(user, _)| user != "7"), "the profile goes with its message");
     no_errors(&host);
 }
+
+/// Answers CustomProfile's newest mirror read with `mirror`
+fn mirror(engine: &mut Engine, host: &StandIn, mirror: Value) {
+    let (plugin, request, _) = host.fetches().last().expect("the mirror was asked for").clone();
+    engine.fetched(&plugin, request, 200, &mirror.to_string(), "");
+}
+
+fn profile_post(id: &str, author: &str, content: &str) -> Value {
+    json!({
+        "id": id, "channel_id": "1575191153672986694", "guild_id": "1543323763695820942", "content": content,
+        "author": { "id": author, "username": "someone" }, "mentions": [], "attachments": [], "embeds": []
+    })
+}
+
+fn laid_over(host: &StandIn, user: &str) -> Option<Value> {
+    host.overrides().into_iter().find(|(id, _)| id == user).map(|(_, fields)| serde_json::from_str(&fields).unwrap())
+}
+
+#[test]
+fn the_profiles_mirror_follows_deletions_edits_and_size() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    let channel = "1575191153672986694";
+    // v1, then v2 live; v2 deleted while this computer was away: the copy has v1 as their newest, so v1 shows
+    _ = event(&mut engine, "MESSAGE_CREATE", profile_post("400", "7", r#"ecp1 {"username":"v1"}"#));
+    _ = event(&mut engine, "MESSAGE_CREATE", profile_post("500", "7", r#"ecp1 {"username":"v2"}"#));
+    assert_eq!(laid_over(&host, "7").unwrap()["username"], "v2");
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/a.json"));
+    mirror(
+        &mut engine,
+        &host,
+        json!({ "version": 1, "channel": channel, "newest": "600", "profiles": [{ "author": "7", "message": "400", "content": r#"ecp1 {"username":"v1"}"# }] }),
+    );
+    assert_eq!(laid_over(&host, "7").unwrap()["username"], "v1", "the newer one was deleted");
+
+    // The same message again with a fresh picture address: read again
+    let with_picture = |expires: &str| {
+        json!({ "version": 1, "channel": channel, "newest": "600", "profiles": [{
+            "author": "7", "message": "400", "content": r#"ecp1 {"username":"v1","avatar":"att:a.png"}"#,
+            "attachments": [{ "filename": "a.png", "url": format!("https://cdn.discordapp.com/attachments/1/2/a.png?ex={expires}") }]
+        }] })
+    };
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/b.json"));
+    mirror(&mut engine, &host, with_picture("1"));
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/c.json"));
+    mirror(&mut engine, &host, with_picture("2"));
+    assert!(host.stored("custom-profile", endcord_runtime::Area::Data).unwrap().contains("ex=2"), "the fresh address is kept");
+
+    // An empty copy while profiles are known is a broken copy: nothing goes
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/d.json"));
+    mirror(&mut engine, &host, json!({ "version": 1, "channel": channel, "newest": "700", "profiles": [] }));
+    assert!(laid_over(&host, "7").is_some());
+
+    // A big copy is read a hundred at a time, each in its own call
+    let many: Vec<Value> = (0..450)
+        .map(|n| json!({ "author": format!("{}", 1000 + n), "message": format!("{}", 2000 + n), "content": format!(r#"ecp1 {{"username":"user{n}"}}"#) }))
+        .collect();
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/e.json"));
+    mirror(&mut engine, &host, json!({ "version": 1, "channel": channel, "newest": "3000", "profiles": many }));
+    for _ in 0..10 {
+        engine.run_timers();
+    }
+    assert_eq!(laid_over(&host, "1449").unwrap()["username"], "user449", "the last batch arrived");
+    assert!(laid_over(&host, "7").is_none(), "no longer in the copy, and older than it: deleted");
+    no_errors(&host);
+}
+
+#[test]
+fn your_own_share_deleted_is_no_longer_counted_as_shared() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    _ = event(&mut engine, "READY", json!({ "user": { "id": "1", "username": "me" }, "guilds": [{ "id": "1543323763695820942" }] }));
+    set(&mut engine, "custom-profile", "bio", json!("hi"));
+    let shared = engine.command_text("/shareprofile", r#"{"channel_id":"1575191153672986694"}"#).unwrap();
+    _ = event(&mut engine, "MESSAGE_CREATE", profile_post("90", "1", &shared));
+    set(&mut engine, "custom-profile", "bio", json!(""));
+    _ = event(&mut engine, "MESSAGE_DELETE", json!({ "id": "90", "channel_id": "1575191153672986694" }));
+    engine.action("custom-profile", "saved");
+    assert_eq!(host.toasts().last().unwrap().1, "Saved.", "reset and taken back: nothing more to do");
+    no_errors(&host);
+}

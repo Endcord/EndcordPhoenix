@@ -315,7 +315,11 @@ unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
         }
     }
     let site = base + site as usize;
-    let disp = (new_table as isize - (site + length as usize) as isize) as i32;
+    // A copy out of a rip-relative load's reach would wrap around to somewhere else entirely
+    let Some(disp) = displacement(new_table, site + length as usize) else {
+        log.warn("settings: the flag table's copy is out of the instruction's reach, icons left as they are");
+        return;
+    };
     if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't repoint the flag table, icons left as they are");
         return;
@@ -323,8 +327,14 @@ unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
     log.info(&format!("settings: entry icons set via a relocated flag table at {new_table:#x}"));
 }
 
+/// The rip-relative displacement from the end of an instruction (`next`) to `target`, when it fits in an i32
+pub(crate) fn displacement(target: usize, next: usize) -> Option<i32> {
+    i32::try_from(target as i64 - next as i64).ok()
+}
+
 /// Hooks `name` at `(begin, end)` with `detour`, keeping the original in `original`. The bounds are checked against
-/// the exception table first. Returns whether the hook is in.
+/// the exception table first (bounds only guessed, for a function the table doesn't list, aren't enough). Returns whether
+/// the hook is in.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init.
@@ -337,7 +347,7 @@ unsafe fn hook(
     hooks: &mut Vec<Hook>,
     statuses: &mut Vec<HookStatus>,
 ) -> bool {
-    let exact = image.function_containing(begin).is_some_and(|function| function.begin == begin && function.end == end);
+    let exact = image.function_containing(begin).is_some_and(|function| function.begin == begin && function.end == end && !function.guessed);
     let Some(code) = image.read(begin, (end - begin) as usize) else { return false };
     if !exact {
         log_warn(&format!("settings: {name} is not the function mapped at {begin:#x}, not hooked"));
@@ -659,15 +669,27 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
     let tables = GroupTables { original: table, copy: new_table, count: groups, ours, bound_at };
     let place = unsafe { tables.fill(location) };
 
+    // Every table load must reach the new table: checked before anything is written, so a failure changes nothing
+    let Some(repoints) = map
+        .table_leas
+        .iter()
+        .map(|&(rva, length)| {
+            let site = base + rva as usize;
+            displacement(new_table, site + length as usize).map(|disp| (site, disp))
+        })
+        .collect::<Option<Vec<(usize, i32)>>>()
+    else {
+        log.warn("settings: the new sidebar table is out of a table reference's reach, group not added");
+        return false;
+    };
+
     // Raise the loop bound by one group, and repoint every table load at the new table.
     let new_bound = (map.groups + 1) * GROUP_STRIDE;
     if unsafe { patch_code(bound_at, &new_bound.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't raise the sidebar loop bound, group not added");
         return false;
     }
-    for &(rva, length) in &map.table_leas {
-        let site = base + rva as usize;
-        let disp = (new_table as isize - (site + length as usize) as isize) as i32;
+    for (site, disp) in repoints {
         if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
             // Put the bound back so the walk never reads past the old table through an unpatched load.
             _ = unsafe { patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes()) };

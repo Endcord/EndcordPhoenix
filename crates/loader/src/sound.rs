@@ -46,8 +46,8 @@ pub fn play(url: &str, volume: f64) -> bool {
         if !path.is_file() {
             match crate::net::get_bytes(&url) {
                 Ok((200, bytes)) if !bytes.is_empty() && bytes.len() < (16 << 20) => {
-                    _ = std::fs::create_dir_all(&folder);
-                    _ = std::fs::write(&path, bytes);
+                    // Through a temporary file: a half-written one (two plays at once, a crash) would be trusted forever
+                    _ = endcord_common::write_atomic(&path, &bytes);
                 }
                 _ => {
                     crate::settings::log_warn("sound: couldn't fetch a sound a plugin asked for");

@@ -191,7 +191,8 @@ impl<'a> Image<'a> {
         let mut found = Vec::new();
         for section in self.sections.iter().filter(|section| !section.is_code()) {
             let data = section.data;
-            for at in (0..data.len().saturating_sub(16)).step_by(8) {
+            // Every 8-byte slot with 16 bytes from it, the last one included
+            for at in (0..data.len().saturating_sub(15)).step_by(8) {
                 let address = u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes"));
                 let length = u64::from_le_bytes(data[at + 8..at + 16].try_into().expect("8 bytes"));
                 if !(1..=MAX_STR).contains(&length) || address < self.image_base {

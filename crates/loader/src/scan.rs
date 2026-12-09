@@ -82,7 +82,10 @@ fn read_cached(entries: Vec<CachedFunction>, image: &Image<'_>) -> Option<NamedF
         .into_iter()
         .map(|entry| {
             let head = image.read(entry.begin, HEAD)?;
-            (hex(head) == entry.head).then_some((entry.name, Function { begin: entry.begin, end: entry.end, guessed: false }))
+            // Whether the bounds come from the exception table is asked again: they were only guessed if it doesn't list
+            // a function starting there
+            let guessed = image.function_containing(entry.begin).is_none_or(|function| function.guessed || function.begin != entry.begin);
+            (hex(head) == entry.head).then_some((entry.name, Function { begin: entry.begin, end: entry.end, guessed }))
         })
         .collect()
 }
