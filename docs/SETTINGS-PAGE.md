@@ -431,6 +431,8 @@ Run these in order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: i
 6. Starts that end early. Close Discord from Task Manager within 30 s of starting it, three times. The fourth start
    shows "Plugins are off for this start" on the Endcord page, with the plugins turned on since it last stayed up.
    Relaunch brings them back. Closing Discord normally, or with Relaunch, never counts.
+7. Language. Pick Türkçe under General: every page and the plugins' settings switch at once, plugin names and what you
+   typed stay as they are. Relaunch: the sidebar's heading and rows follow.
 
 ## Rules
 
