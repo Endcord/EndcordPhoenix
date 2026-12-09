@@ -44,3 +44,71 @@ and the home from `endcord_common::data_folder`. What it lacks is a way into Dis
 zygote, so `LD_PRELOAD` never reaches them; iOS passes no environment to an App Store app and loads only libraries
 signed into it. The usual route is to repackage the APK or re-sign the IPA with the library added. Endcord won't
 patch, repackage or re-sign Discord's apps, so a port waits for a way in that leaves Discord's package as it is.
+
+## Binary formats and hooking
+
+What `sigscan` can read and `hook` can patch outside Windows x86-64, and what is still missing.
+
+### sigscan
+
+`Image::parse` tells PE, ELF and Mach-O apart by their magic. `Image::parse_for(bytes, layout, arch)` takes one slice
+out of a universal Mach-O (`parse` takes the first). `image.format()` and `image.arch()` say what was read, and
+`image.pointer(rva)` reads an 8-byte pointer the way the loader would leave it.
+
+| | PE | ELF | Mach-O |
+|-|-|-|-|
+| Reads | PE32+, x86-64 | 64-bit little-endian, x86-64 and AArch64 | 64-bit, x86-64 and arm64, thin or universal |
+| RVAs count from | ImageBase | the lowest PT_LOAD page | the __TEXT vmaddr |
+| Sections | the section table | allocated section headers; the PT_LOAD segments when there are none, and always when mapped | every LC_SEGMENT_64's sections |
+| Function bounds | exception table, with leaf guessing | the FDEs `.eh_frame_hdr` lists, else a scan of `.eh_frame` | LC_FUNCTION_STARTS, each up to the next |
+| Pointers in a file | as stored | R_X86_64_RELATIVE and R_AARCH64_RELATIVE from DT_RELA applied | chained fixups decoded: DYLD_CHAINED_PTR_64, 64_OFFSET, ARM64E and the arm64e userland formats |
+
+A mapped ELF or Mach-O starts at its lowest mapped address (the ELF header, at the load bias plus the lowest PT_LOAD
+page; the Mach-O header) and runs to the end of its last segment. Its `image_base` is the address of the bytes, so a
+pointer read from them minus `image_base` is an RVA, as with a mapped PE.
+
+On AArch64 the reference scan and `XrefIndex` read `BL` as a call, and `ADRP` completed by an `ADD`, load or store
+(up to 16 instructions later, until its register is overwritten or an unconditional branch), `ADR` and literal loads as
+references, recorded at the first instruction. `functions_using_str` wants a `MOVZ` of the length within six
+instructions, and `through_thunks` follows `B`.
+
+Missing:
+
+- 32-bit and big-endian images, and Windows on ARM PE.
+- ELF: Android's packed relocations (DT_ANDROID_RELA, APS2) aren't decoded, so such a PIE read from its file shows 0 for
+  its pointers; a mapped one is fine. DT_RELR and DT_REL keep the address in the file and need nothing. Symbol
+  relocations (R_X86_64_64, R_AARCH64_ABS64) aren't applied.
+- ELF without section headers (a mapped image, or a stripped file): only segments. A layout that keeps `.rodata` in the
+  executable segment (old GNU ld without `-z separate-code`) hides its strings from `find_string`; lld and current ld
+  keep them apart. A mapped image without PT_GNU_EH_FRAME has no function bounds.
+- Mach-O: no fallback to `__unwind_info` when LC_FUNCTION_STARTS is missing. A function's end is the next start, so
+  padding and data in code count as part of it. Chained fixups in the 32-bit, kernel and shared cache formats keep the
+  file's bytes. A universal binary can only be read as a file.
+- Leaf guessing (the `ret`/int3 padding heuristic) is x86-64 only, and the `via_stub` locator still reads `call rel32`
+  only.
+- `str_table` finds some pairs that aren't strings in ELF files, such as relocation entries and dynamic tags. Matching
+  on the text, as `functions_in_file` does, drops them.
+
+Tested on images built byte by byte in `crates/sigscan/tests` (`build/mod.rs` makes the ELF and Mach-O files), and
+checked by hand against small no_std programs linked with rust-lld for Linux and macOS on both architectures, including
+a Mach-O with chained fixups. No real Discord build for these platforms has been read.
+
+### hook
+
+- Windows x86-64: unchanged.
+- Linux, Android and macOS x86-64 (`unix.rs`): the trampoline is an anonymous mapping tried at addresses 1 MiB apart
+  out to 2 GiB on either side of the target (MAP_FIXED_NOREPLACE on Linux, a hint elsewhere), written read-write, then
+  made read-execute. Linux patches through a read-write-execute window, so other code in the same pages keeps running.
+  macOS keeps W^X: the pages go read-write (through a copy-on-write `mach_vm_protect` when __TEXT's maximum protection
+  forbids it), then read-execute, so nothing may run in those pages during the write. Either way they end read-execute,
+  whatever they were before. x86 needs no cache flush.
+- macOS with the hardened runtime also needs `com.apple.security.cs.allow-unsigned-executable-memory` for the
+  trampoline and `com.apple.security.cs.disable-executable-page-protection` to patch signed code.
+- AArch64: `hook::aarch64` plans the 16-byte `LDR X16, #8; BR X16; address` patch and relocates the four instructions it
+  covers (B, BL, B.cond, CBZ, CBNZ, TBZ, TBNZ, ADR, ADRP and literal loads rewritten to absolute forms through X16 or
+  X17), tested on hand-encoded code. No backend installs it: that still needs an instruction cache flush, MAP_JIT and
+  `pthread_jit_write_protect_np` on Apple silicon, and a way past code signing on iOS. `Hook::install` returns
+  `Error::Unsupported` there.
+
+The unix backend type-checks for Linux and macOS but has only run in CI, where `tests/install.rs` hooks a hand-written
+function on Linux x86-64.

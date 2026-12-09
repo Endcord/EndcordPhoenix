@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use crate::StrRef;
-use crate::pe::{Function, Image};
+use crate::image::{Function, Image};
 use crate::xref::XrefIndex;
 
 /// One manifest per build family, kept as JSON next to the loader.

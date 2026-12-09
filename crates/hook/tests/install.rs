@@ -1,20 +1,41 @@
 //! Hooks hand-assembled functions in executable memory of this process and runs them.
-#![cfg(windows)]
+#![cfg(any(windows, all(unix, target_arch = "x86_64")))]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use endcord_hook::{Error, Hook};
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
 
-type Add = unsafe extern "C" fn(u64, u64) -> u64;
+/// The functions below take their arguments in rcx and rdx, as Windows passes them
+type Add = unsafe extern "win64" fn(u64, u64) -> u64;
 
 /// Executable memory holding `code`
+#[cfg(windows)]
 fn executable(code: &[u8]) -> &'static [u8] {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
     assert!(code.len() <= 0x1000);
     // SAFETY: a fresh read-write-execute page, checked non-null, that `code` fits in. It is never freed, so the slice can be 'static.
     unsafe {
         let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
         assert!(!page.is_null());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
+        std::slice::from_raw_parts(page, code.len())
+    }
+}
+
+/// Executable memory holding `code`
+#[cfg(unix)]
+fn executable(code: &[u8]) -> &'static [u8] {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn mmap(address: *mut c_void, length: usize, protection: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    }
+    // PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS
+    let anonymous = if cfg!(any(target_os = "linux", target_os = "android")) { 0x20 } else { 0x1000 };
+    assert!(code.len() <= 0x1000);
+    // SAFETY: a fresh read-write-execute mapping, checked, that `code` fits in. It is never unmapped, so the slice can be 'static.
+    unsafe {
+        let page = mmap(std::ptr::null_mut(), 0x1000, 7, 2 | anonymous, -1, 0) as *mut u8;
+        assert!(!page.is_null() && page as usize != usize::MAX);
         std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
         std::slice::from_raw_parts(page, code.len())
     }
@@ -37,7 +58,7 @@ fn add_plus_thousand() -> &'static [u8] {
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
-unsafe extern "C" fn doubled(a: u64, b: u64) -> u64 {
+unsafe extern "win64" fn doubled(a: u64, b: u64) -> u64 {
     // SAFETY: the test stores the trampoline of the hooked `add_plus_thousand`, an Add, before any call can reach this detour.
     unsafe {
         let original: Add = std::mem::transmute(ORIGINAL.load(Ordering::SeqCst));

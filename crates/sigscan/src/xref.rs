@@ -1,11 +1,11 @@
-//! A one-pass index of every RIP-relative load and `call rel32` in code, grouped by target, so locators resolve by
+//! A one-pass index of every PC-relative reference and direct call in code, grouped by target, so locators resolve by
 //! binary search instead of rescanning code. It decodes exactly like `Image::references_to` and `Image::calls_to`, so
 //! both agree on every target.
 
 use std::collections::BTreeSet;
 
-use crate::pe::{Function, Image, Section};
-use crate::{RIP_OPCODES, StrRef, loads_immediate_near};
+use crate::image::{Arch, Function, Image, Section};
+use crate::{RIP_OPCODES, StrRef, aarch64, length_near};
 
 /// A RIP-relative load or lea of a target: the instruction's first byte and the RVA just past its displacement, so the
 /// immediate-near check in `functions_using_str` still has the span.
@@ -16,7 +16,7 @@ struct Ref {
     end: u32,
 }
 
-/// A `call rel32` and where it is
+/// A direct call and where it is
 #[derive(Clone, Copy)]
 struct Call {
     target: u32,
@@ -36,7 +36,12 @@ impl XrefIndex {
         let mut refs = Vec::new();
         let mut calls = Vec::new();
         for section in image.sections.iter().filter(|section| section.is_code()) {
-            scan(section, &mut refs, &mut calls);
+            match image.arch() {
+                Arch::X86_64 => scan(section, &mut refs, &mut calls),
+                Arch::Aarch64 => {
+                    aarch64::scan(section, |site, end, target| refs.push(Ref { target, site, end }), |site, target| calls.push(Call { target, site }))
+                }
+            }
         }
         refs.sort_unstable_by_key(|entry| (entry.target, entry.site));
         calls.sort_unstable_by_key(|entry| (entry.target, entry.site));
@@ -63,12 +68,12 @@ impl XrefIndex {
         &self.calls[lo..hi]
     }
 
-    /// RVAs of the instructions that load or take the address of `target` RIP-relatively, in address order
+    /// RVAs of the instructions that load or take the address of `target` PC-relatively, in address order
     pub fn references_to(&self, target: u32) -> impl Iterator<Item = u32> + '_ {
         self.ref_range(target).iter().map(|entry| entry.site)
     }
 
-    /// RVAs of the `call rel32` instructions that go to `target`, in address order
+    /// RVAs of the `call rel32` (or `BL`) instructions that go to `target`, in address order
     pub fn calls_to(&self, target: u32) -> impl Iterator<Item = u32> + '_ {
         self.call_range(target).iter().map(|entry| entry.site)
     }
@@ -93,7 +98,7 @@ impl XrefIndex {
     pub fn functions_using_str(&self, image: &Image<'_>, text: &str) -> Vec<Function> {
         let Ok(length) = u32::try_from(text.len()) else { return Vec::new() };
         let sites = image.find_string(text).into_iter().flat_map(|rva| self.ref_range(rva)).filter(|entry| match span(image, entry) {
-            Some((data, start, end)) => loads_immediate_near(data, start, end, length),
+            Some((data, start, end)) => length_near(image.arch(), data, start, end, length),
             None => false,
         });
         dedup(sites.filter_map(|entry| image.function_containing(entry.site)))

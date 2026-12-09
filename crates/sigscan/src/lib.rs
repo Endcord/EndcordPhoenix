@@ -1,15 +1,19 @@
 //! Finds code in a client build without fixed offsets: by the strings it uses, the calls it makes and byte patterns
 //! with wildcards. Every lookup returns all matches, so a locator can insist on exactly one.
 
+mod aarch64;
+mod elf;
+mod image;
 mod locator;
+mod macho;
 mod pe;
 mod xref;
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub use image::{Arch, Error, Format, Function, Image, Layout, Section};
 pub use locator::{Locator, Manifest, Outcome, Resolved, ViaStub, resolve_all};
-pub use pe::{Error, Function, Image, Layout, Section};
 pub use xref::XrefIndex;
 
 /// Bytes with wildcards, written like `48 8D 05 ?? ?? ?? ??`
@@ -91,6 +95,14 @@ pub(crate) fn loads_immediate_near(data: &[u8], start: usize, end: usize, value:
     })
 }
 
+/// Whether a `&str`'s length is set as an immediate next to the reference at `start..end`, offsets in `data`
+pub(crate) fn length_near(arch: Arch, data: &[u8], start: usize, end: usize, value: u32) -> bool {
+    match arch {
+        Arch::X86_64 => loads_immediate_near(data, start, end, value),
+        Arch::Aarch64 => aarch64::moves_immediate_near(data, start, end, value),
+    }
+}
+
 /// x86-64 opcodes whose ModRM operand can be `[rip+disp32]` with nothing after the displacement
 pub(crate) const RIP_OPCODES: [&[u8]; 6] = [&[0x8d], &[0x8b], &[0x89], &[0x0f, 0x10], &[0x0f, 0x11], &[0x0f, 0x28]];
 
@@ -156,14 +168,30 @@ impl<'a> Image<'a> {
     }
 
     /// Instructions that load or take the address of `target` RIP-relatively (lea, mov, movups/movaps), as the RVA
-    /// of each instruction's first byte (its REX prefix, if it has one)
+    /// of each instruction's first byte (its REX prefix, if it has one). On AArch64: `ADRP` with the `ADD`, load or
+    /// store that completes the address, as the `ADRP`'s RVA, and `ADR` and literal loads.
     pub fn references_to(&self, target: u32) -> Vec<u32> {
         self.rip_references(target).into_iter().map(|(section, start, _)| section.rva + start as u32).collect()
     }
 
-    /// (section, start, end) of each RIP-relative reference to `target`, as offsets in the section
+    /// (section, start, end) of each PC-relative reference to `target`, as offsets in the section
     fn rip_references(&self, target: u32) -> Vec<(&Section<'_>, usize, usize)> {
         let mut found = Vec::new();
+        if self.arch == Arch::Aarch64 {
+            for section in self.code_sections() {
+                let offset = |rva: u32| (rva - section.rva) as usize;
+                aarch64::scan(
+                    section,
+                    |site, end, to| {
+                        if to == target {
+                            found.push((section, offset(site), offset(end)))
+                        }
+                    },
+                    |_, _| {},
+                );
+            }
+            return found;
+        }
         for section in self.code_sections() {
             let data = section.data;
             for at in 2..data.len().saturating_sub(3) {
@@ -185,9 +213,23 @@ impl<'a> Image<'a> {
         found
     }
 
-    /// `call rel32` instructions that go to `target`
+    /// `call rel32` instructions that go to `target`, or `BL`s on AArch64
     pub fn calls_to(&self, target: u32) -> Vec<u32> {
         let mut found = Vec::new();
+        if self.arch == Arch::Aarch64 {
+            for section in self.code_sections() {
+                aarch64::scan(
+                    section,
+                    |_, _, _| {},
+                    |site, to| {
+                        if to == target {
+                            found.push(site)
+                        }
+                    },
+                );
+            }
+            return found;
+        }
         for section in self.code_sections() {
             let data = section.data;
             for at in 0..data.len().saturating_sub(4) {
@@ -219,7 +261,7 @@ impl<'a> Image<'a> {
             .find_string(text)
             .into_iter()
             .flat_map(|rva| self.rip_references(rva))
-            .filter(|&(section, start, end)| loads_immediate_near(section.data, start, end, length))
+            .filter(|&(section, start, end)| length_near(self.arch, section.data, start, end, length))
             .filter_map(|(section, start, _)| self.function_containing(section.rva + start as u32))
             .collect();
         functions.into_iter().collect()
@@ -232,11 +274,18 @@ impl<'a> Image<'a> {
         let mut found = Vec::new();
         for section in self.sections.iter().filter(|section| !section.is_code()) {
             let data = section.data;
+            let mut fixed = self.pointers[self.pointers.partition_point(|&(at, _)| at < section.rva)..].iter().peekable();
             // Every 8-byte slot with 16 bytes from it, the last one included
             for at in (0..data.len().saturating_sub(15)).step_by(8) {
-                let address = u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes"));
+                let rva = section.rva + at as u32;
+                while fixed.next_if(|&&(fixed, _)| fixed < rva).is_some() {}
+                let address = match fixed.peek() {
+                    Some(&&(fixed, address)) if fixed == rva => address,
+                    _ => u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes")),
+                };
                 let length = u64::from_le_bytes(data[at + 8..at + 16].try_into().expect("8 bytes"));
-                if !(1..=MAX_STR).contains(&length) || address < self.image_base {
+                // Nothing points at the headers, and a PIE's unrelocated pointers are 0
+                if !(1..=MAX_STR).contains(&length) || address <= self.image_base {
                     continue;
                 }
                 let Ok(text) = u32::try_from(address - self.image_base) else { continue };
@@ -271,16 +320,20 @@ impl<'a> Image<'a> {
         functions.into_iter().collect()
     }
 
-    /// Follows `jmp rel32` thunks (incremental linking, import stubs) to the code they lead to
+    /// Follows `jmp rel32` thunks (incremental linking, import stubs) to the code they lead to, or `B` on AArch64
     pub fn through_thunks(&self, mut rva: u32) -> u32 {
         for _ in 0..8 {
-            match self.read(rva, 5) {
-                Some([0xe9, rel @ ..]) => {
-                    let rel = i32::from_le_bytes(rel.try_into().expect("4 bytes"));
-                    rva = (rva as i64 + 5 + rel as i64) as u32;
-                }
-                _ => break,
-            }
+            let next = match self.arch {
+                Arch::X86_64 => match self.read(rva, 5) {
+                    Some([0xe9, rel @ ..]) => 5 + i64::from(i32::from_le_bytes(rel.try_into().expect("4 bytes"))),
+                    _ => break,
+                },
+                Arch::Aarch64 => match self.read(rva, 4).and_then(|word| aarch64::b(u32::from_le_bytes(word.try_into().ok()?))) {
+                    Some(offset) => offset,
+                    None => break,
+                },
+            };
+            rva = (rva as i64 + next) as u32;
         }
         rva
     }
@@ -302,7 +355,7 @@ mod tests {
 
     #[test]
     fn rejects_what_isnt_an_x64_pe() {
-        assert_eq!(Image::parse(b"hello", Layout::File).err(), Some(Error::NotPe("no MZ header")));
+        assert_eq!(Image::parse(b"hello", Layout::File).err(), Some(Error::UnknownFormat));
         let mut fake = vec![0u8; 0x100];
         fake[..2].copy_from_slice(b"MZ");
         fake[0x3c] = 0x40;

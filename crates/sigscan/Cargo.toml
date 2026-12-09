@@ -1,6 +1,6 @@
 [package]
 name = "endcord-sigscan"
-description = "Finds code in a Windows x86-64 client build by strings and code shape instead of fixed offsets"
+description = "Finds code in a client build (PE, ELF or Mach-O) by strings and code shape instead of fixed offsets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
