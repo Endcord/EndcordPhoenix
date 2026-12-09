@@ -163,3 +163,30 @@ fn more_commands_make_text() {
     assert!(send(&mut engine, "5", "hello").is_some_and(|text| text.starts_with("hewwo ")));
     no_errors(&host);
 }
+
+#[test]
+fn custom_commands_are_made_used_and_deleted() {
+    let (mut engine, host) = with(&["custom-commands"]);
+    assert_eq!(send(&mut engine, "5", "/tags create hi Hello {{name=there}}!").as_deref(), Some(""), "managing tags sends nothing");
+    assert_eq!(host.toasts().last().unwrap().1, "Made /hi");
+    assert_eq!(command(&mut engine, "/hi").as_deref(), Some("Hello there!"));
+    assert_eq!(command(&mut engine, "/hi Ada").as_deref(), Some("Hello Ada!"));
+    send(&mut engine, "5", "/tags create sig line one\nline two");
+    assert_eq!(command(&mut engine, "/sig").as_deref(), Some("line one\nline two"));
+    send(&mut engine, "5", "/tags list");
+    assert_eq!(host.toasts().last().unwrap().1, "Your tags: /hi, /sig");
+    send(&mut engine, "5", "/tags delete hi");
+    assert_eq!(host.toasts().last().unwrap().1, "Deleted /hi");
+    assert_eq!(command(&mut engine, "/hi"), None, "gone");
+    send(&mut engine, "5", "/tags create bad!name x");
+    assert!(host.toasts().last().unwrap().1.starts_with("Write it as /tags create"));
+    assert!(host.stored("custom-commands", endcord_runtime::Area::Data).unwrap().contains("line one"));
+    no_errors(&host);
+
+    // The next start brings the tags back
+    let mut again = Engine::new(host.clone(), Options::default()).unwrap();
+    let source = BUILTIN.iter().find(|builtin| builtin.id == "custom-commands").unwrap().source;
+    again.load("custom-commands", source).unwrap();
+    again.start("custom-commands").unwrap();
+    assert_eq!(command(&mut again, "/sig").as_deref(), Some("line one\nline two"));
+}

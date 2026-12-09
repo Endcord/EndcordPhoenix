@@ -1,6 +1,6 @@
 # Plugins
 
-The 62 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 63 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -21,6 +21,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | none |
 | ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway, requests, net |
 | ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
+| CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests |
 | CustomProfile | `custom-profile` | Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too. | popular, Customization, Appearance | gateway, requests, net, users, clipboard, open |
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
 | EncryptedMessage | `encrypted-message` | Encrypts your messages with one of 400 techniques and decrypts the ones you receive | Privacy, Chat | gateway, requests |
@@ -175,6 +176,8 @@ Phoenix and the Electron build.
 - BypassStatus, MessageNotifier, KeywordNotify, WhosWatching and WebcamStartNotifier use Windows notifications. The
   lists Endcord fills from right-click menus are settings (comma-separated ids). WhosWatching's button also copies its
   list.
+- CustomCommands makes, lists and deletes tags with `/tags create`, `/tags list` and `/tags delete`, held back from the
+  chat, since Phoenix has no window to make them in. Answers are notifications, and there's no "only you" option.
 - EncryptedMessage replaces the chat-bar lock with the "Encrypt messages you send" switch, and the technique is a
   number. An encrypted message you receive shows its text under it (Endcord decrypts from the message menu). Your own
   shows it in a small card under it instead, since Discord puts a message's text in the edit box and an edit would send
