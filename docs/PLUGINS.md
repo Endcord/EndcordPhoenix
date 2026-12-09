@@ -90,6 +90,20 @@ What changes, plugin by plugin, is where Endcord draws into Discord's views: a m
 under a message. On Phoenix that becomes a setting, a settings button, a notification, or a small `-#` line in the
 message itself.
 
+## Optional fields
+
+Besides `name`, `description`, `authors` and `permissions`, a plugin may declare:
+
+- `minEndcord: "0.2.0"`: the oldest Endcord it runs on. An older one lists it and says why it won't start.
+- `platforms: ["windows"]`: where it runs. Left out, it runs everywhere. Most plugins need Discord's hooks, which only
+  Windows has today.
+- `conflicts: ["other-id"]`: plugins that change the same thing in a way that doesn't combine. Turning this one on
+  turns those off, and the Plugins page says so.
+- `warning: "..."`: shown on its card and page when it can surprise someone. The card also gets a RISKY tag.
+
+At runtime `ctx.platform` is `windows`, `linux`, `macos`, `android` or `ios`, and `ctx.endcordVersion` is the running
+Endcord's version.
+
 ## Permissions
 
 A plugin lists in `definePlugin({ permissions: [...] })` what it reaches beyond its own settings and storage. A call it
