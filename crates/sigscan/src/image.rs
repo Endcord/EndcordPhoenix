@@ -2,36 +2,60 @@
 
 use std::fmt;
 
-use crate::pe;
+use crate::{elf, pe};
 
 pub(crate) const SCN_CODE: u32 = 0x20;
+pub(crate) const SCN_INITIALIZED: u32 = 0x40;
 pub(crate) const SCN_EXECUTE: u32 = 0x2000_0000;
+pub(crate) const SCN_READ: u32 = 0x4000_0000;
 pub(crate) const SCN_WRITE: u32 = 0x8000_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// The bytes don't start like a PE, ELF or Mach-O image
+    UnknownFormat,
     NotPe(&'static str),
+    /// An ELF or Mach-O image that isn't one this crate reads
+    Malformed(&'static str),
     Truncated(&'static str),
     NotX64(u16),
+    /// ELF `e_machine` or Mach-O `cputype` other than x86-64 and AArch64
+    UnsupportedMachine(u32),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::UnknownFormat => write!(f, "not a PE, ELF or Mach-O image"),
             Error::NotPe(what) => write!(f, "not a PE image: {what}"),
+            Error::Malformed(what) => write!(f, "unreadable image: {what}"),
             Error::Truncated(what) => write!(f, "the image ends inside its {what}"),
             Error::NotX64(machine) => write!(f, "machine {machine:#x} isn't x86-64"),
+            Error::UnsupportedMachine(machine) => write!(f, "machine {machine:#x} is neither x86-64 nor AArch64"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
-/// File: section data sits at PointerToRawData. Mapped: the loader already put it at its RVA.
+/// File: the bytes of the file on disk. Mapped: the image as the OS loader laid it out, starting at its lowest address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     File,
     Mapped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Pe,
+    Elf,
+    MachO,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arch {
+    X86_64,
+    Aarch64,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +63,7 @@ pub struct Section<'a> {
     pub name: String,
     pub rva: u32,
     pub data: &'a [u8],
+    /// PE section flags. ELF and Mach-O sections get the equivalent code, read and write bits.
     pub characteristics: u32,
 }
 
@@ -57,7 +82,16 @@ impl Section<'_> {
     }
 }
 
-/// A function's first chunk, from the exception table
+/// PE-style flags for a section that is executable, writable or neither
+pub(crate) fn characteristics(execute: bool, write: bool) -> u32 {
+    match (execute, write) {
+        (true, _) => SCN_CODE | SCN_EXECUTE | SCN_READ,
+        (false, true) => SCN_INITIALIZED | SCN_READ | SCN_WRITE,
+        (false, false) => SCN_INITIALIZED | SCN_READ,
+    }
+}
+
+/// A function's first chunk, from the exception table (PE), the unwind tables (ELF) or the function starts (Mach-O)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Function {
     pub begin: u32,
@@ -66,7 +100,7 @@ pub struct Function {
     pub guessed: bool,
 }
 
-/// A function table entry, sorted by `begin`
+/// A function table entry, sorted by `begin`. `unwind` is PE's unwind info, 0 elsewhere.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RuntimeFunction {
     pub begin: u32,
@@ -74,10 +108,14 @@ pub(crate) struct RuntimeFunction {
     pub unwind: u32,
 }
 
+/// An executable image. RVAs are offsets from `image_base`: PE's ImageBase, the lowest ELF PT_LOAD page, or Mach-O's
+/// __TEXT vmaddr. A mapped ELF or Mach-O image's base is the address of its bytes, as a mapped PE's header says.
 pub struct Image<'a> {
     pub image_base: u64,
     pub sections: Vec<Section<'a>>,
     pub(crate) functions: Vec<RuntimeFunction>,
+    pub(crate) format: Format,
+    pub(crate) arch: Arch,
 }
 
 pub(crate) fn u16_at(bytes: &[u8], at: usize, what: &'static str) -> Result<u16, Error> {
@@ -88,9 +126,95 @@ pub(crate) fn u32_at(bytes: &[u8], at: usize, what: &'static str) -> Result<u32,
     bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(Error::Truncated(what))
 }
 
+pub(crate) fn u64_at(bytes: &[u8], at: usize, what: &'static str) -> Result<u64, Error> {
+    bytes.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes"))).ok_or(Error::Truncated(what))
+}
+
+/// Little-endian reads that move along a byte slice
+pub(crate) struct Cursor<'a> {
+    pub data: &'a [u8],
+    pub at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Cursor { data, at: 0 }
+    }
+
+    pub fn bytes(&mut self, length: usize) -> Option<&'a [u8]> {
+        let bytes = self.data.get(self.at..self.at.checked_add(length)?)?;
+        self.at += length;
+        Some(bytes)
+    }
+
+    pub fn u8(&mut self) -> Option<u8> {
+        Some(self.bytes(1)?[0])
+    }
+
+    pub fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.bytes(2)?.try_into().ok()?))
+    }
+
+    pub fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.bytes(4)?.try_into().ok()?))
+    }
+
+    pub fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
+    }
+
+    pub fn uleb(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.u8()?;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    pub fn sleb(&mut self) -> Option<i64> {
+        let mut value = 0i64;
+        for shift in (0..64).step_by(7) {
+            let byte = self.u8()?;
+            value |= i64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                if shift < 57 && byte & 0x40 != 0 {
+                    value |= -1i64 << (shift + 7);
+                }
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// Up to the next NUL, which is skipped
+    pub fn cstr(&mut self) -> Option<&'a [u8]> {
+        let length = self.data.get(self.at..)?.iter().position(|&byte| byte == 0)?;
+        let text = self.bytes(length)?;
+        self.at += 1;
+        Some(text)
+    }
+}
+
 impl<'a> Image<'a> {
+    /// Reads a PE32+ or 64-bit little-endian ELF image, telling them apart by their magic
     pub fn parse(bytes: &'a [u8], layout: Layout) -> Result<Self, Error> {
-        pe::parse(bytes, layout)
+        match bytes.get(..4) {
+            Some([b'M', b'Z', ..]) => pe::parse(bytes, layout),
+            Some(b"\x7fELF") => elf::parse(bytes, layout),
+            _ => Err(Error::UnknownFormat),
+        }
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    pub fn arch(&self) -> Arch {
+        self.arch
     }
 
     /// `length` bytes at `rva`, if one section holds them all
@@ -98,6 +222,12 @@ impl<'a> Image<'a> {
         let section = self.sections.iter().find(|section| section.contains(rva))?;
         let at = (rva - section.rva) as usize;
         section.data.get(at..at + length)
+    }
+
+    /// The bytes from `rva` to the end of its section
+    pub(crate) fn tail(&self, rva: u32) -> Option<&'a [u8]> {
+        let section = self.sections.iter().find(|section| section.contains(rva))?;
+        Some(&section.data[(rva - section.rva) as usize..])
     }
 
     pub fn function_count(&self) -> usize {
@@ -112,7 +242,7 @@ impl<'a> Image<'a> {
         };
         // Chained unwind info points at the parent entry; bounded so a malformed table can't loop
         for _ in 0..32 {
-            match pe::chained_parent(self, entry.unwind) {
+            match pe::chained_parent(self, entry) {
                 Some(parent) => entry = parent,
                 None => break,
             }
@@ -123,6 +253,9 @@ impl<'a> Image<'a> {
     /// Between two table entries. Compilers start functions 16-byte aligned after a `ret` or int3 (0xCC) padding, so
     /// the leaf begins at the last such boundary before `rva` and ends at the first `ret` that reaches one after it.
     fn leaf_containing(&self, rva: u32, next: usize) -> Option<Function> {
+        if self.arch != Arch::X86_64 {
+            return None;
+        }
         let section = self.sections.iter().find(|section| section.is_code() && section.contains(rva))?;
         let section_end = section.rva + section.data.len() as u32;
         let floor = next.checked_sub(1).map_or(section.rva, |at| self.functions[at].end).max(section.rva);

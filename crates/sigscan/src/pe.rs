@@ -1,6 +1,6 @@
 //! Just enough PE32+ to find sections and function bounds, from a file on disk or an image mapped in memory.
 
-use crate::image::{Error, Image, Layout, RuntimeFunction, Section, u16_at, u32_at};
+use crate::image::{Arch, Error, Format, Image, Layout, RuntimeFunction, Section, u16_at, u32_at};
 
 const UNW_FLAG_CHAININFO: u8 = 0x4;
 
@@ -45,7 +45,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         sections.push(Section { name, rva, data, characteristics });
     }
 
-    let mut image = Image { image_base, sections, functions: Vec::new() };
+    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::Pe, arch: Arch::X86_64 };
     if directories > 3 {
         let exception_rva = u32_at(bytes, optional + 112 + 3 * 8, "data directories")?;
         let exception_size = u32_at(bytes, optional + 112 + 3 * 8 + 4, "data directories")? as usize;
@@ -66,13 +66,16 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
 }
 
 /// The entry a chunk's unwind info chains to, if it does
-pub(crate) fn chained_parent(image: &Image<'_>, unwind: u32) -> Option<RuntimeFunction> {
-    let header = image.read(unwind, 4)?;
+pub(crate) fn chained_parent(image: &Image<'_>, entry: RuntimeFunction) -> Option<RuntimeFunction> {
+    if image.format != Format::Pe {
+        return None;
+    }
+    let header = image.read(entry.unwind, 4)?;
     if (header[0] >> 3) & UNW_FLAG_CHAININFO == 0 {
         return None;
     }
     let codes = (header[2] as u32 + 1) & !1;
-    let parent = image.read(unwind + 4 + codes * 2, 12)?;
+    let parent = image.read(entry.unwind + 4 + codes * 2, 12)?;
     Some(RuntimeFunction {
         begin: u32::from_le_bytes(parent[0..4].try_into().ok()?),
         end: u32::from_le_bytes(parent[4..8].try_into().ok()?),

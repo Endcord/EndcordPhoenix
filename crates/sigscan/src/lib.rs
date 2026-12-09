@@ -1,6 +1,7 @@
 //! Finds code in a client build without fixed offsets: by the strings it uses, the calls it makes and byte patterns
 //! with wildcards. Every lookup returns all matches, so a locator can insist on exactly one.
 
+mod elf;
 mod image;
 mod locator;
 mod pe;
@@ -9,7 +10,7 @@ mod xref;
 use std::collections::BTreeSet;
 use std::fmt;
 
-pub use image::{Error, Function, Image, Layout, Section};
+pub use image::{Arch, Error, Format, Function, Image, Layout, Section};
 pub use locator::{Locator, Manifest, Outcome, Resolved, ViaStub, resolve_all};
 pub use xref::XrefIndex;
 
@@ -303,7 +304,7 @@ mod tests {
 
     #[test]
     fn rejects_what_isnt_an_x64_pe() {
-        assert_eq!(Image::parse(b"hello", Layout::File).err(), Some(Error::NotPe("no MZ header")));
+        assert_eq!(Image::parse(b"hello", Layout::File).err(), Some(Error::UnknownFormat));
         let mut fake = vec![0u8; 0x100];
         fake[..2].copy_from_slice(b"MZ");
         fake[0x3c] = 0x40;
