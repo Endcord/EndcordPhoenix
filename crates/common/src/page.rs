@@ -1395,6 +1395,32 @@ fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
     Some(Block::Section(section))
 }
 
+/// A plugin that logs this many errors is listed as having trouble
+const TROUBLE_ERRORS: u32 = 5;
+
+/// Plugins that didn't load or start, or keep failing, and what went wrong
+fn health_block(status: Option<&Status>) -> Option<Block> {
+    let troubled: Vec<String> = status?
+        .plugins
+        .iter()
+        .filter_map(|plugin| match &plugin.error {
+            Some(error) => Some(format!("{} didn't start ({})", plugin.name, error.trim_start_matches(&format!("{}: ", plugin.id)))),
+            None if plugin.errors >= TROUBLE_ERRORS => Some(format!("{} logged {} errors", plugin.name, plugin.errors)),
+            None => None,
+        })
+        .collect();
+    if troubled.is_empty() {
+        return None;
+    }
+    let mut section = Section::new("");
+    section.items.push(Item::Warning {
+        title: if troubled.len() == 1 { "A plugin has trouble".into() } else { format!("{} plugins have trouble", troubled.len()) },
+        text: troubled.join(". "),
+        button: button("Open log", Action::Open(Place::Log)),
+    });
+    Some(Block::Section(section))
+}
+
 fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let config = Config::load(paths);
     let status = Status::load(paths);
@@ -1432,6 +1458,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
 
     let mut blocks: Vec<Block> = guard_block(paths, status.as_ref()).into_iter().collect();
+    blocks.extend(health_block(status.as_ref()));
     blocks.extend([Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)]);
     Page { header, blocks }
 }
@@ -2234,7 +2261,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{BUILTIN, DiscordBuild, HookStatus};
+    use crate::{BUILTIN, DiscordBuild, HookStatus, PluginStatus};
 
     fn scratch(name: &str) -> Paths {
         let root = std::env::temp_dir().join(format!("endcord-page-{name}-{}", std::process::id()));
@@ -2634,6 +2661,37 @@ mod tests {
         assert_eq!((title.as_str(), button.label.as_str(), button.action), ("Crash in Endcord", "Dismiss", Action::TurnBackOn));
         act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap();
         assert_eq!(card(&paths), None);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn plugins_that_failed_or_keep_failing_are_listed() {
+        let paths = scratch("health");
+        let plugin = |id: &str, name: &str, error: Option<&str>, errors: u32| PluginStatus {
+            id: id.into(),
+            name: name.into(),
+            running: error.is_none(),
+            error: error.map(str::to_owned),
+            errors,
+        };
+        let warnings = |paths: &Paths| -> Vec<(String, String)> {
+            let page = build(paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+            page.blocks
+                .iter()
+                .filter_map(|block| if let Block::Section(section) = block { Some(section) } else { None })
+                .flat_map(|section| section.items.iter())
+                .filter_map(|item| if let Item::Warning { title, text, .. } = item { Some((title.clone(), text.clone())) } else { None })
+                .collect()
+        };
+        let fine = vec![plugin("a", "Alpha", None, 0), plugin("b", "Beta", None, 2)];
+        Status { plugins: fine, ..Status::default() }.save(&paths).unwrap();
+        assert!(warnings(&paths).is_empty(), "a couple of errors is no trouble");
+        let troubled = vec![plugin("a", "Alpha", Some("a: start took longer than 1000 ms"), 1), plugin("b", "Beta", None, 9)];
+        Status { plugins: troubled, ..Status::default() }.save(&paths).unwrap();
+        assert_eq!(
+            warnings(&paths),
+            [("2 plugins have trouble".to_owned(), "Alpha didn't start (start took longer than 1000 ms). Beta logged 9 errors".to_owned())]
+        );
         _ = fs::remove_dir_all(&paths.root);
     }
 

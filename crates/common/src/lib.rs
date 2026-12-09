@@ -354,6 +354,8 @@ pub struct PluginStatus {
     pub name: String,
     pub running: bool,
     pub error: Option<String>,
+    /// Errors it logged since Discord started
+    pub errors: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -251,7 +251,7 @@ impl Plugins {
     pub fn statuses(&self) -> Vec<PluginStatus> {
         self.known
             .iter()
-            .map(|(id, known)| PluginStatus { id: id.clone(), name: known.name.clone(), running: known.running, error: known.error.clone() })
+            .map(|(id, known)| PluginStatus { id: id.clone(), name: known.name.clone(), running: known.running, error: known.error.clone(), errors: 0 })
             .collect()
     }
 }

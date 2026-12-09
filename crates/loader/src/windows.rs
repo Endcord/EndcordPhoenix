@@ -484,7 +484,12 @@ fn watch() {
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let counters = loader.stats.snapshot();
             let counters_changed = counters != status.counters;
-            if changed || (ticks.is_multiple_of(5) && counters_changed) {
+            let mut statuses = statuses;
+            for plugin in &mut statuses {
+                plugin.errors = loader.host.errors(&plugin.id);
+            }
+            let errors_changed = statuses.iter().zip(&status.plugins).any(|(now, was)| now.errors != was.errors);
+            if changed || (ticks.is_multiple_of(5) && (counters_changed || errors_changed)) {
                 if counters_changed {
                     loader.log.info(&format!(
                         "gateway: {} frames, {} events to plugins, {} replaced, {} dropped",

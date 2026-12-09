@@ -15,11 +15,17 @@ pub struct PhoenixHost {
     me: RwLock<Option<String>>,
     /// Plugin display names, used as notification titles
     names: RwLock<HashMap<String, String>>,
+    /// Errors each plugin logged since start, for the Endcord page's health card
+    errors: RwLock<HashMap<String, u32>>,
 }
 
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
-        Self { paths, log, me: RwLock::default(), names: RwLock::default() }
+        Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default() }
+    }
+
+    pub fn errors(&self, plugin: &str) -> u32 {
+        self.errors.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(plugin).copied().unwrap_or(0)
     }
 
     pub fn set_names(&self, names: impl IntoIterator<Item = (String, String)>) {
@@ -41,6 +47,9 @@ impl PhoenixHost {
 
 impl Host for PhoenixHost {
     fn log(&self, plugin: &str, level: Level, message: &str) {
+        if level == Level::Error {
+            *self.errors.write().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(plugin.to_owned()).or_default() += 1;
+        }
         self.log.write(plugin, level, message);
     }
 
