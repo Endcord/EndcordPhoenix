@@ -976,7 +976,7 @@ pub fn diagnostics(paths: &Paths) -> String {
             for tripped in &status.tripped {
                 line(format!("  turned off after a crash: {}", tripped.id));
             }
-            let mut slow: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.millis >= SLOW_START_MS).collect();
+            let mut slow: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.running && plugin.millis >= SLOW_START_MS).collect();
             slow.sort_by_key(|plugin| std::cmp::Reverse(plugin.millis));
             if !slow.is_empty() {
                 let listed: Vec<String> = slow.iter().take(5).map(|plugin| format!("{} {} ms", plugin.id, plugin.millis)).collect();

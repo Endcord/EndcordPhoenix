@@ -31,7 +31,8 @@ struct Known {
     loaded: bool,
     running: bool,
     error: Option<String>,
-    /// How long its last load and start took
+    /// How long its last load took, and its last load and start together
+    load_millis: u32,
     millis: u32,
     /// The settings file as last applied, and its values
     settings_text: Option<String>,
@@ -158,6 +159,7 @@ impl Plugins {
                         loaded: true,
                         running: false,
                         error: None,
+                        load_millis,
                         millis: load_millis,
                         applied: values(settings_text.as_deref()),
                         settings_text,
@@ -178,6 +180,7 @@ impl Plugins {
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
+                            load_millis,
                             millis: load_millis,
                             settings_text,
                             applied: Map::new(),
@@ -201,7 +204,7 @@ impl Plugins {
             if wanted && !known.running {
                 let starting = std::time::Instant::now();
                 let started = engine.start(id.clone());
-                known.millis = known.millis.saturating_add(u32::try_from(starting.elapsed().as_millis()).unwrap_or(u32::MAX));
+                known.millis = known.load_millis.saturating_add(u32::try_from(starting.elapsed().as_millis()).unwrap_or(u32::MAX));
                 match started {
                     Ok(()) => {
                         known.running = true;
