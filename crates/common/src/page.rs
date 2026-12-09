@@ -270,6 +270,8 @@ pub enum Action {
     TurnBackOn,
     /// Install the plugin whose link is on the clipboard
     InstallFromLink,
+    /// Put back the snapshot taken at this time
+    RestoreSnapshot(u64),
     /// Save the plugins that are on now as a new profile
     SaveProfile,
     /// Turn on exactly the plugins of this profile
@@ -930,6 +932,9 @@ fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
 }
 
+/// Snapshots listed on the Endcord page, newest first
+const SNAPSHOTS_SHOWN: usize = 5;
+
 fn ago(millis: u64) -> String {
     let minutes = now_millis().saturating_sub(millis) / 60_000;
     match minutes {
@@ -1505,6 +1510,16 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
 
     let mut trouble = Section::new("Troubleshooting");
     trouble.button("Safe mode", "Restarts Discord without Endcord", button("Restart", Action::Relaunch { plain: true }));
+    for snapshot in crate::snapshot::list(paths).into_iter().take(SNAPSHOTS_SHOWN) {
+        let kind = match snapshot.kind.as_str() {
+            "daily" => "Daily",
+            "profile" => "Before switching profiles",
+            "restore" => "Before restoring",
+            _ => "Saved",
+        };
+        let on = plural(snapshot.plugins_on(), "plugin", "plugins");
+        trouble.button(format!("{kind}, {}", ago(snapshot.at)), format!("Settings and {on} on"), button("Restore", Action::RestoreSnapshot(snapshot.at)));
+    }
 
     let mut about = Section::new("About");
     about.button("Endcord server", "Help, news and CustomProfile sharing", Button { label: "Join".into(), action: Action::Open(Place::Server), primary: true });
@@ -1977,7 +1992,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             config.plugin_profiles.insert(name, on);
             config.save(paths).map(|()| None)
         }
+        Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
         Action::UseProfile(name) if on => {
+            _ = crate::snapshot::take(paths, "profile", now_millis());
             let mut config = Config::load(paths);
             let Some(wanted) = config.plugin_profiles.get(name).cloned() else { return Ok(None) };
             let ids: Vec<String> = config.plugins.keys().cloned().chain(wanted.iter().cloned()).collect();
@@ -2100,6 +2117,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::ClearCache
         | Action::TurnBackOn
         | Action::InstallFromLink
+        | Action::RestoreSnapshot(_)
         | Action::SaveProfile
         | Action::UseProfile(_)
         | Action::ForgetProfile(_)
@@ -2785,6 +2803,29 @@ mod tests {
         assert!(notes(&paths)[0].ends_with("tested with this Endcord"));
         with("00000000-00000000-00000000").save(&paths).unwrap();
         assert!(notes(&paths)[0].contains("endcord-check"));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn snapshots_are_listed_and_restored_from_the_endcord_page() {
+        let paths = scratch("snapshots-page");
+        tab::set_plugin(&paths, "a", true).unwrap();
+        let at = crate::snapshot::take(&paths, "daily", now_millis() - 3_600_000).unwrap();
+        tab::set_plugin(&paths, "a", false).unwrap();
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+        let restore = page
+            .blocks
+            .iter()
+            .filter_map(|block| if let Block::Section(section) = block { Some(section) } else { None })
+            .flat_map(|section| section.items.iter())
+            .find_map(|item| match item {
+                Item::Button { label, description, button } if label == "Daily, 1 h ago" => Some((description.clone(), button.action.clone())),
+                _ => None,
+            })
+            .expect("the snapshot's row");
+        assert_eq!(restore, ("Settings and 1 plugin on".to_owned(), Action::RestoreSnapshot(at)));
+        act(&paths, &restore.1, true, &mut View::default()).unwrap();
+        assert!(Config::load(&paths).enabled("a"));
         _ = fs::remove_dir_all(&paths.root);
     }
 

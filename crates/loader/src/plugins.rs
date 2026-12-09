@@ -87,6 +87,8 @@ fn apply_settings(id: &str, known: &mut Known, fresh: Map<String, Value>, engine
 
 impl Plugins {
     pub fn new(paths: Paths) -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        endcord_common::snapshot::daily(&paths, now);
         Self { paths, known: BTreeMap::new(), started: Vec::new() }
     }
 
