@@ -69,6 +69,8 @@ struct Segment {
     vmaddr: u64,
     fileoff: u64,
     filesize: u64,
+    /// The initial protection, VM_PROT_*
+    protection: u32,
 }
 
 pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
@@ -94,15 +96,13 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
                 for index in 0..sections {
                     headers.push((segments.len(), body.get(72 + index * 80..72 + (index + 1) * 80).ok_or(Error::Truncated("section headers"))?));
                 }
-                segments.push((
-                    Segment {
-                        name,
-                        vmaddr: u64_at(body, 24, "segment command")?,
-                        fileoff: u64_at(body, 40, "segment command")?,
-                        filesize: u64_at(body, 48, "segment command")?,
-                    },
-                    u32_at(body, 60, "segment command")?,
-                ));
+                segments.push(Segment {
+                    name,
+                    vmaddr: u64_at(body, 24, "segment command")?,
+                    fileoff: u64_at(body, 40, "segment command")?,
+                    filesize: u64_at(body, 48, "segment command")?,
+                    protection: u32_at(body, 60, "segment command")?,
+                });
             }
             LC_FUNCTION_STARTS => function_starts = Some((u32_at(body, 8, "function starts")?, u32_at(body, 12, "function starts")?)),
             LC_DYLD_CHAINED_FIXUPS => chained = Some((u32_at(body, 8, "chained fixups")?, u32_at(body, 12, "chained fixups")?)),
@@ -111,8 +111,8 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         at += length;
     }
 
-    let text = segments.iter().find(|(segment, _)| segment.name.starts_with(b"__TEXT\0")).ok_or(Error::Malformed("no __TEXT segment"))?;
-    let base = text.0.vmaddr;
+    let text = segments.iter().find(|segment| segment.name.starts_with(b"__TEXT\0")).ok_or(Error::Malformed("no __TEXT segment"))?;
+    let base = text.vmaddr;
     let rva = |address: u64| address.checked_sub(base).and_then(|offset| u32::try_from(offset).ok());
 
     let mut sections = Vec::with_capacity(headers.len());
@@ -131,7 +131,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         let data = data.ok_or(Error::Truncated("section data"))?;
         let name = format!("{},{}", name(&header[16..32]), name(&header[..16]));
         let code = flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
-        sections.push(Section { name, rva: at, data, characteristics: characteristics(code, segments[segment].1 & VM_PROT_WRITE != 0) });
+        sections.push(Section { name, rva: at, data, characteristics: characteristics(code, segments[segment].protection & VM_PROT_WRITE != 0) });
     }
 
     // Linkedit data is addressed by file offset, which a mapped image has to find through its segment
@@ -139,7 +139,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         Layout::File => range(bytes, offset.into(), size.into()),
         Layout::Mapped => {
             let offset = u64::from(offset);
-            let (segment, _) = segments.iter().find(|(segment, _)| offset >= segment.fileoff && offset - segment.fileoff < segment.filesize)?;
+            let segment = segments.iter().find(|segment| offset >= segment.fileoff && offset - segment.fileoff < segment.filesize)?;
             range(bytes, rva(segment.vmaddr)? as u64 + offset - segment.fileoff, size.into())
         }
     };
