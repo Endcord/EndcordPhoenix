@@ -87,28 +87,29 @@ pub(crate) fn scan(section: &Section<'_>, mut reference: impl FnMut(u32, u32, u3
         } else if word & 0x9f00_0000 == 0x9000_0000 {
             let register = word & 31;
             let page = (pc & !0xfff) + (adr_immediate(word) << 12);
+            // Each address once, however many loads use it
+            let mut seen = Vec::new();
             for (next, &later) in words.iter().enumerate().skip(index + 1).take(PAIR_WINDOW) {
-                let end = rva(next) as u32 + 4;
-                if let Some((rd, rn, offset)) = add(later)
-                    && rn == register
-                {
-                    if let Some(to) = target(page + offset) {
-                        reference(pc as u32, end, to);
+                // The offset into the page, and whether the instruction also overwrites the register
+                let completes = match (add(later), load_store(later)) {
+                    (Some((rd, rn, offset)), _) if rn == register => Some((offset, rd == register)),
+                    (_, Some((rt, rn, offset, load))) if rn == register => Some((offset, load && rt == register)),
+                    _ => None,
+                };
+                match completes {
+                    Some((offset, overwrites)) => {
+                        if let Some(to) = target(page + offset)
+                            && !seen.contains(&to)
+                        {
+                            seen.push(to);
+                            reference(pc as u32, rva(next) as u32 + 4, to);
+                        }
+                        if overwrites {
+                            break;
+                        }
                     }
-                    if rd == register {
-                        break;
-                    }
-                } else if let Some((rt, rn, offset, load)) = load_store(later)
-                    && rn == register
-                {
-                    if let Some(to) = target(page + offset) {
-                        reference(pc as u32, end, to);
-                    }
-                    if load && rt == register {
-                        break;
-                    }
-                } else if branches(later) || writes(later, register) {
-                    break;
+                    None if branches(later) || writes(later, register) => break,
+                    None => {}
                 }
             }
         }

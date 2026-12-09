@@ -149,3 +149,22 @@ fn a_relocated_str_leads_to_the_function_that_loads_it() {
     assert_eq!(image.functions_in_file(&table, "llo"), [SECOND]);
     assert_eq!(XrefIndex::build(&image).functions_in_file(&image, &table, "llo"), [SECOND]);
 }
+
+#[test]
+fn one_adrp_used_twice_for_the_same_address_is_one_reference() {
+    let mut code = Code(Vec::new());
+    code.push(|pc| adrp(8, pc, DATA));
+    code.push(|_| ldr(0, 8, 16));
+    code.push(|_| ldr(1, 8, 16));
+    code.push(|_| ldr(2, 8, 24));
+    code.push(|_| RET);
+    let mut elf = Elf::new(EM_AARCH64);
+    elf.text = code.0.iter().flat_map(|word| word.to_le_bytes()).collect();
+    elf.data = vec![0; 32];
+    elf.functions = vec![(0, 20)];
+    let bytes = elf.file();
+    let image = Image::parse(&bytes, Layout::File).unwrap();
+    assert_eq!(image.references_to(DATA + 16), [TEXT]);
+    assert_eq!(image.references_to(DATA + 24), [TEXT]);
+    assert_eq!(XrefIndex::build(&image).reference_count(), 2);
+}
