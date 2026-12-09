@@ -161,6 +161,13 @@ fn main() -> ExitCode {
                 Ok(None) => {}
                 Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
             }
+            // For the Updater page's Safety section: do the files the last update put in still match?
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+            if let Some(integrity) = endcord_common::update::check_installed(&paths, &install, now)
+                && let Some(file) = integrity.changed
+            {
+                eprintln!("{file} changed after the update to {} put it in", integrity.version);
+            }
         }
     }
     let Some(dll) = dll.or_else(bundled_dll) else {

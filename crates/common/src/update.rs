@@ -293,6 +293,16 @@ impl Paths {
         self.updates().join("previous")
     }
 
+    /// The SHA-256 of each file the last update put in
+    pub fn installed(&self) -> PathBuf {
+        self.updates().join("installed.json")
+    }
+
+    /// The last check of the installed files against [`Paths::installed`]
+    pub fn integrity(&self) -> PathBuf {
+        self.updates().join("integrity.json")
+    }
+
     /// The last update check, so the in-Discord Updater page can show it
     pub fn update_check(&self) -> PathBuf {
         self.updates().join("check.json")
@@ -372,7 +382,12 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
         return Ok(None);
     }
     keep_previous(paths, install, current, &staged.version, &staged.files)?;
+    let hashes: BTreeMap<String, String> =
+        staged.files.iter().filter_map(|file| Some((file.clone(), sha256::hex(&fs::read(paths.staged().join(file)).ok()?)))).collect();
     put_in_place(&paths.staged(), install, &staged.files)?;
+    if let Ok(json) = serde_json::to_vec_pretty(&Installed { version: staged.version.clone(), files: hashes }) {
+        _ = write_atomic(&paths.installed(), &json);
+    }
     for file in RETIRED {
         _ = fs::remove_file(install.join(file));
     }
@@ -442,11 +457,52 @@ pub fn sums_version(text: &str) -> Option<&str> {
     text.lines().find_map(|line| line.trim().strip_prefix("version ")).map(str::trim)
 }
 
+/// What [`apply_staged`] put in: the version and each file's SHA-256, as checked against the release's sums
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installed {
+    pub version: String,
+    pub files: BTreeMap<String, String>,
+}
+
+/// The last check of the installed files, for the Updater page's Safety section
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Integrity {
+    pub version: String,
+    /// Unix milliseconds
+    pub checked_at: u64,
+    /// The first file that no longer matches, or None when every one does
+    pub changed: Option<String>,
+}
+
+/// Hashes the files the last update put in and records whether they still match. None when no update put them in.
+pub fn check_installed(paths: &Paths, install: &Path, now: u64) -> Option<Integrity> {
+    let installed: Installed = serde_json::from_slice(&fs::read(paths.installed()).ok()?).ok()?;
+    let changed = installed
+        .files
+        .iter()
+        .find(|(file, hash)| fs::read(install.join(file)).ok().is_none_or(|bytes| sha256::hex(&bytes) != **hash))
+        .map(|(file, _)| file.clone());
+    let integrity = Integrity { version: installed.version, checked_at: now, changed };
+    if let Ok(json) = serde_json::to_vec_pretty(&integrity) {
+        _ = write_atomic(&paths.integrity(), &json);
+    }
+    Some(integrity)
+}
+
+pub fn integrity(paths: &Paths) -> Option<Integrity> {
+    serde_json::from_slice(&fs::read(paths.integrity()).ok()?).ok()
+}
+
 /// Puts back the version the last update replaced. Returns it.
 pub fn roll_back(paths: &Paths, install: &Path) -> io::Result<Option<String>> {
     let Some(previous) = previous(paths) else { return Ok(None) };
     put_in_place(&paths.previous(), install, &previous.files)?;
     _ = fs::remove_dir_all(paths.previous());
+    // What's installed now didn't come from the last update
+    _ = fs::remove_file(paths.installed());
+    _ = fs::remove_file(paths.integrity());
     _ = fs::remove_dir_all(paths.staged());
     // The last check offered the version gone back from; the next start checks afresh
     _ = fs::remove_file(paths.update_check());
@@ -641,6 +697,12 @@ mod tests {
         apply_staged(&paths, &install, "0.1.0").unwrap();
         assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.2.0 dll");
         assert_eq!(previous(&paths).unwrap().version, "0.1.0");
+        assert_eq!(previous(&paths).unwrap().replaced_by.as_deref(), Some("0.2.0"));
+        assert_eq!(check_installed(&paths, &install, 5).unwrap().changed, None, "the files match what the update put in");
+        fs::write(install.join("endcord-launch.exe"), b"something else").unwrap();
+        assert_eq!(check_installed(&paths, &install, 6).unwrap().changed.as_deref(), Some("endcord-launch.exe"));
+        assert_eq!(integrity(&paths).unwrap().checked_at, 6);
+        fs::write(install.join("endcord-launch.exe"), b"0.2.0 launcher").unwrap();
         fs::write(paths.update_check(), b"{}").unwrap();
         assert_eq!(roll_back(&paths, &install).unwrap().as_deref(), Some("0.1.0"));
         assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.1.0 dll");
@@ -648,6 +710,7 @@ mod tests {
         assert!(previous(&paths).is_none(), "once");
         assert_eq!(roll_back(&paths, &install).unwrap(), None);
         assert!(!paths.update_check().exists(), "the check that offered it is gone");
+        assert!(check_installed(&paths, &install, 7).is_none() && integrity(&paths).is_none(), "what's in now didn't come from an update");
         _ = fs::remove_dir_all(&paths.root);
     }
 

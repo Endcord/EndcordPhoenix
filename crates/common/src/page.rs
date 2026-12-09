@@ -1988,7 +1988,31 @@ fn updater(paths: &Paths, version: &str) -> Page {
             button("Go back", Action::RollBack),
         );
     }
-    Page { header, blocks: vec![Block::Section(updates)] }
+    Page { header, blocks: vec![Block::Section(updates), Block::Section(safety(paths, version))] }
+}
+
+/// What protects updates, each from a check that ran. None reads as passed before it has (Electron Endcord's ADR 0005).
+fn safety(paths: &Paths, version: &str) -> Section {
+    let mut section = Section::new("Safety");
+    section.note(if update::SIGNING_KEYS.is_empty() {
+        "Signature: waiting. No release key is set up yet, so updates are checked against the release's SHA256SUMS only".to_owned()
+    } else {
+        "Signature: every update must be signed with Endcord's release key, or nothing is installed".to_owned()
+    });
+    section.note(match update::integrity(paths).filter(|integrity| integrity.version.trim_start_matches('v') == version.trim_start_matches('v')) {
+        Some(integrity) => match integrity.changed {
+            None => format!("Installed files: checked, they match the v{} release ({})", version.trim_start_matches('v'), ago(integrity.checked_at)),
+            Some(file) => format!("Installed files: failed. {file} changed after the update put it in. Reinstall Endcord"),
+        },
+        None => "Installed files: waiting. They're checked from the first update on".to_owned(),
+    });
+    section.note(match update::previous(paths) {
+        Some(previous) => {
+            format!("Going back: v{} is kept, by the button above or on its own if an update never starts", previous.version.trim_start_matches('v'))
+        }
+        None => "Going back: waiting. The first update keeps the version it replaces".to_owned(),
+    });
+    section
 }
 
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
@@ -3101,6 +3125,18 @@ mod tests {
             warnings(&paths),
             [("2 plugins have trouble".to_owned(), "Alpha didn't start (start took longer than 1000 ms). Beta logged 9 errors".to_owned())]
         );
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_safety_section_waits_until_a_check_has_run() {
+        let paths = scratch("safety");
+        let page = build(&paths, "updates", &Catalog::new(), "0.1.0", &View::default());
+        let notes: Vec<&str> = page.notes().collect();
+        assert!(notes.iter().any(|note| note.starts_with("Signature: waiting")), "{notes:?}");
+        assert!(notes.iter().any(|note| note.starts_with("Installed files: waiting")));
+        assert!(notes.iter().any(|note| note.starts_with("Going back: waiting")));
+        assert!(!notes.iter().any(|note| note.contains(": checked")), "nothing reads as passed before a check ran");
         _ = fs::remove_dir_all(&paths.root);
     }
 
