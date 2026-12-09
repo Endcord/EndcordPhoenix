@@ -25,9 +25,9 @@ time, and Endcord keeps running on the web client.
 
 | Path | What |
 |---|---|
-| `crates/runtime` | The plugin engine: QuickJS, one context per plugin, time and memory limits, the `endcord` API, and `StandIn`, a fake client for tests |
-| `crates/sigscan` | Finds code in a client build by the strings it uses and the calls it makes, never by fixed offsets. `cargo run --release --example anchors -- <exe> <text>...` reports what a locator would match |
-| `crates/hook` | x86-64 inline hooks for Windows. A function's first instructions move to a trampoline and a jump to the detour takes their place |
+| `crates/runtime` | The plugin engine: a QuickJS runtime per plugin with its own time and memory limits, the permissions it declares, the `endcord` API, and `StandIn`, a fake client for tests |
+| `crates/sigscan` | Finds code in a client build (PE, ELF or Mach-O; x86-64 or ARM64) by the strings it uses and the calls it makes, never by fixed offsets. `cargo run --release --example anchors -- <exe> <text>...` reports what a locator would match |
+| `crates/hook` | Inline hooks, x86-64 and ARM64, on Windows, Linux and macOS. A function's first instructions move to a trampoline and a jump to the detour takes their place |
 | `crates/loader` | `endcord.dll`, loaded into Discord. Finds its code, hooks the gateway, runs the engine and draws Endcord's settings pages |
 | `crates/launcher` | Installs updates, then starts Discord with the loader. `endcord-launch` is the CLI |
 | `crates/common` | What the loader and the launcher share: config, status, updates, the built-in plugins, and the content of Endcord's pages |
@@ -104,7 +104,9 @@ one changed, the rows open Endcord's folder instead of drawing with it. `ENDCORD
 and `ENDCORD_NATIVE_PAGE=0` keeps the pages out.
 
 If Discord crashes inside one of Endcord's hooks, that hook stays off on that Discord build from the next start, and
-the Endcord page says so with a button to turn it back on. A new Endcord version tries it again.
+the Endcord page says so with a button to turn it back on. A new Endcord version tries it again. If Discord closes
+early three starts in a row for any other reason, the next start runs with plugins off and the Endcord page names the
+ones turned on since it last stayed up.
 
 ## Releases and updates
 
