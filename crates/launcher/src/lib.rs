@@ -1,16 +1,21 @@
 //! Starts Discord Phoenix with Endcord. Discord starts suspended, `endcord.dll` goes in through a remote `LoadLibraryW`,
 //! and `endcord_init` runs before Discord's main thread does, so the hooks are in place before the gateway connects. If
 //! any step fails, Discord still resumes without Endcord.
+//! On Linux and macOS Discord starts with the loader preloaded instead, and the loader only reports (`unix.rs`).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub mod http;
+#[cfg(unix)]
+mod unix;
 pub mod updater;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(unix)]
+pub use unix::{HARDENED_RUNTIME, Preload, spawn, wait_for_status};
 #[cfg(windows)]
 pub use windows::{launch, minimize_when_shown, running, stop};
 
@@ -21,9 +26,9 @@ pub fn phoenix_exe() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-/// `endcord.dll` next to the running executable
+/// The loader (`endcord.dll`, `libendcord.so`, `libendcord.dylib`) next to the running executable
 pub fn bundled_dll() -> Option<PathBuf> {
-    let dll = std::env::current_exe().ok()?.with_file_name("endcord.dll");
+    let dll = std::env::current_exe().ok()?.with_file_name(endcord_common::LOADER_FILE);
     dll.is_file().then_some(dll)
 }
 
