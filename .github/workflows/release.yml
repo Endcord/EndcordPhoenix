@@ -1,8 +1,7 @@
 name: Release
 
-# A tag like v0.2.0 builds and publishes a release. The launcher's updater expects a version tag and an
-# endcord-phoenix-windows-x64.zip with endcord.dll, endcord-launch.exe and endcord-start.exe at its top level
-# (endcord-check.exe rides along for checking a new Discord build).
+# A tag like v0.2.0 builds and publishes a release. The launcher's updater downloads endcord.dll and the .exe files
+# one by one and checks each against SHA256SUMS. The zip holds the same files for a manual install.
 
 on:
   push:
@@ -41,9 +40,20 @@ jobs:
           }
           Copy-Item README.md, LICENSE $out
           Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
+          $files = "endcord.dll", "endcord-launch.exe", "endcord-start.exe", "endcord-check.exe" | ForEach-Object { "$out/$_" }
+          $files += "$out.zip"
+          $lines = foreach ($file in $files) { "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $file).Hash.ToLower(), (Split-Path $file -Leaf) }
+          [IO.File]::WriteAllText("SHA256SUMS", ($lines -join "`n") + "`n")
+          Copy-Item "$out/endcord.dll", "$out/endcord-launch.exe", "$out/endcord-start.exe", "$out/endcord-check.exe" .
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          files: endcord-phoenix-windows-x64.zip
+          files: |
+            endcord-phoenix-windows-x64.zip
+            endcord.dll
+            endcord-launch.exe
+            endcord-start.exe
+            endcord-check.exe
+            SHA256SUMS
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

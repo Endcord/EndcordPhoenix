@@ -2978,6 +2978,8 @@ mod tests {
             notes: None,
             page: None,
             archive: None,
+            files: Vec::new(),
+            sums: None,
             checked_at: now_millis(),
             problem: None,
         };
