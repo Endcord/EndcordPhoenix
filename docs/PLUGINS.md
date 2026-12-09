@@ -256,3 +256,15 @@ Phoenix and the Electron build.
   names, translation, and encryption against vectors made by Endcord's own EncryptedMessage.
 - `crates/loader/tests/settings_map.rs` (ignored by default, run it with `--ignored`) checks on the installed build that
   every hooked function is found by its shape: the message, voice state, profile, attachment and media loader sites.
+
+To try the plugins ported on 2026-12-10 in a live Discord, turn each on, then:
+
+- RemindMe: send `/remindme 1 m stretch`. Nothing is sent, a notification confirms it, and another says "Reminder:
+  stretch" a minute later. Quit Discord before it's due and the reminder shows at the next start.
+- CustomCommands: send `/tags create hi Hello {{name=there}}!`, then `/hi` and `/hi Ada`. `/tags list` and
+  `/tags delete hi` answer with notifications and send nothing.
+- MoreCommands: `/flipcoin`, `/morse sos`, `/smug fine`. With "Make every single message uwuified" on, every message
+  you send is uwuified.
+- Moyai: type in a channel, then have someone send 🗿 there. One boom per 🗿, up to ten.
+- PingNotifications: have someone @mention you in a channel you haven't typed in. Mute that channel and it stops.
+- PolishWording: send "dont do that". It goes out as "don't do that".
