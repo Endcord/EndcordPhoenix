@@ -9,6 +9,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "notifications",
     tags: ["Chat", "Notifications"],
+    permissions: ["gateway"],
     settings: {
         alwaysPingOnReply: { type: "boolean", default: false, description: "Always get pinged when someone replies to your messages" },
         replyPingWhitelist: { type: "string", default: "", description: "Comma-separated user IDs whose replies always ping you" },

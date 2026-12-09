@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use endcord_common::BUILTIN;
-use endcord_runtime::{Area, Engine, Level, Options, Outcome, StandIn};
+use endcord_runtime::{Area, Engine, Level, Options, Outcome, Permission, StandIn};
 use serde_json::{Value, json};
 
 fn engine_with(id: &str) -> (Engine, Arc<StandIn>) {
@@ -176,6 +176,32 @@ fn every_builtin_loads_with_a_name_and_settings() {
         let info = engine.load(builtin.id, builtin.source).unwrap_or_else(|error| panic!("{}: {error}", builtin.id));
         assert!(!info.name.is_empty() && !info.description.is_empty(), "{}", builtin.id);
         engine.start(builtin.id).unwrap_or_else(|error| panic!("{}: {error}", builtin.id));
+    }
+}
+
+/// A permission a built-in only uses on a path the busy session doesn't take would fail in Discord, not here. So each one
+/// declares exactly the permissions whose calls appear in its code.
+#[test]
+fn every_builtin_declares_the_permissions_it_uses() {
+    let calls = |permission: Permission| -> &[&str] {
+        match permission {
+            Permission::Gateway => &["ctx.gateway.on(", "ctx.gateway.intercept(", "ctx.gateway.onSend("],
+            Permission::Requests => &["ctx.http.onRequest(", "ctx.http.onResponse(", "ctx.discord.request("],
+            Permission::Net => &["ctx.net.fetch(", "ctx.net.fetchSync(", "ctx.ui.playSound("],
+            Permission::Users => &["ctx.ui.overrideUser(", "ctx.ui.image("],
+            Permission::Clipboard => &["ctx.ui.copy("],
+            Permission::Open => &["ctx.ui.open("],
+        }
+    };
+    let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
+    for builtin in BUILTIN {
+        let declared = engine.load(builtin.id, builtin.source).unwrap().permissions;
+        // Calls split over lines, like `ctx.net\n.fetch(`, read as one
+        let code: String = builtin.source.chars().filter(|c| !c.is_whitespace()).collect();
+        let used: Vec<Permission> = Permission::ALL.into_iter().filter(|&permission| calls(permission).iter().any(|call| code.contains(call))).collect();
+        let mut sorted = declared.clone();
+        sorted.sort_by_key(|permission| Permission::ALL.iter().position(|each| each == permission));
+        assert_eq!(sorted, used, "{}", builtin.id);
     }
 }
 

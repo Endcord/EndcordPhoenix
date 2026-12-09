@@ -1,0 +1,37 @@
+//! What a plugin may reach beyond its settings, storage, log, toasts, timers and commands. It lists them in
+//! `definePlugin({ permissions })`, and the engine refuses the rest.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Permission {
+    /// `gateway.on`, `gateway.intercept` and `gateway.onSend`
+    Gateway,
+    /// `http.onRequest`, `http.onResponse` and `discord.request`
+    Requests,
+    /// `net.fetch`, `net.fetchSync` and `ui.playSound`, which download from other sites
+    Net,
+    /// `ui.overrideUser` and `ui.image`
+    Users,
+    /// `ui.copy`
+    Clipboard,
+    /// `ui.open`
+    Open,
+}
+
+impl Permission {
+    pub const ALL: [Permission; 6] = [Permission::Gateway, Permission::Requests, Permission::Net, Permission::Users, Permission::Clipboard, Permission::Open];
+
+    /// As a plugin writes it
+    pub fn name(self) -> &'static str {
+        match self {
+            Permission::Gateway => "gateway",
+            Permission::Requests => "requests",
+            Permission::Net => "net",
+            Permission::Users => "users",
+            Permission::Clipboard => "clipboard",
+            Permission::Open => "open",
+        }
+    }
+}

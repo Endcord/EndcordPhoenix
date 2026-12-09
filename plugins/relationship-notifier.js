@@ -19,6 +19,7 @@ export default definePlugin({
     version: "2.0.0",
     category: "social",
     tags: ["popular", "Friends", "Notifications"],
+    permissions: ["gateway"],
     settings: {
         offlineRemovals: { type: "boolean", default: true, description: "On startup, notify about removals while Discord was closed" },
         friends: { type: "boolean", default: true, description: "Notify when a friend removes you" },

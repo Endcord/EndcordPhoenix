@@ -103,6 +103,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat"],
+    permissions: ["gateway", "requests"],
     settings: {
         encrypt: { type: "boolean", default: false, description: "Encrypt messages you send" },
         technique: { type: "number", default: 0, min: 0, max: 399, description: "Encryption technique (0-399)" },

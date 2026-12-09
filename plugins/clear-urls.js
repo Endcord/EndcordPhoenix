@@ -11,6 +11,7 @@ export default definePlugin({
     version: "3.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
+    permissions: ["gateway", "requests", "net"],
     settings: {
         cleanReceived: { type: "boolean", default: true, description: "Also clean links in messages you receive" },
         params: {

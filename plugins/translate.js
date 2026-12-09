@@ -22,6 +22,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
+    permissions: ["gateway", "requests", "net", "clipboard"],
     settings: {
         receivedInput: { type: "string", default: "auto", description: "Language incoming messages are translated from" },
         receivedOutput: { type: "string", default: "en", description: "Language incoming messages are translated to" },

@@ -12,6 +12,7 @@ use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object
 use serde::{Deserialize, Serialize};
 
 use crate::host::{ApiRequest, Area, Host, Level};
+use crate::permission::Permission;
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// URL, URLSearchParams, atob and btoa, which QuickJS doesn't have and Endcord's plugins use
@@ -86,6 +87,9 @@ pub struct PluginInfo {
     /// Toggling it needs a Discord restart
     #[serde(default, rename = "restartNeeded")]
     pub restart_needed: bool,
+    /// What it declared it reaches; the rest of the API throws for it
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
 }
 
 fn default_category() -> String {
@@ -411,7 +415,7 @@ impl Engine {
             return Err(Error::AlreadyLoaded(id.into()));
         }
         let subscriptions: Rc<RefCell<Subscriptions>> = Rc::default();
-        let (_, meta) = self.instantiate(id, source, &subscriptions, "load")?;
+        let (_, meta) = self.instantiate(id, source, &subscriptions, &[], "load")?;
         let mut info: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
         info.id = id.into();
         self.plugins.push(Plugin { info: info.clone(), source: source.into(), vm: None, subscriptions });
@@ -419,11 +423,18 @@ impl Engine {
     }
 
     /// A new runtime with the prelude, the plugin's module evaluated and its definition registered. Returns the definition
-    /// as JSON.
-    fn instantiate(&self, id: &str, source: &str, subscriptions: &Rc<RefCell<Subscriptions>>, during: &str) -> Result<(Vm, String), Error> {
+    /// as JSON. `granted` is what it declared when it loaded, so a module that declares more the second time gets no more.
+    fn instantiate(
+        &self,
+        id: &str,
+        source: &str,
+        subscriptions: &Rc<RefCell<Subscriptions>>,
+        granted: &[Permission],
+        during: &str,
+    ) -> Result<(Vm, String), Error> {
         let vm = Vm::new(&self.options)?;
         vm.context.with(|ctx| {
-            self.bridge(&ctx, id, subscriptions, &vm.deadline)?;
+            self.bridge(&ctx, id, subscriptions, granted, &vm.deadline)?;
             ctx.eval::<(), _>(WEB).catch(&ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
@@ -447,7 +458,7 @@ impl Engine {
         if plugin.running() {
             return Ok(());
         }
-        let (vm, _) = self.instantiate(id, &plugin.source, &plugin.subscriptions, "start")?;
+        let (vm, _) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start")?;
         let started =
             self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("start")?.call::<_, ()>((id,))));
         self.plugins[index].vm = Some(vm);
@@ -492,7 +503,7 @@ impl Engine {
             Some(vm) => self.timed(id, vm, self.options.budget, call),
             // A stopped plugin has no runtime, so a short-lived one checks and saves the value
             None => {
-                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), "setting")?;
+                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), &[], "setting")?;
                 self.timed(id, &vm, self.options.budget, call)
             }
         };
@@ -654,9 +665,18 @@ impl Engine {
         self.plugins.iter().position(|plugin| plugin.info.id == id).ok_or_else(|| Error::UnknownPlugin(id.into()))
     }
 
-    /// The `__native` object the prelude takes for this plugin
-    fn bridge<'js>(&self, ctx: &Ctx<'js>, id: &str, subscriptions: &Rc<RefCell<Subscriptions>>, deadline: &Rc<Cell<Option<Instant>>>) -> Result<(), Error> {
+    /// The `__native` object the prelude takes for this plugin. What needs a permission is checked here, where plugin
+    /// code can't reach.
+    fn bridge<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        id: &str,
+        subscriptions: &Rc<RefCell<Subscriptions>>,
+        granted: &[Permission],
+        deadline: &Rc<Cell<Option<Instant>>>,
+    ) -> Result<(), Error> {
         let native = Object::new(ctx.clone())?;
+        let granted: Rc<[Permission]> = granted.into();
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("log", Function::new(ctx.clone(), move |level: String, message: String| host.log(&plugin, Level::parse(&level), &message))?)?;
@@ -680,20 +700,29 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("toast", Function::new(ctx.clone(), move |text: String| host.toast(&plugin, &text))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
             "api",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<String> {
+                check(&ctx, &allowed, Permission::Requests, "discord.request")?;
                 let request: ApiRequest = serde_json::from_str(&json).map_err(|error| Exception::throw_type(&ctx, &format!("discord.request: {error}")))?;
                 let response = host.api(&plugin, &request).map_err(|message| Exception::throw_message(&ctx, &message))?;
                 serde_json::to_string(&response).map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
             })?,
         )?;
 
-        let (watched, wants) = (subscriptions.clone(), self.wants.clone());
+        let (watched, wants, allowed) = (subscriptions.clone(), self.wants.clone(), granted.clone());
         native.set(
             "subscribe",
-            Function::new(ctx.clone(), move |kind: String, name: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, kind: String, name: String| -> rquickjs::Result<()> {
+                let (permission, api) = match kind.as_str() {
+                    "on" => (Permission::Gateway, "gateway.on"),
+                    "intercept" if name.starts_with("@send:") => (Permission::Gateway, "gateway.onSend"),
+                    "intercept" => (Permission::Gateway, "gateway.intercept"),
+                    "response" => (Permission::Requests, "http.onResponse"),
+                    _ => (Permission::Requests, "http.onRequest"),
+                };
+                check(&ctx, &allowed, permission, api)?;
                 wants.add(&kind, &name);
                 let mut subscriptions = watched.borrow_mut();
                 match kind.as_str() {
@@ -704,6 +733,7 @@ impl Engine {
                     "slow" => subscriptions.slow = true,
                     _ => {}
                 }
+                Ok(())
             })?,
         )?;
 
@@ -744,35 +774,63 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("pet", Function::new(ctx.clone(), move |json: String| host.pet(&plugin, &json))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("copy", Function::new(ctx.clone(), move |text: String| host.copy(&plugin, &text))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "copy",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::Clipboard, "ui.copy")?;
+                host.copy(&plugin, &text);
+                Ok(())
+            })?,
+        )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("open", Function::new(ctx.clone(), move |url: String| host.open(&plugin, &url))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "open",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::Open, "ui.open")?;
+                host.open(&plugin, &url);
+                Ok(())
+            })?,
+        )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("sound", Function::new(ctx.clone(), move |url: String, volume: f64| host.play_sound(&plugin, &url, volume))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "sound",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String, volume: f64| -> rquickjs::Result<bool> {
+                check(&ctx, &allowed, Permission::Net, "ui.playSound")?;
+                Ok(host.play_sound(&plugin, &url, volume))
+            })?,
+        )?;
 
         let host = self.host.clone();
         native.set("currentChannel", Function::new(ctx.clone(), move || host.current_channel())?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("fetch", Function::new(ctx.clone(), move |request: u32, json: String| host.fetch(&plugin, request, &json))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "fetch",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, request: u32, json: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::Net, "net.fetch")?;
+                host.fetch(&plugin, request, &json);
+                Ok(())
+            })?,
+        )?;
         // Numbers unique across every plugin and every load, so an answer to a request made before a reload never
         // resolves one made after it
         native.set("fetchId", Function::new(ctx.clone(), || NEXT_FETCH.fetch_add(1, Ordering::Relaxed))?)?;
 
-        let (host, plugin, deadline) = (self.host.clone(), id.to_owned(), deadline.clone());
+        let (host, plugin, deadline, allowed) = (self.host.clone(), id.to_owned(), deadline.clone(), granted.clone());
         native.set(
             "fetchNow",
-            Function::new(ctx.clone(), move |json: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<String> {
+                check(&ctx, &allowed, Permission::Net, "net.fetchSync")?;
                 // Waiting for the answer doesn't count against the plugin's budget
                 let asked = Instant::now();
                 let answer = host.fetch_now(&plugin, &json);
                 if let Some(until) = deadline.get() {
                     deadline.set(Some(until + asked.elapsed()));
                 }
-                answer
+                Ok(answer)
             })?,
         )?;
 
@@ -782,14 +840,26 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| host.block_key(&plugin, &key, on))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("override", Function::new(ctx.clone(), move |user: String, fields: String| host.override_user(&plugin, &user, &fields))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "override",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, user: String, fields: String| -> rquickjs::Result<u32> {
+                check(&ctx, &allowed, Permission::Users, "ui.overrideUser")?;
+                Ok(host.override_user(&plugin, &user, &fields))
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("unoverride", Function::new(ctx.clone(), move |handle: u32| host.unoverride(&plugin, handle))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("image", Function::new(ctx.clone(), move |url: String| host.image(&plugin, &url))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted);
+        native.set(
+            "image",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String| -> rquickjs::Result<Option<String>> {
+                check(&ctx, &allowed, Permission::Users, "ui.image")?;
+                Ok(host.image(&plugin, &url))
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("unimage", Function::new(ctx.clone(), move || host.unimage(&plugin))?)?;
@@ -800,4 +870,12 @@ impl Engine {
         ctx.globals().set("__native", native)?;
         Ok(())
     }
+}
+
+/// Throws unless the plugin declared `permission`
+fn check(ctx: &Ctx<'_>, granted: &[Permission], permission: Permission, api: &str) -> rquickjs::Result<()> {
+    if granted.contains(&permission) {
+        return Ok(());
+    }
+    Err(Exception::throw_message(ctx, &format!("{api} needs \"{}\" in the plugin's permissions", permission.name())))
 }

@@ -8,6 +8,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "filters",
     tags: ["Accessibility", "Chat"],
+    permissions: ["gateway"],
     settings: {
         applyToIgnoredUsers: { type: "boolean", default: true, description: "Also hide messages from ignored users" }
     },

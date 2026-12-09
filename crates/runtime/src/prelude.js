@@ -25,6 +25,9 @@
     globalThis.console = Object.freeze({ log: log.info, info: log.info, debug: log.info, warn: log.warn, error: log.error });
     globalThis.definePlugin = definition => definition;
 
+    // As in permission.rs. The engine enforces them; this only names a mistake early.
+    const PERMISSIONS = ["gateway", "requests", "net", "users", "clipboard", "open"];
+
     // What ctx.gateway.retype returns. Only the prelude can make one, so a plugin can't forge the marker.
     const retyped = new WeakSet();
     const RETYPE = "\u0001";
@@ -133,22 +136,23 @@
                 keys: () => Object.keys(store())
             }),
             gateway: Object.freeze({
+                // The engine is asked first, so a call it refuses leaves nothing registered
                 on: (type, listener) => {
-                    const dispose = addTo(running("gateway.on").on, String(type), listener);
+                    const hooked = running("gateway.on");
                     native.subscribe("on", String(type));
-                    return dispose;
+                    return addTo(hooked.on, String(type), listener);
                 },
                 intercept: (type, handler) => {
-                    const dispose = addTo(running("gateway.intercept").intercept, String(type), handler);
+                    const hooked = running("gateway.intercept");
                     native.subscribe("intercept", String(type));
-                    return dispose;
+                    return addTo(hooked.intercept, String(type), handler);
                 },
                 // What Discord sends: Endcord's own events under "@send:"
                 onSend: (type, handler) => {
+                    const hooked = running("gateway.onSend");
                     const name = `@send:${String(type)}`;
-                    const dispose = addTo(running("gateway.onSend").intercept, name, handler);
                     native.subscribe("intercept", name);
-                    return dispose;
+                    return addTo(hooked.intercept, name, handler);
                 },
                 retype: (type, payload) => {
                     const name = String(type);
@@ -161,16 +165,18 @@
             }),
             http: Object.freeze({
                 onRequest: (route, handler) => {
-                    const dispose = add(running("http.onRequest").request, { match: matcher(route), handler });
+                    const hooked = running("http.onRequest");
+                    const match = matcher(route);
                     native.subscribe("request", "");
                     // { slow: true }: the handler fetches something first, so the client waits a little longer
                     if (route && route.slow === true) native.subscribe("slow", "");
-                    return dispose;
+                    return add(hooked.request, { match, handler });
                 },
                 onResponse: (route, handler) => {
-                    const dispose = add(running("http.onResponse").response, { match: matcher(route), handler });
+                    const hooked = running("http.onResponse");
+                    const match = matcher(route);
                     native.subscribe("response", "");
-                    return dispose;
+                    return add(hooked.response, { match, handler });
                 }
             }),
             commands: Object.freeze({
@@ -220,13 +226,13 @@
                 fetch: (url, init = {}) => new Promise((resolve, reject) => {
                     running("net.fetch");
                     const id = native.fetchId();
-                    fetching.set(id, { resolve, reject });
                     native.fetch(id, JSON.stringify({
                         url: String(url),
                         method: String(init.method ?? "GET"),
                         headers: Object.entries(init.headers ?? {}).map(([name, value]) => [String(name), String(value)]),
                         body: init.body === undefined || init.body === null ? null : String(init.body)
                     }));
+                    fetching.set(id, { resolve, reject });
                 })
             }),
             ui: Object.freeze({
@@ -301,6 +307,11 @@
             for (const key of ["name", "description"]) {
                 if (typeof exported[key] !== "string" || !exported[key]) throw new TypeError(`definePlugin needs a ${key}`);
             }
+            const permissions = exported.permissions ?? [];
+            if (!Array.isArray(permissions)) throw new TypeError("definePlugin's permissions must be a list of names");
+            for (const name of permissions) {
+                if (!PERMISSIONS.includes(name)) throw new TypeError(`${name} isn't a permission. They are ${PERMISSIONS.join(", ")}`);
+            }
             definition = exported;
             schema = exported.settings ?? {};
             // A broken hand-edited settings file leaves every setting at its default instead of failing the load. A
@@ -324,7 +335,8 @@
                 warning: typeof exported.warning === "string" && exported.warning ? exported.warning : null,
                 settings: schema,
                 actions: exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {},
-                restartNeeded: exported.restartNeeded === true
+                restartNeeded: exported.restartNeeded === true,
+                permissions: [...new Set(permissions)]
             });
         },
         start(id) {

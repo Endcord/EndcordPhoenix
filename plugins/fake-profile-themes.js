@@ -41,6 +41,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance", "Customization"],
+    permissions: ["requests", "clipboard"],
     // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
     settings: {

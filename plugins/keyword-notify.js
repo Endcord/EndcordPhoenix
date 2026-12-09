@@ -9,6 +9,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Chat"],
+    permissions: ["gateway", "clipboard"],
     settings: {
         keywords: { type: "string", default: "", description: "Keywords or regular expressions, separated by commas" },
         regex: { type: "boolean", default: false, description: "Read each one as a regular expression" },

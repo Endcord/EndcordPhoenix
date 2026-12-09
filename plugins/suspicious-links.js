@@ -188,6 +188,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat"],
+    permissions: ["gateway"],
     start(ctx) {
         const cache = new Map();
         const warn = message => {

@@ -10,6 +10,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
+    permissions: ["gateway", "net"],
     settings: {
         users: { type: "string", default: "", description: "User IDs to alert about, separated by commas" },
         volume: { type: "number", default: 100, min: 0, max: 100, description: "Alarm volume" },

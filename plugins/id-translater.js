@@ -7,6 +7,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
+    permissions: ["gateway"],
     settings: {
         translateUserIds: { type: "boolean", default: true, description: "Convert user IDs to clickable @ mentions" },
         translateChannelIds: { type: "boolean", default: true, description: "Convert channel IDs to clickable # references" },

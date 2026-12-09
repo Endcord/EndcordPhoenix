@@ -12,6 +12,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
+    permissions: ["gateway"],
     settings: {
         anonymiseByDefault: { type: "boolean", default: true, description: "Anonymize the names of files you send" },
         method: {

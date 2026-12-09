@@ -10,6 +10,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Appearance"],
+    permissions: ["gateway"],
     start(ctx) {
         const nsfw = new Set();
         // Threads take their parent channel's age restriction

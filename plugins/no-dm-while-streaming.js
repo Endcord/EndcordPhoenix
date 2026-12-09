@@ -10,6 +10,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Notifications"],
+    permissions: ["gateway"],
     settings: {
         summary: { type: "boolean", default: true, description: "Show how many DMs came in when you stop streaming" }
     },

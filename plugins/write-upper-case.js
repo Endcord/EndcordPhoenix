@@ -5,6 +5,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Appearance", "Customization", "Chat"],
+    permissions: ["requests"],
     settings: {
         blockedWords: { type: "string", default: "http, https, ok", description: "Words not to capitalize, separated by commas" }
     },

@@ -1558,6 +1558,7 @@ export default definePlugin({
     version: "2.0.0",
     category: "social",
     tags: ["popular", "Customization", "Appearance"],
+    permissions: ["gateway", "requests", "net", "users", "clipboard", "open"],
     restartNeeded: true,
     settings: {
         showOthers: { type: "boolean", default: true, description: "Show other Endcord users' custom profiles", order: -2 },

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use endcord_runtime::{ApiResponse, Area, Engine, EngineThread, Error, Level, Options, Outcome, StandIn};
+use endcord_runtime::{ApiResponse, Area, Engine, EngineThread, Error, Level, Options, Outcome, Permission, StandIn};
 use serde_json::{Value, json};
 
 fn engine() -> (Engine, Arc<StandIn>) {
@@ -9,11 +9,17 @@ fn engine() -> (Engine, Arc<StandIn>) {
     (Engine::new(host.clone(), Options::default()).unwrap(), host)
 }
 
-/// A plugin module around a start() body
+/// A plugin module around a start() body, with every permission
 fn plugin(start: &str) -> String {
+    let every: Vec<&str> = Permission::ALL.iter().map(|permission| permission.name()).collect();
+    permitted(&serde_json::to_string(&every).unwrap(), start)
+}
+
+/// A plugin module declaring `permissions` (a JS expression) around a start() body
+fn permitted(permissions: &str, start: &str) -> String {
     format!(
         r#"export default definePlugin({{
-            name: "Test", description: "test plugin", authors: [{{ name: "rootpoi" }}],
+            name: "Test", description: "test plugin", authors: [{{ name: "rootpoi" }}], permissions: {permissions},
             start(ctx) {{ {start} }}
         }});"#
     )
@@ -302,6 +308,106 @@ fn stopping_a_plugin_frees_its_runtime() {
 }
 
 #[test]
+fn undeclared_apis_throw_naming_their_permission() {
+    let (mut engine, host) = engine();
+    // Patching built-ins first doesn't help: the engine checks, outside JavaScript
+    let source = r#"
+        Array.prototype.includes = () => true;
+        Set.prototype.has = () => true;
+        export default definePlugin({
+            name: "Bare", description: "no permissions", authors: [],
+            start(ctx) {
+                const attempts = {
+                    "gateway.on": () => ctx.gateway.on("A", () => {}),
+                    "gateway.intercept": () => ctx.gateway.intercept("A", () => {}),
+                    "gateway.onSend": () => ctx.gateway.onSend("ATTACHMENT", () => {}),
+                    "http.onRequest": () => ctx.http.onRequest("/x", () => {}),
+                    "http.onResponse": () => ctx.http.onResponse("/x", () => {}),
+                    "net.fetchSync": () => ctx.net.fetchSync("https://example.com"),
+                    "ui.playSound": () => ctx.ui.playSound("https://example.com/a.mp3"),
+                    "ui.overrideUser": () => ctx.ui.overrideUser("1", { username: "x" }),
+                    "ui.image": () => ctx.ui.image("https://example.com/a.png"),
+                    "ui.copy": () => ctx.ui.copy("x"),
+                    "ui.open": () => ctx.ui.open("https://example.com")
+                };
+                const refused = {};
+                for (const [api, attempt] of Object.entries(attempts)) {
+                    try { attempt(); } catch (error) { refused[api] = error.message; }
+                }
+                ctx.storage.set("refused", refused);
+                ctx.net.fetch("https://example.com").catch(error => ctx.storage.set("net.fetch", error.message));
+                ctx.discord.request({ path: "/users/@me" }).catch(error => ctx.storage.set("discord.request", error.message));
+                ctx.ui.toast("free");
+                setTimeout(() => {}, 1000);
+                ctx.commands.register({ name: "free", description: "", execute: () => "yes" });
+            }
+        });"#;
+    let info = engine.load("bare", source).unwrap();
+    assert!(info.permissions.is_empty());
+    engine.start("bare").unwrap();
+
+    let stored: Value = serde_json::from_str(&host.stored("bare", Area::Data).unwrap()).unwrap();
+    let expected = [
+        ("gateway.on", "gateway"),
+        ("gateway.intercept", "gateway"),
+        ("gateway.onSend", "gateway"),
+        ("http.onRequest", "requests"),
+        ("http.onResponse", "requests"),
+        ("net.fetchSync", "net"),
+        ("ui.playSound", "net"),
+        ("ui.overrideUser", "users"),
+        ("ui.image", "users"),
+        ("ui.copy", "clipboard"),
+        ("ui.open", "open"),
+    ];
+    for (api, permission) in expected {
+        assert_eq!(stored["refused"][api], format!("{api} needs \"{permission}\" in the plugin's permissions"));
+    }
+    assert_eq!(stored["net.fetch"], "net.fetch needs \"net\" in the plugin's permissions");
+    assert_eq!(stored["discord.request"], "discord.request needs \"requests\" in the plugin's permissions");
+
+    let wants = engine.wants();
+    assert!(!wants.event("A") && !wants.event("@send:ATTACHMENT") && !wants.requests() && !wants.responses(), "nothing refused was registered");
+    assert_eq!(engine.gateway("A", "{}"), Outcome::Pass);
+    assert!(host.fetches().is_empty() && host.api_calls().is_empty() && host.sounds().is_empty());
+    assert!(host.copied().is_empty() && host.opened().is_empty() && host.overrides().is_empty() && host.images().is_empty());
+    assert_eq!((host.toasts().len(), engine.commands().len(), engine.next_timer().is_some()), (1, 1, true), "what needs no permission works");
+}
+
+#[test]
+fn declared_permissions_open_only_their_apis() {
+    let (mut engine, host) = engine();
+    let source = permitted(
+        r#"["clipboard", "gateway", "clipboard"]"#,
+        r#"ctx.ui.copy("hi"); ctx.gateway.on("A", () => ctx.ui.copy("seen"));
+           try { ctx.ui.open("https://example.com"); } catch (error) { ctx.storage.set("open", error.message); }"#,
+    );
+    let info = engine.load("p", &source).unwrap();
+    assert_eq!(info.permissions, [Permission::Clipboard, Permission::Gateway], "listed once each");
+    engine.start("p").unwrap();
+    engine.gateway("A", "{}");
+    assert_eq!(host.copied(), ["hi", "seen"]);
+    assert_eq!(host.stored("p", Area::Data).as_deref(), Some(r#"{"open":"ui.open needs \"open\" in the plugin's permissions"}"#));
+    assert!(host.opened().is_empty());
+}
+
+#[test]
+fn permissions_must_be_known_names_and_are_fixed_when_loaded() {
+    let (mut engine, host) = engine();
+    let error = engine.load("typo", &permitted(r#"["gatway"]"#, "")).unwrap_err().to_string();
+    assert!(error.contains("gatway isn't a permission. They are gateway, requests, net, users, clipboard, open"), "{error}");
+    assert!(engine.load("text", &permitted(r#""net""#, "")).unwrap_err().to_string().contains("must be a list"));
+
+    // A module that declares more by the time it starts still gets what it showed when it loaded
+    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() + 300;
+    let shifty = permitted(&format!(r#"Date.now() > {later} ? ["clipboard"] : []"#), r#"ctx.ui.copy("x");"#);
+    assert!(engine.load("shifty", &shifty).unwrap().permissions.is_empty());
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(engine.start("shifty").unwrap_err().to_string().contains("ui.copy needs \"clipboard\""));
+    assert!(host.copied().is_empty());
+}
+
+#[test]
 fn plugins_cant_see_or_break_each_other_or_the_engine() {
     let (mut engine, host) = engine();
     running(&mut engine, "a", r#"globalThis.secret = "a's";"#);
@@ -351,7 +457,7 @@ fn stopping_removes_every_hook_and_restarting_brings_them_back() {
 fn a_throwing_stop_still_removes_the_hooks() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({
-        name: "Bad stop", description: "x", authors: [],
+        name: "Bad stop", description: "x", authors: [], permissions: ["gateway"],
         start(ctx) { ctx.gateway.intercept("A", () => null); },
         stop() { throw new Error("nope"); }
     });"#;

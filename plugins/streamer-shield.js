@@ -5,6 +5,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
+    permissions: ["gateway"],
     settings: {
         dms: { type: "boolean", default: true, description: "Hide direct messages while streaming" },
         servers: { type: "boolean", default: false, description: "Hide server messages while streaming" },
