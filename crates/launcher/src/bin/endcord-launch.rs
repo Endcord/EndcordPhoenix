@@ -121,7 +121,12 @@ fn main() -> ExitCode {
                     println!("went back to Endcord {version}; {} won't be installed again, and automatic updates are off", env!("CARGO_PKG_VERSION"));
                 }
                 Ok(None) => println!("there's no earlier version to go back to"),
-                Err(error) => eprintln!("couldn't go back: {error}"),
+                Err(error) => {
+                    eprintln!("couldn't go back: {error}");
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+                    let problem = format!("Couldn't go back to the previous version: {error}");
+                    _ = endcord_common::update::report_problem(&paths, env!("CARGO_PKG_VERSION"), problem, now);
+                }
             }
         } else {
             if !no_update {

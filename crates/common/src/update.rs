@@ -427,6 +427,25 @@ pub fn save_check(paths: &Paths, check: &Check) -> io::Result<()> {
     write_atomic(&paths.update_check(), &serde_json::to_vec_pretty(check).map_err(io::Error::other)?)
 }
 
+/// Leaves `problem` where the Updater page shows it. The launcher runs windowless from Discord, so nobody reads what
+/// it prints.
+pub fn report_problem(paths: &Paths, current: &str, problem: String, now: u64) -> io::Result<()> {
+    let check = Check {
+        current: current.to_owned(),
+        latest: None,
+        available: false,
+        notes: None,
+        page: None,
+        archive: None,
+        files: Vec::new(),
+        sums: None,
+        skipped: None,
+        checked_at: now,
+        problem: Some(problem),
+    };
+    save_check(paths, &check)
+}
+
 pub fn load_check(paths: &Paths) -> Option<Check> {
     serde_json::from_slice(&fs::read(paths.update_check()).ok()?).ok()
 }
@@ -660,6 +679,16 @@ mod tests {
         let check = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip"]), 9);
         save_check(&paths, &check).unwrap();
         assert_eq!(load_check(&paths), Some(check));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_reported_problem_is_on_the_updater_page() {
+        let paths = scratch("problem");
+        report_problem(&paths, "0.2.0", "Couldn't go back to the previous version: denied".into(), 9).unwrap();
+        let check = load_check(&paths).unwrap();
+        assert_eq!(check.problem.as_deref(), Some("Couldn't go back to the previous version: denied"));
+        assert!(!check.available, "nothing is offered with it");
         _ = fs::remove_dir_all(&paths.root);
     }
 }

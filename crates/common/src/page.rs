@@ -1901,7 +1901,7 @@ fn updater(paths: &Paths, version: &str) -> Page {
         Some(check) if check.available && check.latest.as_deref().is_some_and(|latest| update::is_newer(latest, version)) => {
             line(format!("{} is ready to install", check.latest.clone().unwrap_or_default()), Tone::Brand)
         }
-        Some(check) if check.problem.is_some() => line(format!("Check failed {}", ago(check.checked_at)), Tone::Bad),
+        Some(check) if check.problem.is_some() => line(format!("Failed {}", ago(check.checked_at)), Tone::Bad),
         Some(check) => line(format!("Up to date · checked {}", ago(check.checked_at)), Tone::Good),
         None => line("Not checked yet", Tone::Muted),
     };
