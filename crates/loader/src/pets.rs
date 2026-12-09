@@ -291,9 +291,10 @@ fn run(commands: Receiver<Command>) {
     let mut random = Random(seed);
     let mut next_tick = Instant::now();
     loop {
-        let mut message: MSG = unsafe { std::mem::zeroed() };
-        while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            unsafe {
+        let mut message = MSG::default();
+        // SAFETY: this thread's own queue, read into a local. Its messages go to the pet windows this thread made.
+        unsafe {
+            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
@@ -529,16 +530,16 @@ impl Cat {
 /// Discord's client area as the page, while it shows
 fn page() -> Option<Page> {
     let window = crate::window::main_window()?;
-    if unsafe { IsWindowVisible(window) } == 0 || unsafe { IsIconic(window) } != 0 {
-        return None;
-    }
-    let mut rect: RECT = unsafe { std::mem::zeroed() };
-    if unsafe { GetClientRect(window, &mut rect) } == 0 {
-        return None;
-    }
+    let mut rect = RECT::default();
     let mut origin = POINT { x: 0, y: 0 };
-    unsafe { ClientToScreen(window, &mut origin) };
-    let dpi = unsafe { GetDpiForWindow(window) };
+    // SAFETY: queries on a window handle, which fail cleanly if the window has gone. They write only our locals.
+    let dpi = unsafe {
+        if IsWindowVisible(window) == 0 || IsIconic(window) != 0 || GetClientRect(window, &mut rect) == 0 {
+            return None;
+        }
+        ClientToScreen(window, &mut origin);
+        GetDpiForWindow(window)
+    };
     let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
     let (width, height) = (f64::from(rect.right - rect.left) / scale, f64::from(rect.bottom - rect.top) / scale);
     (width > SIZE_PX && height > SIZE_PX).then_some(Page { width, height, scale, origin })
@@ -548,12 +549,15 @@ fn page() -> Option<Page> {
 fn pointer(page: &Page) -> Option<(f64, f64)> {
     let window = crate::window::main_window()?;
     let mut cursor = POINT { x: 0, y: 0 };
-    if unsafe { GetCursorPos(&mut cursor) } == 0 {
-        return None;
-    }
-    let under = unsafe { WindowFromPoint(cursor) };
-    if under.is_null() || unsafe { GetAncestor(under, GA_ROOT) } != window {
-        return None;
+    // SAFETY: GetCursorPos writes only `cursor`. The lookups take a point and handles, and a stale handle just fails.
+    unsafe {
+        if GetCursorPos(&mut cursor) == 0 {
+            return None;
+        }
+        let under = WindowFromPoint(cursor);
+        if under.is_null() || GetAncestor(under, GA_ROOT) != window {
+            return None;
+        }
     }
     let (x, y) = (f64::from(cursor.x - page.origin.x) / page.scale, f64::from(cursor.y - page.origin.y) / page.scale);
     (x >= 0.0 && y >= 0.0 && x < page.width && y < page.height).then_some((x, y))
@@ -563,9 +567,11 @@ fn pointer(page: &Page) -> Option<(f64, f64)> {
 fn above_discord(pets: &[Pet]) -> HWND {
     let Some(discord) = crate::window::main_window() else { return HWND_TOP };
     let ours: Vec<HWND> = pets.iter().filter_map(|pet| pet.window.as_ref().map(|canvas| canvas.window)).collect();
-    let mut at = unsafe { GetWindow(discord, GW_HWNDPREV) };
+    // SAFETY: only walks the z-order. A stale handle or the top of it gives null.
+    let above = |window: HWND| unsafe { GetWindow(window, GW_HWNDPREV) };
+    let mut at = above(discord);
     while !at.is_null() && ours.contains(&at) {
-        at = unsafe { GetWindow(at, GW_HWNDPREV) };
+        at = above(at);
     }
     if at.is_null() { HWND_TOP } else { at }
 }
@@ -578,14 +584,19 @@ const CLASS: &str = "EndcordPet";
 
 fn register_class() {
     let class = wide(CLASS);
-    let mut definition: WNDCLASSW = unsafe { std::mem::zeroed() };
-    definition.lpfnWndProc = Some(DefWindowProcW);
-    definition.hInstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    definition.lpszClassName = class.as_ptr();
+    let definition = WNDCLASSW {
+        lpfnWndProc: Some(DefWindowProcW),
+        // SAFETY: null asks for the exe's own module, which stays loaded.
+        hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
+        lpszClassName: class.as_ptr(),
+        ..Default::default()
+    };
+    // SAFETY: `definition` and the name it points at are alive for the call, and Windows copies both.
     unsafe { RegisterClassW(&definition) };
 }
 
-/// A pet's window and the bitmap it is drawn from
+/// A pet's window and the bitmap it is drawn from. The raw pointers keep it on the pets thread that made the window,
+/// which is the only thread DestroyWindow works from.
 struct Canvas {
     window: HWND,
     dc: HDC,
@@ -599,6 +610,7 @@ struct Canvas {
 impl Canvas {
     fn new(size: i32) -> Option<Self> {
         let class = wide(CLASS);
+        // SAFETY: `class` is a live NUL-terminated name and the rest are values or null. Failure gives null, checked below.
         let window = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -618,27 +630,33 @@ impl Canvas {
         if window.is_null() {
             return None;
         }
+        // SAFETY: a new memory DC like the screen's. It takes no pointers.
         let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
-        let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: size,
-            // Top-down rows
-            biHeight: -size,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..unsafe { std::mem::zeroed() }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size,
+                // Top-down rows
+                biHeight: -size,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `info` is a complete header for a size x size 32-bit DIB, and `bits` is a local that receives its pixels.
         let bitmap = unsafe { CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
         if bitmap.is_null() || bits.is_null() {
+            // SAFETY: both were made above on this thread and nothing else has them.
             unsafe {
                 DeleteDC(dc);
                 DestroyWindow(window);
             }
             return None;
         }
+        // SAFETY: puts our new bitmap in our new DC. The object it replaces is kept and put back in drop.
         let old = unsafe { SelectObject(dc, bitmap) };
         Some(Self { window, dc, bitmap, old, bits: bits as *mut u8, size, shown: false })
     }
@@ -646,6 +664,7 @@ impl Canvas {
 
 impl Drop for Canvas {
     fn drop(&mut self) {
+        // SAFETY: the canvas owns these and drops once, on the thread that made the window (see the type).
         unsafe {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bitmap);
@@ -660,6 +679,7 @@ impl Pet {
         if let Some(canvas) = &mut self.window
             && canvas.shown
         {
+            // SAFETY: our own window, from the thread that made it.
             unsafe { ShowWindow(canvas.window, SW_HIDE) };
             canvas.shown = false;
             self.drawn = None;
@@ -680,21 +700,24 @@ impl Pet {
             if self.drawn.is_none_or(|(sprite, ..)| sprite != self.sprite) {
                 paint(canvas, &self.kind, self.sprite);
             }
-            let screen = unsafe { GetDC(std::ptr::null_mut()) };
             let position = POINT { x: left, y: top };
             let extent = SIZE { cx: size, cy: size };
             let source = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            // SAFETY: the screen DC is released right after, and the rest are locals or our own window and DC.
             unsafe {
+                let screen = GetDC(std::ptr::null_mut());
                 UpdateLayeredWindow(canvas.window, screen, &position, &extent, canvas.dc, &source, 0, &blend, ULW_ALPHA);
                 ReleaseDC(std::ptr::null_mut(), screen);
             }
             self.drawn = Some((self.sprite, left, top, size));
         }
         if !canvas.shown {
+            // SAFETY: our own window, from the thread that made it.
             unsafe { ShowWindow(canvas.window, SW_SHOWNOACTIVATE) };
             canvas.shown = true;
         }
+        // SAFETY: moves only our window in the z-order. A stale `insert_after` makes the call fail, nothing more.
         unsafe { SetWindowPos(canvas.window, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
     }
 }
@@ -702,6 +725,7 @@ impl Pet {
 /// Nearest-neighbour scaling, with colours premultiplied as layered windows need
 fn paint(canvas: &mut Canvas, kind: &Kind, sprite: Sprite) {
     let size = canvas.size as usize;
+    // SAFETY: `bits` is the canvas's own DIB, size x size 32-bit pixels, alive while the canvas is, and `&mut` keeps it ours.
     let pixels = unsafe { std::slice::from_raw_parts_mut(canvas.bits, size * size * 4) };
     for dy in 0..size {
         for dx in 0..size {
