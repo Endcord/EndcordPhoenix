@@ -249,8 +249,8 @@ runs (`page::View`). The search empties when the page closes.
 
 A plugin card's gear opens a panel in the card's row, just under its title line, over the cards below. It has the
 plugin's name, a close cross, a switch per on/off setting, a row of buttons per pick-one setting, a text field per number
-or text setting, and the plugin's own buttons. The cards behind it dim, and a click on the panel never flips a card
-under it.
+or text setting, the plugin's own buttons, and a line per permission it declared ("Can connect to other websites"). A
+plugin with none of these has no gear. The cards behind it dim, and a click on the panel never flips a card under it.
 
 The panel is `position: absolute`, in a box that blocks clicks but lets the scroll wheel through (hitbox behaviour 2,
 BlockMouseExceptScroll, which Discord's own floating layers use), so a panel taller than the window scrolls with the

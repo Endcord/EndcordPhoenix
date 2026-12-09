@@ -224,7 +224,7 @@ fn the_catalog_has_its_plugins_and_endcords_popular_ones() {
 
 /// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, a button
 /// per choice (exactly one picked) for a pick-one option, and a line naming its file for a number or text option. A control
-/// flipped there writes a value the engine accepts.
+/// flipped there writes a value the engine accepts. Its permissions are listed there too.
 #[test]
 fn every_builtins_options_show_in_its_settings() {
     use endcord_common::page::{self, Action, Catalog, PluginMeta, View};
@@ -246,6 +246,7 @@ fn every_builtins_options_show_in_its_settings() {
                 settings: info.settings,
                 actions: info.actions,
                 restart: info.restart_needed,
+                permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
             },
         );
         tab::set_plugin(&paths, builtin.id, true).unwrap();
@@ -273,6 +274,8 @@ fn every_builtins_options_show_in_its_settings() {
     for (id, meta) in &catalog {
         let view = View { settings: Some(id.clone()), ..View::default() };
         let panel = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
+        let listed = panel.notes().filter(|note| note.starts_with("Can ")).count();
+        assert_eq!(listed, meta.permissions.len(), "{id} lists its permissions in its settings");
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
             let on_page = setting.get("page").is_some();
             let built = if on_page { &profile } else { &panel };

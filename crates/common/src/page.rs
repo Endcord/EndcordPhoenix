@@ -848,6 +848,8 @@ pub struct PluginMeta {
     pub actions: Value,
     /// Toggling it needs a Discord restart (`restartNeeded`)
     pub restart: bool,
+    /// The permissions it declared, by name: `gateway`, `requests`, `net`, `users`, `clipboard`, `open`
+    pub permissions: Vec<String>,
 }
 
 /// Every loaded plugin's [`PluginMeta`], by id. Plugins missing from it get a name made from their id and no options.
@@ -1277,9 +1279,23 @@ fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
     Some(Block::Section(section))
 }
 
-fn has_options(meta: Option<&PluginMeta>) -> bool {
+/// Whether its gear opens anything: options, buttons or permissions to list
+fn has_panel(meta: Option<&PluginMeta>) -> bool {
     let any = |value: &Value| value.as_object().is_some_and(|map| !map.is_empty());
-    meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions))
+    meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions) || !meta.permissions.is_empty())
+}
+
+/// A line in a plugin's settings for each permission it declared
+fn permission_label(name: &str) -> String {
+    match name {
+        "gateway" => "Can read and change gateway events".into(),
+        "requests" => "Can read, change and send Discord requests".into(),
+        "net" => "Can connect to other websites".into(),
+        "users" => "Can change how users and profiles look".into(),
+        "clipboard" => "Can put text on your clipboard".into(),
+        "open" => "Can open links in your browser".into(),
+        other => format!("Can use {other}"),
+    }
 }
 
 /// A red header line when the loader's report shows a problem
@@ -1539,6 +1555,9 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         if open && let Some(meta) = meta {
             let mut options = Section::new("");
             plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
+            for permission in &meta.permissions {
+                options.note(permission_label(permission));
+            }
             popup =
                 Some(Popup { card: index, title: name.clone(), description: meta.description.clone(), close: Action::Settings(None), items: options.items });
         }
@@ -1549,7 +1568,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             on: row.enabled,
             tags,
             // The open plugin's gear closes its settings
-            settings: has_options(meta).then(|| Action::Settings((!open).then(|| row.id.clone()))),
+            settings: has_panel(meta).then(|| Action::Settings((!open).then(|| row.id.clone()))),
         });
     }
     let block = if cards.is_empty() {
@@ -2205,6 +2224,7 @@ mod tests {
                 }),
                 actions: json!({ "share": { "label": "Copy", "description": "Copy what to share" } }),
                 restart: false,
+                permissions: Vec::new(),
             },
         );
         catalog
@@ -2392,6 +2412,40 @@ mod tests {
 
         act(&paths, &Action::Settings(None), true, &mut view).unwrap();
         assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.iter().all(|block| !matches!(block, Block::Grid(Grid { popup: Some(_), .. }))));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_plugins_permissions_are_listed_in_its_settings() {
+        let paths = scratch("permissions");
+        let mut catalog = silent_typing();
+        catalog.get_mut("silent-typing").unwrap().permissions = vec!["requests".into()];
+        let hop_on = PluginMeta {
+            name: "HopOn".into(),
+            description: "Opens a link".into(),
+            permissions: vec!["gateway".into(), "open".into()],
+            ..PluginMeta::default()
+        };
+        catalog.insert("hop-on".into(), hop_on);
+        let gear = |catalog: &Catalog| {
+            let page = build(&paths, "plugins", catalog, "0.1.0", &View::default());
+            grid(&page).cards.iter().find_map(|card| match card {
+                Card::Plugin { name, settings, .. } if name == "HopOn" => Some(settings.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(gear(&catalog), Some(Some(Action::Settings(Some("hop-on".into())))), "permissions alone give it settings to open");
+
+        let open = |id: &str| build(&paths, "plugins", &catalog, "0.1.0", &View { settings: Some(id.into()), ..View::default() });
+        let page = open("hop-on");
+        let lines = &grid(&page).popup.as_ref().unwrap().items;
+        assert_eq!(lines, &[Item::Note("Can read and change gateway events".into()), Item::Note("Can open links in your browser".into())]);
+        let page = open("silent-typing");
+        let items = &grid(&page).popup.as_ref().unwrap().items;
+        assert_eq!(items.last(), Some(&Item::Note("Can read, change and send Discord requests".into())), "after its options");
+
+        catalog.get_mut("hop-on").unwrap().permissions.clear();
+        assert_eq!(gear(&catalog), Some(None), "nothing to show, no gear");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -2621,6 +2675,7 @@ mod tests {
                     "join": { "label": "Join", "page": "profile", "order": 2 }
                 }),
                 restart: true,
+                permissions: Vec::new(),
             },
         );
         catalog
