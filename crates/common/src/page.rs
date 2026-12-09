@@ -274,6 +274,8 @@ pub enum Action {
     RestoreSnapshot(u64),
     /// Go back to the version the last update replaced, and restart Discord on it
     RollBack,
+    /// Copy what a bug report needs to the clipboard
+    CopyDiagnostics,
     /// Save the plugins that are on now as a new profile
     SaveProfile,
     /// Turn on exactly the plugins of this profile
@@ -355,6 +357,8 @@ pub enum Effect {
     InstallFromLink,
     /// Run `endcord-launch --rollback --restart`
     RollBack,
+    /// Put this text on the clipboard
+    Copy(String),
     /// A plugin's unsaved changes were written. Once it has them, send it `then` (one of its buttons) or `saved`.
     Saved {
         plugin: String,
@@ -938,6 +942,50 @@ fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
 }
 
+/// Log lines a bug report gets
+const DIAGNOSTIC_LINES: usize = 60;
+
+/// What a bug report needs, as plain text. Paths under the user's folder are shortened to `~`, so the name in them
+/// stays out.
+pub fn diagnostics(paths: &Paths) -> String {
+    let mut out = String::new();
+    let mut line = |text: String| {
+        out.push_str(&text);
+        out.push('\n');
+    };
+    match Status::load(paths) {
+        Some(status) => {
+            line(format!("Endcord {} ({}), {}", status.loader_version, std::env::consts::OS, status.state));
+            let tested = crate::TESTED_BUILDS.contains(&status.discord.fingerprint.as_str());
+            line(format!("Discord build {}{}", status.discord.fingerprint, if tested { ", tested" } else { ", not tested" }));
+            if let Some(problem) = &status.problem {
+                line(format!("Problem: {problem}"));
+            }
+            for hook in &status.hooks {
+                line(format!("  hook {} {}", hook.name, hook.problem.as_deref().unwrap_or(if hook.active { "on" } else { "off" })));
+            }
+            for tripped in &status.tripped {
+                line(format!("  turned off after a crash: {}", tripped.id));
+            }
+            for plugin in status.plugins.iter().filter(|plugin| plugin.error.is_some() || plugin.errors > 0) {
+                let error = plugin.error.as_deref().map(|error| format!(", {error}")).unwrap_or_default();
+                line(format!("  plugin {}: {} errors{error}", plugin.id, plugin.errors));
+            }
+        }
+        None => line("Endcord hasn't written a status yet".into()),
+    }
+    let log = fs::read_to_string(paths.log()).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    line(String::new());
+    for text in &lines[lines.len().saturating_sub(DIAGNOSTIC_LINES)..] {
+        line((*text).to_owned());
+    }
+    match std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        Ok(home) if home.len() > 3 => out.replace(&home, "~").replace(&home.replace('\\', "/"), "~"),
+        _ => out,
+    }
+}
+
 /// Snapshots listed on the Endcord page, newest first
 const SNAPSHOTS_SHOWN: usize = 5;
 
@@ -1513,6 +1561,11 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     developer.button("Log", "Endcord's log, including plugin messages", button("Open", Action::Open(Place::Log)));
     developer.button("Reload plugins", "Reads every plugin file again", button("Reload", Action::Reload));
     developer.button("Clear cache", "Rescans Discord's code on the next start", button("Clear", Action::ClearCache));
+    developer.button(
+        "Copy diagnostics",
+        "For a bug report: versions, what's hooked, plugins in trouble and the end of the log",
+        button("Copy", Action::CopyDiagnostics),
+    );
 
     let mut trouble = Section::new("Troubleshooting");
     trouble.button("Safe mode", "Restarts Discord without Endcord", button("Restart", Action::Relaunch { plain: true }));
@@ -2016,6 +2069,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         }
         Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
         Action::RollBack if on => Ok(Some(Effect::RollBack)),
+        Action::CopyDiagnostics if on => Ok(Some(Effect::Copy(diagnostics(paths)))),
         Action::UseProfile(name) if on => {
             _ = crate::snapshot::take(paths, "profile", now_millis());
             let mut config = Config::load(paths);
@@ -2142,6 +2196,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::InstallFromLink
         | Action::RestoreSnapshot(_)
         | Action::RollBack
+        | Action::CopyDiagnostics
         | Action::SaveProfile
         | Action::UseProfile(_)
         | Action::ForgetProfile(_)
@@ -2888,6 +2943,30 @@ mod tests {
         update::apply_staged(&paths, &install, "0.1.0").unwrap();
         assert!(has_go_back(&paths));
         assert_eq!(act(&paths, &Action::RollBack, true, &mut View::default()).unwrap(), Some(Effect::RollBack));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn diagnostics_say_what_a_bug_report_needs_and_not_whose_pc_it_is() {
+        let paths = scratch("diagnostics");
+        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap();
+        let status = Status {
+            loader_version: "0.1.0".into(),
+            state: "running".into(),
+            discord: DiscordBuild { fingerprint: crate::TESTED_BUILDS[0].into(), path: format!("{home}/Discord.exe") },
+            hooks: vec![HookStatus { name: "client.typing".into(), active: true, problem: None }],
+            plugins: vec![PluginStatus { id: "translate".into(), name: "Translate".into(), running: true, error: None, errors: 3 }],
+            ..Status::default()
+        };
+        status.save(&paths).unwrap();
+        fs::create_dir_all(paths.logs()).unwrap();
+        let log: String = (0..100).map(|n| format!("line {n} in {home}\n")).collect();
+        fs::write(paths.log(), log).unwrap();
+        let text = diagnostics(&paths);
+        assert!(text.contains("Endcord 0.1.0") && text.contains(", tested") && text.contains("hook client.typing on"));
+        assert!(text.contains("plugin translate: 3 errors"));
+        assert!(text.contains("line 99 in ~") && !text.contains("line 39 "), "the last sixty lines");
+        assert!(!text.contains(&home), "the user's folder is shortened");
         _ = fs::remove_dir_all(&paths.root);
     }
 

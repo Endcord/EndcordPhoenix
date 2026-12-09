@@ -1948,6 +1948,11 @@ fn run(control: usize, on: bool, app: usize) {
         }
         Ok(Some((_, Ok(Some(Effect::InstallFromLink))))) => install_from_link(),
         Ok(Some((_, Ok(Some(Effect::RollBack))))) => crate::settings::roll_back(),
+        Ok(Some((_, Ok(Some(Effect::Copy(text)))))) => {
+            if crate::host::copy_to_clipboard(&text) {
+                crate::notify::show("Endcord", "Copied. Paste it into your bug report.");
+            }
+        }
         Ok(Some((_, Ok(Some(Effect::Dropper))))) => {
             DROPPING.store(true, Ordering::Relaxed);
             install_key_hook_on(this_thread());
