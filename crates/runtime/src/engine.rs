@@ -670,10 +670,12 @@ impl Engine {
         }
     }
 
-    /// Running plugins, in load order, whose subscriptions pass `filter`
+    /// Running plugins, by id, whose subscriptions pass `filter`. By id rather than load order, so which plugin goes
+    /// first doesn't depend on which were on when Discord started.
     fn wanting(&self, filter: impl Fn(&Subscriptions) -> bool) -> std::vec::IntoIter<usize> {
-        let indexes: Vec<usize> =
+        let mut indexes: Vec<usize> =
             (0..self.plugins.len()).filter(|&index| self.plugins[index].running() && filter(&self.plugins[index].subscriptions.borrow())).collect();
+        indexes.sort_by(|&a, &b| self.plugins[a].info.id.cmp(&self.plugins[b].info.id));
         indexes.into_iter()
     }
 
