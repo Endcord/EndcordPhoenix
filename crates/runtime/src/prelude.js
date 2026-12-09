@@ -129,6 +129,8 @@
         for (const key of Object.keys(schema)) Object.defineProperty(settings, key, { enumerable: true, get: () => values[key] });
         return Object.freeze({
             id,
+            platform: native.platform(),
+            endcordVersion: native.version(),
             settings: Object.freeze(settings),
             onSettingsChange: listener => add(running("onSettingsChange").settings, listener),
             log,

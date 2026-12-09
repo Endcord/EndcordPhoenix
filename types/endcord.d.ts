@@ -108,6 +108,10 @@ export type Dispose = () => void;
 
 export interface PluginContext<S extends SettingsSchema = {}> {
     readonly id: string;
+    /** Where it runs: "windows", "linux", "macos", "android" or "ios" */
+    readonly platform: "windows" | "linux" | "macos" | "android" | "ios";
+    /** This Endcord's version, like "0.1.0" */
+    readonly endcordVersion: string;
     readonly settings: SettingValues<S>;
     onSettingsChange(listener: (key: keyof S & string, value: unknown) => void): Dispose;
     readonly log: Log;

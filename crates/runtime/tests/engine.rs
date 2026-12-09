@@ -107,6 +107,13 @@ fn a_secret_in_a_thrown_error_never_reaches_the_log_either() {
 }
 
 #[test]
+fn a_plugin_knows_where_it_runs() {
+    let (mut engine, host) = engine();
+    running(&mut engine, "p", "ctx.ui.toast(ctx.platform + \" \" + ctx.endcordVersion);");
+    assert_eq!(host.toasts().last().unwrap().1, format!("{} {}", endcord_runtime::platform(), endcord_runtime::ENDCORD_VERSION));
+}
+
+#[test]
 fn reads_the_definition() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({
