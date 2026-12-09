@@ -28,6 +28,8 @@ const MOST: usize = 4 << 20;
 /// The channel you last typed in, from the typing hook
 static LAST_CHANNEL: AtomicU64 = AtomicU64::new(0);
 
+// `install` stores each offset before its hook goes in and each trampoline right after, all before Discord's main thread
+// runs, so a detour always finds its own pair set.
 static MESSAGE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static CONTENT_OFFSET: AtomicU32 = AtomicU32::new(0);
 static VOICE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -38,6 +40,8 @@ static FILENAME_OFFSET: AtomicU32 = AtomicU32::new(0);
 static MEDIA_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static URL_OFFSET: AtomicU32 = AtomicU32::new(0);
 
+/// How a detour calls the original: six integer arguments in, one out. A site taking fewer gets the caller's spare
+/// registers and stack slots passed along, which it ignores.
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
 pub fn typed_in(channel: u64) {
@@ -343,16 +347,54 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
 }
 
 /// rustc lays a `String` out as capacity, pointer, length
+///
+/// # Safety
+/// `at` is a `String` of the call in progress, which nothing frees or changes while the result is used.
 unsafe fn read_string<'a>(at: usize) -> Option<&'a str> {
-    if !unsafe { crate::settings::readable(at, 24) } {
-        return None;
+    // SAFETY: `readable` only queries memory, and each read comes after it vouches for exactly those bytes.
+    unsafe {
+        if !crate::settings::readable(at, 24) {
+            return None;
+        }
+        let pointer = std::ptr::read_unaligned((at + 8) as *const usize);
+        let length = std::ptr::read_unaligned((at + 16) as *const usize);
+        if length == 0 || length > MOST || !crate::settings::readable(pointer, length) {
+            return None;
+        }
+        std::str::from_utf8(std::slice::from_raw_parts(pointer as *const u8, length)).ok()
     }
-    let pointer = unsafe { std::ptr::read_unaligned((at + 8) as *const usize) };
-    let length = unsafe { std::ptr::read_unaligned((at + 16) as *const usize) };
-    if length == 0 || length > MOST || !unsafe { crate::settings::readable(pointer, length) } {
-        return None;
+}
+
+/// Lends `text` to the `String` at `field` for one call of Discord's. Its pointer and length point at `text` until this
+/// drops and then get Discord's back, also if Discord's code unwinds. The capacity stays, so Discord never frees ours.
+struct Lent<'a> {
+    field: usize,
+    saved: [usize; 2],
+    _text: std::marker::PhantomData<&'a str>,
+}
+
+impl<'a> Lent<'a> {
+    /// # Safety
+    /// `read_string(field)` just succeeded, and the `String` lives, unshared, until the `Lent` drops.
+    unsafe fn new(field: usize, text: &'a str) -> Self {
+        // SAFETY: read_string found the String's 24 bytes readable, and as Discord's live value of this call it is writable.
+        unsafe {
+            let saved = [std::ptr::read_unaligned((field + 8) as *const usize), std::ptr::read_unaligned((field + 16) as *const usize)];
+            std::ptr::write_unaligned((field + 8) as *mut usize, text.as_ptr() as usize);
+            std::ptr::write_unaligned((field + 16) as *mut usize, text.len());
+            Self { field, saved, _text: std::marker::PhantomData }
+        }
     }
-    std::str::from_utf8(unsafe { std::slice::from_raw_parts(pointer as *const u8, length) }).ok()
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the same two words `new` wrote, in a String that outlives the `Lent`.
+        unsafe {
+            std::ptr::write_unaligned((self.field + 8) as *mut usize, self.saved[0]);
+            std::ptr::write_unaligned((self.field + 16) as *mut usize, self.saved[1]);
+        }
+    }
 }
 
 /// The content the plugins want instead, if any. The channel is the one last typed in.
@@ -387,36 +429,35 @@ fn rewrite_content(original: &str) -> Option<String> {
 /// and Discord's put back, so its allocation is never touched.
 unsafe extern "C-unwind" fn message_detour(body: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let _scope = guard::enter(Feature::Messages);
+    // SAFETY: MESSAGE_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(MESSAGE_ORIGINAL.load(Ordering::Relaxed)) };
     let field = body + CONTENT_OFFSET.load(Ordering::Relaxed) as usize;
+    // SAFETY: `body` is the serializer's argument, held by Discord on this thread for the whole call.
     let replacement = std::panic::catch_unwind(|| unsafe { read_string(field) }.and_then(rewrite_content)).ok().flatten();
     let Some(text) = replacement else {
+        // SAFETY: the original, with the arguments it came with.
         return guard::discord(|| unsafe { original(body, serializer, a, b, c, d) });
     };
-    let saved = unsafe { [std::ptr::read_unaligned((field + 8) as *const usize), std::ptr::read_unaligned((field + 16) as *const usize)] };
-    unsafe {
-        std::ptr::write_unaligned((field + 8) as *mut usize, text.as_ptr() as usize);
-        std::ptr::write_unaligned((field + 16) as *mut usize, text.len());
-    }
-    let result = guard::discord(|| unsafe { original(body, serializer, a, b, c, d) });
-    unsafe {
-        std::ptr::write_unaligned((field + 8) as *mut usize, saved[0]);
-        std::ptr::write_unaligned((field + 16) as *mut usize, saved[1]);
-    }
-    drop(text);
-    result
+    // SAFETY: read_string just read this String, which `body` holds until the call returns.
+    let _lent = unsafe { Lent::new(field, &text) };
+    // SAFETY: the original, with the content pointing at `text` until `_lent` drops.
+    guard::discord(|| unsafe { original(body, serializer, a, b, c, d) })
 }
 
 /// Detour for `VoiceStateUpdate`'s serializer `(out, state)`. A changed `self_mute` applies to this call only.
 unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let _scope = guard::enter(Feature::Voice);
+    // SAFETY: VOICE_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(VOICE_ORIGINAL.load(Ordering::Relaxed)) };
     let mute_at = state + SELF_MUTE_OFFSET.load(Ordering::Relaxed) as usize;
     let wanted = std::panic::catch_unwind(|| {
-        if !unsafe { crate::settings::readable(mute_at, 3) } {
-            return None;
-        }
-        let [mute, deaf, video] = unsafe { std::ptr::read_unaligned(mute_at as *const [u8; 3]) };
+        // SAFETY: reads the three flags of the state Discord passed, only once `readable` vouches for them.
+        let [mute, deaf, video] = unsafe {
+            if !crate::settings::readable(mute_at, 3) {
+                return None;
+            }
+            std::ptr::read_unaligned(mute_at as *const [u8; 3])
+        };
         if mute > 1 || deaf > 1 || video > 1 {
             return None;
         }
@@ -432,12 +473,17 @@ unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: 
     .ok()
     .flatten();
     let Some((was, now)) = wanted else {
+        // SAFETY: the original, with the arguments it came with.
         return guard::discord(|| unsafe { original(out, state, a, b, c, d) });
     };
-    unsafe { std::ptr::write(mute_at as *mut u8, now) };
-    let result = guard::discord(|| unsafe { original(out, state, a, b, c, d) });
-    unsafe { std::ptr::write(mute_at as *mut u8, was) };
-    result
+    // SAFETY: the byte was just read from the state Discord holds on this thread for the call, so it is live and writable.
+    // It gets its value back before returning.
+    unsafe {
+        std::ptr::write(mute_at as *mut u8, now);
+        let result = guard::discord(|| original(out, state, a, b, c, d));
+        std::ptr::write(mute_at as *mut u8, was);
+        result
+    }
 }
 
 /// The body the plugins want a profile to have, if any
@@ -466,21 +512,29 @@ fn rewrite_profile_by_plugins(bytes: &[u8]) -> Option<Vec<u8>> {
 /// Detour for the profile parser `(out, bytes, length)`. Plugins see the body through `http.onResponse`.
 unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
     let _scope = guard::enter(Feature::Profiles);
+    // SAFETY: PROFILE_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(PROFILE_ORIGINAL.load(Ordering::Relaxed)) };
     let replacement = std::panic::catch_unwind(|| {
-        if bytes == 0 || length == 0 || length > MOST || !unsafe { crate::settings::readable(bytes, length) } {
-            return None;
-        }
-        rewrite_profile(unsafe { std::slice::from_raw_parts(bytes as *const u8, length) })
+        // SAFETY: the bytes Discord passed for this call, viewed only once `readable` vouches for all of them.
+        let body = unsafe {
+            if bytes == 0 || length == 0 || length > MOST || !crate::settings::readable(bytes, length) {
+                return None;
+            }
+            std::slice::from_raw_parts(bytes as *const u8, length)
+        };
+        rewrite_profile(body)
     })
     .ok()
     .flatten();
     match replacement {
         Some(body) => {
+            // SAFETY: our bytes in place of Discord's, alive for the call. Assumes the parsed profile owns its strings
+            // rather than borrowing from the input, as Discord frees its own input after the call too.
             let result = unsafe { original(out, body.as_ptr() as usize, body.len(), a, b, c) };
             drop(body);
             result
         }
+        // SAFETY: the original, with the arguments it came with.
         None => guard::discord(|| unsafe { original(out, bytes, length, a, b, c) }),
     }
 }
@@ -503,40 +557,38 @@ fn rename_attachment(filename: &str, uploaded: Option<&str>) -> Option<String> {
 /// Detour for an attachment's serializer `(attachment, serializer)`. The new name is lent for this call.
 unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let _scope = guard::enter(Feature::Messages);
+    // SAFETY: ATTACHMENT_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(ATTACHMENT_ORIGINAL.load(Ordering::Relaxed)) };
     let field = attachment + FILENAME_OFFSET.load(Ordering::Relaxed) as usize;
     let replacement = std::panic::catch_unwind(|| {
-        let filename = unsafe { read_string(field) }?;
-        rename_attachment(filename, unsafe { read_string(field + 24) })
+        // SAFETY: `filename` and, 24 bytes on as derive_attachment checked, `uploaded_filename`, both in the attachment
+        // Discord holds on this thread for the call.
+        let (filename, uploaded) = unsafe { (read_string(field)?, read_string(field + 24)) };
+        rename_attachment(filename, uploaded)
     })
     .ok()
     .flatten();
     let Some(name) = replacement else {
+        // SAFETY: the original, with the arguments it came with.
         return guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) });
     };
-    let saved = unsafe { [std::ptr::read_unaligned((field + 8) as *const usize), std::ptr::read_unaligned((field + 16) as *const usize)] };
-    unsafe {
-        std::ptr::write_unaligned((field + 8) as *mut usize, name.as_ptr() as usize);
-        std::ptr::write_unaligned((field + 16) as *mut usize, name.len());
-    }
-    let result = guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) });
-    unsafe {
-        std::ptr::write_unaligned((field + 8) as *mut usize, saved[0]);
-        std::ptr::write_unaligned((field + 16) as *mut usize, saved[1]);
-    }
-    drop(name);
-    result
+    // SAFETY: read_string just read this String, which `attachment` holds until the call returns.
+    let _lent = unsafe { Lent::new(field, &name) };
+    // SAFETY: the original, with the filename pointing at `name` until `_lent` drops.
+    guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) })
 }
 
 /// Detour for the media loader's entry `(out, loader, request, flag)`. Swaps in a plugin's picture URL before the loader
 /// looks it up or fetches it.
 unsafe extern "C-unwind" fn media_detour(out: usize, loader: usize, request: usize, flag: usize, a: usize, b: usize) -> usize {
     let _scope = guard::enter(Feature::Pictures);
+    // SAFETY: MEDIA_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(MEDIA_ORIGINAL.load(Ordering::Relaxed)) };
     if crate::images::any() && request != 0 {
         let field = request + URL_OFFSET.load(Ordering::Relaxed) as usize;
-        // SAFETY: the loader owns the request for this call, and the URL is checked before it is touched
+        // SAFETY: the loader owns the request for this call, and rewrite_in_place checks the URL before touching it.
         _ = std::panic::catch_unwind(|| unsafe { crate::images::rewrite_in_place(field) });
     }
+    // SAFETY: the original, with the arguments it came with.
     guard::discord(|| unsafe { original(out, loader, request, flag, a, b) })
 }
