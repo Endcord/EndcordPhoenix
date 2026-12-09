@@ -42,6 +42,7 @@ fn the_loaders_lookups_survive_damaged_images() {
     for (name, valid) in
         [("ELF x86-64", elf(EM_X86_64)), ("ELF ARM64", elf(EM_AARCH64)), ("Mach-O x86-64", macho(CPU_X86_64)), ("Mach-O ARM64", macho(CPU_ARM64))]
     {
+        assert!(Image::parse(&valid, Layout::File).is_ok(), "{name}: the undamaged image parses, or the sweep tests nothing");
         assert!(catch_unwind(AssertUnwindSafe(|| run_checks(&valid))).is_ok(), "{name}: the checks panicked on the undamaged image");
         for width in [4usize, 8] {
             for at in (0..valid.len().saturating_sub(width - 1)).step_by(width) {

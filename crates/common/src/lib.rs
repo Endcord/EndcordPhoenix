@@ -195,7 +195,6 @@ pub fn keep_unreadable(path: &Path) {
     }
 }
 
-/// Copies a file to `<name>.unreadable`, over an older copy
 /// `T` from a JSON object, keeping every field that reads as its type and the default for the rest. A field that is an
 /// object (the plugins that are on) keeps the entries that read. None unless it's an object.
 fn field_by_field<T: Default + Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
@@ -228,6 +227,7 @@ fn field_by_field<T: Default + Serialize + serde::de::DeserializeOwned>(bytes: &
     serde_json::from_value(Value::Object(kept)).ok()
 }
 
+/// Copies a file to `<name>.unreadable`, over an older copy
 fn keep_copy(path: &Path) {
     let mut kept = path.as_os_str().to_owned();
     kept.push(".unreadable");
@@ -352,8 +352,7 @@ impl SettingsLocation {
 }
 
 impl Config {
-    /// The config on disk, or the default when there is none or it doesn't parse
-    /// The config on disk. A field of the wrong type (a hand edit, an older Endcord's format) falls back to its default
+    /// The config on disk, or the default when there is none. A field of the wrong type (a hand edit, an older Endcord's format) falls back to its default
     /// alone, so one bad value doesn't turn every plugin off.
     pub fn load(paths: &Paths) -> Self {
         let Ok(bytes) = fs::read(paths.config()) else { return Self::default() };

@@ -961,7 +961,9 @@ pub fn diagnostics(paths: &Paths) -> String {
         Some(status) => {
             line(format!("Endcord {} ({} {}), {}", status.loader_version, std::env::consts::OS, std::env::consts::ARCH, status.state));
             if let Some(held) = &status.held {
-                line(format!("Plugins held back after {} early ends; suspects: {}", held.failed, held.suspects.join(", ")));
+                let suspects =
+                    if held.suspects.is_empty() { String::new() } else { format!("; turned on since the last good start: {}", held.suspects.join(", ")) };
+                line(format!("Plugins held back after {} early ends{suspects}", held.failed));
             }
             let tested = crate::TESTED_BUILDS.contains(&status.discord.fingerprint.as_str());
             line(format!("Discord build {}{}", status.discord.fingerprint, if tested { ", tested" } else { ", not tested" }));
