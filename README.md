@@ -123,7 +123,8 @@ publishes `endcord.dll`, `endcord-launch.exe`, `endcord-start.exe` (the windowle
 runs) and `endcord-check.exe`, a zip of them for a manual install, and `SHA256SUMS`.
 
 `endcord-launch` downloads the files over WinHTTP and installs them only if each matches its hash in `SHA256SUMS` and
-is a whole x86-64 binary of the right kind. With updates on (the default), it looks for a newer release at most once an
+is a whole x86-64 binary of the right kind, and, once release keys are pinned, only if `SHA256SUMS` is signed by one
+([RELEASING.md](docs/RELEASING.md)). With updates on (the default), it looks for a newer release at most once an
 hour, before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
 `endcord.exe` and `WebView2Loader.dll` an older release left behind. A build from source (`target\debug`,
 `target\release`) never updates itself.

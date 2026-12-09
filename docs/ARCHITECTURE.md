@@ -83,7 +83,8 @@ section back before Discord's load path runs.
 - Stopping a plugin removes everything it registered through its `ctx`.
 - Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
 - Endcord's own updates come as separate files checked against the release's `SHA256SUMS` and for being whole x86-64
-  binaries of the right kind, over WinHTTP. Neither the launcher nor the loader starts another program.
+  binaries of the right kind, over WinHTTP. Once release keys are pinned, `SHA256SUMS` itself must carry a signature
+  made off GitHub ([RELEASING.md](RELEASING.md)). Neither the launcher nor the loader starts another program.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
 - A locator finds exactly one function or it fails. Locators are data in a JSON manifest, not code. Several matches is a
