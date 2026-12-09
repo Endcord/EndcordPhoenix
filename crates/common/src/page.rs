@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::{Config, NAME, Paths, SettingsLocation, Status, guard, tab, update, valid_plugin_id, write_atomic};
+use crate::{Config, NAME, Paths, PluginStatus, SettingsLocation, Status, guard, tab, update, valid_plugin_id, write_atomic};
 
 /// Something a button opens: a folder or file in Explorer, or a page in the browser
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -976,6 +976,12 @@ pub fn diagnostics(paths: &Paths) -> String {
             for tripped in &status.tripped {
                 line(format!("  turned off after a crash: {}", tripped.id));
             }
+            let mut slow: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.millis >= SLOW_START_MS).collect();
+            slow.sort_by_key(|plugin| std::cmp::Reverse(plugin.millis));
+            if !slow.is_empty() {
+                let listed: Vec<String> = slow.iter().take(5).map(|plugin| format!("{} {} ms", plugin.id, plugin.millis)).collect();
+                line(format!("Slowest plugin starts: {}", listed.join(", ")));
+            }
             for plugin in status.plugins.iter().filter(|plugin| plugin.error.is_some() || plugin.errors > 0) {
                 let error = plugin.error.as_deref().map(|error| format!(", {error}")).unwrap_or_default();
                 line(format!("  plugin {}: {} errors{error}", plugin.id, plugin.errors));
@@ -994,6 +1000,9 @@ pub fn diagnostics(paths: &Paths) -> String {
         _ => out,
     }
 }
+
+/// A plugin that takes this long to load and start is named in diagnostics
+const SLOW_START_MS: u32 = 50;
 
 /// Snapshots listed on the Endcord page, newest first
 const SNAPSHOTS_SHOWN: usize = 5;
@@ -2507,7 +2516,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{BUILTIN, DiscordBuild, Held, HookStatus, PluginStatus};
+    use crate::{BUILTIN, DiscordBuild, Held, HookStatus};
 
     fn scratch(name: &str) -> Paths {
         let root = std::env::temp_dir().join(format!("endcord-page-{name}-{}", std::process::id()));
@@ -2996,7 +3005,7 @@ mod tests {
             state: "running".into(),
             discord: DiscordBuild { fingerprint: crate::TESTED_BUILDS[0].into(), path: format!("{home}/Discord.exe") },
             hooks: vec![HookStatus { name: "client.typing".into(), active: true, problem: None }],
-            plugins: vec![PluginStatus { id: "translate".into(), name: "Translate".into(), running: true, error: None, errors: 3 }],
+            plugins: vec![PluginStatus { id: "translate".into(), name: "Translate".into(), running: true, error: None, errors: 3, millis: 120 }],
             ..Status::default()
         };
         status.save(&paths).unwrap();
@@ -3006,6 +3015,7 @@ mod tests {
         let text = diagnostics(&paths);
         assert!(text.contains("Endcord 0.1.0") && text.contains(", tested") && text.contains("hook client.typing on"));
         assert!(text.contains("plugin translate: 3 errors"));
+        assert!(text.contains("Slowest plugin starts: translate 120 ms"));
         assert!(text.contains("line 99 in ~") && !text.contains("line 39 "), "the last sixty lines");
         assert!(!text.contains(&home), "the user's folder is shortened");
         _ = fs::remove_dir_all(&paths.root);
@@ -3042,6 +3052,7 @@ mod tests {
             running: error.is_none(),
             error: error.map(str::to_owned),
             errors,
+            millis: 0,
         };
         let warnings = |paths: &Paths| -> Vec<(String, String)> {
             let page = build(paths, "overview", &Catalog::new(), "0.1.0", &View::default());

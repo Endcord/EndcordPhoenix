@@ -478,6 +478,8 @@ pub struct PluginStatus {
     pub error: Option<String>,
     /// Errors it logged since Discord started
     pub errors: u32,
+    /// How long its last load and start took, in milliseconds
+    pub millis: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

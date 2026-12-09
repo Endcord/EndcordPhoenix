@@ -31,6 +31,8 @@ struct Known {
     loaded: bool,
     running: bool,
     error: Option<String>,
+    /// How long its last load and start took
+    millis: u32,
     /// The settings file as last applied, and its values
     settings_text: Option<String>,
     applied: Map<String, Value>,
@@ -125,7 +127,10 @@ impl Plugins {
                     }
                 }
                 let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
-                let known = match engine.load(id.clone(), source.clone()) {
+                let loading = std::time::Instant::now();
+                let loaded = engine.load(id.clone(), source.clone());
+                let load_millis = u32::try_from(loading.elapsed().as_millis()).unwrap_or(u32::MAX);
+                let known = match loaded {
                     Ok(info) => Known {
                         hash: source_hash,
                         name: info.name,
@@ -140,6 +145,7 @@ impl Plugins {
                         loaded: true,
                         running: false,
                         error: None,
+                        millis: load_millis,
                         applied: values(settings_text.as_deref()),
                         settings_text,
                     },
@@ -159,6 +165,7 @@ impl Plugins {
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
+                            millis: load_millis,
                             settings_text,
                             applied: Map::new(),
                         }
@@ -179,7 +186,10 @@ impl Plugins {
             let mut wanted = config.enabled(id);
             wanted &= !self.held.contains(id);
             if wanted && !known.running {
-                match engine.start(id.clone()) {
+                let starting = std::time::Instant::now();
+                let started = engine.start(id.clone());
+                known.millis = known.millis.saturating_add(u32::try_from(starting.elapsed().as_millis()).unwrap_or(u32::MAX));
+                match started {
                     Ok(()) => {
                         known.running = true;
                         known.error = None;
@@ -282,7 +292,14 @@ impl Plugins {
     pub fn statuses(&self) -> Vec<PluginStatus> {
         self.known
             .iter()
-            .map(|(id, known)| PluginStatus { id: id.clone(), name: known.name.clone(), running: known.running, error: known.error.clone(), errors: 0 })
+            .map(|(id, known)| PluginStatus {
+                id: id.clone(),
+                name: known.name.clone(),
+                running: known.running,
+                error: known.error.clone(),
+                errors: 0,
+                millis: known.millis,
+            })
             .collect()
     }
 }
