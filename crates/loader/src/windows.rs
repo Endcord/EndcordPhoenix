@@ -126,7 +126,9 @@ fn init() -> Result<(), ()> {
     let located = scan::locate(&image, &paths.cache(), &fingerprint);
     let located = match located {
         Ok(located) => located,
-        Err(located) => {
+        Err(mut located) => {
+            // Gate locators stay out on a build whose manifest didn't fully resolve, as before
+            located.gates.clear();
             let failed: Vec<String> = located.statuses.iter().filter(|locator| locator.found.is_none()).map(|locator| locator.name.clone()).collect();
             let problem = format!("{} didn't resolve on this Discord build, so plugins get no gateway events", failed.join(", "));
             log.warn(&problem);
