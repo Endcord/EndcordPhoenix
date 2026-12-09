@@ -42,6 +42,18 @@ fn errors(host: &StandIn, plugin: &str) -> Vec<String> {
 }
 
 #[test]
+fn plugins_never_see_your_email_or_phone() {
+    let (mut engine, host) = engine();
+    host.sign_in(r#"{"id":"7","username":"me","email":"me@example.com","phone":"+15550100","premium_type":2}"#);
+    running(
+        &mut engine,
+        "p",
+        r#"const me = ctx.discord.me(); ctx.ui.toast(JSON.stringify([me.id, me.username, me.premium_type, "email" in me, "phone" in me]));"#,
+    );
+    assert_eq!(host.toasts().last().unwrap().1, r#"["7","me",2,false,false]"#);
+}
+
+#[test]
 fn reads_the_definition() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({

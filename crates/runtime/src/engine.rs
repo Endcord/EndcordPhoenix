@@ -695,7 +695,7 @@ impl Engine {
         )?;
 
         let host = self.host.clone();
-        native.set("me", Function::new(ctx.clone(), move || host.me())?)?;
+        native.set("me", Function::new(ctx.clone(), move || host.me().map(|json| without_private(&json)))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("toast", Function::new(ctx.clone(), move |text: String| host.toast(&plugin, &text))?)?;
@@ -878,4 +878,17 @@ fn check(ctx: &Ctx<'_>, granted: &[Permission], permission: Permission, api: &st
         return Ok(());
     }
     Err(Exception::throw_message(ctx, &format!("{api} needs \"{}\" in the plugin's permissions", permission.name())))
+}
+
+/// The signed-in user as plugins see it: no email or phone, which READY carries and no plugin needs
+fn without_private(json: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Object(mut user)) => {
+            for key in ["email", "phone"] {
+                user.remove(key);
+            }
+            serde_json::Value::Object(user).to_string()
+        }
+        _ => json.to_owned(),
+    }
 }
