@@ -35,8 +35,73 @@ pub fn set_plugin(paths: &Paths, id: &str, enabled: bool) -> io::Result<()> {
     config.save(paths)
 }
 
+/// A plugin's id from the link to its file: the file name without `.js`, made a valid id
+pub fn plugin_id_from_link(link: &str) -> Result<String, String> {
+    let link = link.trim();
+    let Some(rest) = link.strip_prefix("https://") else { return Err("only https links are installed".into()) };
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let Some(stem) = file.strip_suffix(".js") else { return Err("the link isn't to a .js file".into()) };
+    let mut id = String::new();
+    for c in stem.chars() {
+        match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9') => id.push(c),
+            _ if !id.is_empty() && !id.ends_with('-') => id.push('-'),
+            _ => {}
+        }
+    }
+    let id = id.trim_end_matches('-').chars().take(64).collect::<String>().trim_end_matches('-').to_owned();
+    if !valid_plugin_id(&id) {
+        return Err("the file's name doesn't make a plugin id".into());
+    }
+    Ok(id)
+}
+
+/// The largest plugin file installed from a link
+pub const MAX_PLUGIN_FILE: usize = 1 << 20;
+
+/// Writes a downloaded plugin into the plugins folder, turned off. Returns its id and whether it replaced one.
+pub fn install_plugin(paths: &Paths, link: &str, source: &[u8]) -> Result<(String, bool), String> {
+    let id = plugin_id_from_link(link)?;
+    if crate::BUILTIN.iter().any(|builtin| builtin.id == id) {
+        return Err(format!("{id} is a built-in plugin's name"));
+    }
+    if source.len() > MAX_PLUGIN_FILE {
+        return Err("the file is larger than a plugin should be".into());
+    }
+    let text = std::str::from_utf8(source).map_err(|_| "the file isn't text".to_owned())?;
+    if !text.contains("definePlugin") {
+        return Err("the file isn't an Endcord plugin (no definePlugin)".into());
+    }
+    let file = paths.plugins().join(format!("{id}.js"));
+    let replaced = file.exists();
+    std::fs::create_dir_all(paths.plugins()).map_err(|error| error.to_string())?;
+    crate::write_atomic(&file, source).map_err(|error| error.to_string())?;
+    if !replaced {
+        set_plugin(paths, &id, false).map_err(|error| error.to_string())?;
+    }
+    Ok((id, replaced))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_link_names_the_plugin_and_only_a_plugin_is_installed() {
+        assert_eq!(plugin_id_from_link("https://raw.githubusercontent.com/a/b/main/Better_Folders.js?token=x").unwrap(), "better-folders");
+        assert!(plugin_id_from_link("http://example.com/x.js").is_err());
+        assert!(plugin_id_from_link("https://example.com/x.ts").is_err());
+        assert!(plugin_id_from_link("https://example.com/__.js").is_err());
+        let root = std::env::temp_dir().join(format!("endcord-install-{}", std::process::id()));
+        let paths = Paths::at(root.clone());
+        let source = br#"export default definePlugin({ name: "X", description: "x", authors: [], start() {} });"#;
+        assert_eq!(install_plugin(&paths, "https://example.com/my-plugin.js", source).unwrap(), ("my-plugin".into(), false));
+        assert!(!crate::Config::load(&paths).enabled("my-plugin"), "it arrives turned off");
+        assert!(install_plugin(&paths, "https://example.com/my-plugin.js", source).unwrap().1, "again, it replaces");
+        assert!(install_plugin(&paths, "https://example.com/page.js", b"<html>sign in</html>").is_err());
+        assert!(install_plugin(&paths, "https://example.com/translate.js", source).is_err(), "a built-in's name");
+        _ = std::fs::remove_dir_all(root);
+    }
+
     use std::fs;
 
     use super::*;

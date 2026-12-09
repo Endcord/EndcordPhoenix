@@ -1946,6 +1946,7 @@ fn run(control: usize, on: bool, app: usize) {
                 _ = open(index);
             }
         }
+        Ok(Some((_, Ok(Some(Effect::InstallFromLink))))) => install_from_link(),
         Ok(Some((_, Ok(Some(Effect::Dropper))))) => {
             DROPPING.store(true, Ordering::Relaxed);
             install_key_hook_on(this_thread());
@@ -2235,15 +2236,21 @@ fn take_message(message: &mut MSG) {
 
 /// Ctrl+V: the clipboard's text, up to its first line, goes into the search box
 fn paste() {
+    let text = clipboard_text();
+    type_text(text.lines().next().unwrap_or_default());
+}
+
+/// The clipboard's text, at most what a setting holds
+fn clipboard_text() -> String {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
     // SAFETY: the clipboard's handle stays valid while it is open, and its text is read only while locked, never past
     // GlobalSize whether or not it ends in a terminator.
-    let text = unsafe {
+    unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return;
+            return String::new();
         }
         let mut text = String::new();
         let data = GetClipboardData(u32::from(CF_UNICODETEXT));
@@ -2263,8 +2270,37 @@ fn paste() {
         }
         CloseClipboard();
         text
-    };
-    type_text(text.lines().next().unwrap_or_default());
+    }
+}
+
+/// Downloads the plugin whose link is on the clipboard, on its own thread, and says how it went
+fn install_from_link() {
+    let link = clipboard_text().lines().next().unwrap_or_default().trim().to_owned();
+    let Some(paths) = PATHS.get().cloned() else { return };
+    _ = std::thread::Builder::new().name("endcord-install".into()).spawn(move || {
+        let result = endcord_common::tab::plugin_id_from_link(&link).and_then(|_| {
+            let (status, bytes) = crate::net::get_bytes(&link)?;
+            if !(200..300).contains(&status) {
+                return Err(format!("the link answered {status}"));
+            }
+            endcord_common::tab::install_plugin(&paths, &link, &bytes)
+        });
+        match result {
+            Ok((id, replaced)) => {
+                log_info(&format!("settings page: installed {id} from {link}"));
+                let text = if replaced {
+                    format!("Updated {id}.")
+                } else {
+                    format!("Installed {id}. It's in Plugins, turned off, with what it may reach in its settings.")
+                };
+                crate::notify::show("Endcord", &text);
+            }
+            Err(problem) => {
+                log_warn(&format!("settings page: couldn't install from the clipboard: {problem}"));
+                crate::notify::show("Endcord", &format!("Couldn't install the plugin: {problem}"));
+            }
+        }
+    });
 }
 
 /// Several characters at once (a paste): typed in one go, drawn once

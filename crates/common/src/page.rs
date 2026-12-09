@@ -268,6 +268,8 @@ pub enum Action {
     ClearCache,
     /// Forget this build's crashes, so what they turned off comes back at the next start
     TurnBackOn,
+    /// Install the plugin whose link is on the clipboard
+    InstallFromLink,
     /// Save the plugins that are on now as a new profile
     SaveProfile,
     /// Turn on exactly the plugins of this profile
@@ -345,6 +347,8 @@ pub enum Effect {
     Page(String),
     /// The next click in Discord picks a colour for the open picker
     Dropper,
+    /// Download the plugin whose https link is on the clipboard into the plugins folder
+    InstallFromLink,
     /// A plugin's unsaved changes were written. Once it has them, send it `then` (one of its buttons) or `saved`.
     Saved {
         plugin: String,
@@ -1486,6 +1490,11 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     general.dropdown("Position in the settings sidebar", "", pick_one(DropdownId::Location, view, locations));
     general.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
     general.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
+    general.button(
+        "Install a plugin from a link",
+        "Copy the https link to its .js file first. It arrives turned off.",
+        button("Install", Action::InstallFromLink),
+    );
 
     let mut developer = Section::new("Developer");
     developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
@@ -1953,6 +1962,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(None),
         },
+        Action::InstallFromLink if on => Ok(Some(Effect::InstallFromLink)),
         Action::SaveProfile if on => {
             let mut config = Config::load(paths);
             let name = (1..).map(|n| format!("Profile {n}")).find(|name| !config.plugin_profiles.contains_key(name)).expect("a free name");
@@ -2082,6 +2092,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::Location(_)
         | Action::ClearCache
         | Action::TurnBackOn
+        | Action::InstallFromLink
         | Action::SaveProfile
         | Action::UseProfile(_)
         | Action::ForgetProfile(_)
