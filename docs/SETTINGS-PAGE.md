@@ -358,8 +358,8 @@ install.
 - Reload plugins sets a flag the watch thread reads on its next tick. It forgets every plugin, so the next sync loads
   each one again from its file and starts the ones that are on.
 
-The loader uses the network once, for oneko's cat: its sprite sheet, from a pinned address, through Windows'
-`curl.exe`, kept in `cache\oneko.gif`. `endcord-launch` checks for updates.
+The loader goes on the network for plugins' `net.fetch` and once for oneko's cat: its sprite sheet, from a pinned
+address, through WinHTTP, kept in `cache\oneko.gif`. `endcord-launch` checks for updates.
 
 ### Other builds
 

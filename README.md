@@ -66,9 +66,10 @@ cargo build --release -p endcord-launcher -p endcord-loader
 target\release\endcord-launch --restart --dll target\release\endcord.dll
 ```
 
-After a Discord update, `endcord-check` (or `endcord-check <Discord.exe>`) runs every lookup against the build and
-lists what still works and what a failure turns off. `endcord-launch` prints what the loader found and hooked. `--plain` starts Discord without Endcord, `--no-update` skips
-the update check once, and `--dry-run` checks a build in a Discord that never runs.
+`endcord-launch` prints what the loader found and hooked. `--plain` starts Discord without Endcord, `--no-update` skips
+the update check once, and `--dry-run` checks a build in a Discord that never runs. After a Discord update,
+`endcord-check` (or `endcord-check <Discord.exe>`) runs every lookup against the build and lists what still works and
+what a failure turns off.
 
 ## Settings
 
@@ -98,10 +99,11 @@ the Endcord page says so with a button to turn it back on. A new Endcord version
 ## Releases and updates
 
 Pushing a tag `vX.Y.Z` that matches the workspace version runs `.github/workflows/release.yml`. It tests, builds, and
-publishes `endcord-phoenix-windows-x64.zip` with `endcord.dll`, `endcord-launch.exe` and `endcord-start.exe` (the
-windowless starter that Start with Windows runs).
+publishes `endcord.dll`, `endcord-launch.exe`, `endcord-start.exe` (the windowless starter that Start with Windows
+runs) and `endcord-check.exe`, a zip of them for a manual install, and `SHA256SUMS`.
 
-`endcord-launch` downloads that archive. With updates on (the default), it looks for a newer release at most once an
+`endcord-launch` downloads the files over WinHTTP and installs them only if each matches its hash in `SHA256SUMS` and
+is a whole x86-64 binary of the right kind. With updates on (the default), it looks for a newer release at most once an
 hour, before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
 `endcord.exe` and `WebView2Loader.dll` an older release left behind. A build from source (`target\debug`,
 `target\release`) never updates itself.
