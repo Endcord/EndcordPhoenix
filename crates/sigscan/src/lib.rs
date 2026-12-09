@@ -4,6 +4,7 @@
 mod elf;
 mod image;
 mod locator;
+mod macho;
 mod pe;
 mod xref;
 

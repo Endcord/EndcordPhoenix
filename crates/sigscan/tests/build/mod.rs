@@ -246,3 +246,175 @@ fn section_header(name: u32, kind: u32, flags: u64, address: u64, offset: u64, s
     out.extend_from_slice(&0u64.to_le_bytes());
     out
 }
+
+/// Two x86-64 functions, 0x20 bytes each, for code placed at `text`: the first loads the address of `string`, the
+/// second calls the first and loads the address of `pair`.
+pub fn x86_functions(text: u32, string: u32, pair: u32) -> Vec<u8> {
+    let mut code = vec![0x48, 0x8d, 0x05];
+    code.extend_from_slice(&((string as i32) - (text as i32 + 7)).to_le_bytes());
+    code.push(0xc3);
+    code.resize(0x20, 0xcc);
+    code.push(0xe8);
+    code.extend_from_slice(&(-0x25i32).to_le_bytes());
+    code.extend_from_slice(&[0x48, 0x8d, 0x05]);
+    code.extend_from_slice(&((pair as i32) - (text as i32 + 0x2c)).to_le_bytes());
+    code.push(0xc3);
+    code.resize(0x40, 0xcc);
+    code
+}
+
+pub const CPU_X86_64: u32 = 0x0100_0007;
+pub const CPU_ARM64: u32 = 0x0100_000c;
+/// An executable's __TEXT vmaddr
+pub const VMBASE: u64 = 0x1_0000_0000;
+/// Where a `MachO` puts its sections, as RVAs. __DATA_CONST is at file offset 0x1000, so the file and the mapped
+/// image differ there.
+pub const MTEXT: u32 = 0x400;
+pub const MCSTRING: u32 = 0x800;
+pub const MCONST: u32 = 0x4000;
+const LINKEDIT: u32 = 0x8000;
+
+/// An executable with __text, __cstring and __DATA_CONST,__const, and LC_FUNCTION_STARTS for `starts`
+pub struct MachO {
+    pub cputype: u32,
+    pub text: Vec<u8>,
+    pub cstring: Vec<u8>,
+    pub data: Vec<u8>,
+    /// Offsets in `text` where functions start
+    pub starts: Vec<u32>,
+    /// (offset in data, RVA): a pointer to the RVA, written as its vmaddr
+    pub pointers: Vec<(u32, u32)>,
+}
+
+impl MachO {
+    pub fn new(cputype: u32) -> Self {
+        MachO { cputype, text: Vec::new(), cstring: Vec::new(), data: Vec::new(), starts: Vec::new(), pointers: Vec::new() }
+    }
+
+    fn linkedit(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut previous = 0;
+        for &start in &self.starts {
+            let mut delta = MTEXT + start - previous;
+            previous = MTEXT + start;
+            loop {
+                let byte = (delta & 0x7f) as u8;
+                delta >>= 7;
+                out.push(if delta == 0 { byte } else { byte | 0x80 });
+                if delta == 0 {
+                    break;
+                }
+            }
+        }
+        out.push(0);
+        align(&mut out, 8);
+        out
+    }
+
+    pub fn file(&self) -> Vec<u8> {
+        let linkedit = self.linkedit();
+        let mut commands = Vec::new();
+        commands.extend_from_slice(&segment(b"__PAGEZERO", 0, VMBASE, 0, 0, 0, &[]));
+        let text = [
+            section(b"__text", b"__TEXT", VMBASE + u64::from(MTEXT), self.text.len(), MTEXT, 0x8000_0400),
+            section(b"__cstring", b"__TEXT", VMBASE + u64::from(MCSTRING), self.cstring.len(), MCSTRING, 2),
+        ];
+        commands.extend_from_slice(&segment(b"__TEXT", VMBASE, 0x4000, 0, 0x1000, 5, &text));
+        let constant = [section(b"__const", b"__DATA_CONST", VMBASE + u64::from(MCONST), self.data.len(), 0x1000, 0)];
+        commands.extend_from_slice(&segment(b"__DATA_CONST", VMBASE + u64::from(MCONST), 0x4000, 0x1000, 0x1000, 3, &constant));
+        commands.extend_from_slice(&segment(b"__LINKEDIT", VMBASE + u64::from(LINKEDIT), 0x4000, 0x2000, linkedit.len() as u64, 1, &[]));
+        for value in [0x26u32, 16, 0x2000, linkedit.len() as u32] {
+            commands.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let mut out = Vec::new();
+        let subtype: u32 = if self.cputype == CPU_X86_64 { 3 } else { 0 };
+        for value in [0xfeed_facfu32, self.cputype, subtype, 2, 5, commands.len() as u32, 0x20_0085, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&commands);
+        assert!(out.len() <= MTEXT as usize, "the load commands run into __text");
+        out.resize(MTEXT as usize, 0);
+        out.extend_from_slice(&self.text);
+        assert!(out.len() <= MCSTRING as usize, "__text runs into __cstring");
+        out.resize(MCSTRING as usize, 0);
+        out.extend_from_slice(&self.cstring);
+        out.resize(0x1000, 0);
+        let mut data = self.data.clone();
+        for &(offset, rva) in &self.pointers {
+            put(&mut data, offset as usize, &(VMBASE + u64::from(rva)).to_le_bytes());
+        }
+        out.extend_from_slice(&data);
+        out.resize(0x2000, 0);
+        out.extend_from_slice(&linkedit);
+        out
+    }
+
+    /// The image as dyld maps it, with its pointers slid to wherever the returned buffer sits
+    pub fn mapped(&self) -> Vec<u8> {
+        let file = self.file();
+        let mut out = vec![0u8; LINKEDIT as usize + file.len() - 0x2000];
+        put(&mut out, 0, &file[..0x1000]);
+        put(&mut out, MCONST as usize, &file[0x1000..0x2000]);
+        put(&mut out, LINKEDIT as usize, &file[0x2000..]);
+        let base = out.as_ptr() as u64;
+        for &(offset, rva) in &self.pointers {
+            put(&mut out, (MCONST + offset) as usize, &(base + u64::from(rva)).to_le_bytes());
+        }
+        out
+    }
+}
+
+fn fixed<const N: usize>(name: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
+    out[..name.len()].copy_from_slice(name);
+    out
+}
+
+fn section(name: &[u8], segment: &[u8], address: u64, size: usize, offset: u32, flags: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&fixed::<16>(name));
+    out.extend_from_slice(&fixed::<16>(segment));
+    out.extend_from_slice(&address.to_le_bytes());
+    out.extend_from_slice(&(size as u64).to_le_bytes());
+    for value in [offset, 4, 0, 0, flags, 0, 0, 0] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+fn segment(name: &[u8], vmaddr: u64, vmsize: u64, fileoff: u64, filesize: u64, protection: u32, sections: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x19u32.to_le_bytes());
+    out.extend_from_slice(&(72 + 80 * sections.len() as u32).to_le_bytes());
+    out.extend_from_slice(&fixed::<16>(name));
+    for value in [vmaddr, vmsize, fileoff, filesize] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [protection, protection, sections.len() as u32, 0] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for section in sections {
+        out.extend_from_slice(section);
+    }
+    out
+}
+
+/// A universal binary holding `slices`, each 0x1000-aligned
+pub fn universal(slices: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xcafe_babeu32.to_be_bytes());
+    out.extend_from_slice(&(slices.len() as u32).to_be_bytes());
+    let mut offset = 0x1000;
+    for (cputype, slice) in slices {
+        for value in [*cputype, 0, offset, slice.len() as u32, 12] {
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        offset = (offset + slice.len() as u32).next_multiple_of(0x1000);
+    }
+    for (_, slice) in slices {
+        out.resize(out.len().next_multiple_of(0x1000), 0);
+        out.extend_from_slice(slice);
+    }
+    out
+}

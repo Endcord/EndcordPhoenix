@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::image::{Arch, Cursor, Error, Format, Image, Layout, RuntimeFunction, Section, characteristics, u16_at, u32_at, u64_at};
+use crate::image::{Arch, Cursor, Error, Format, Image, Layout, RuntimeFunction, Section, characteristics, range, u16_at, u32_at, u64_at};
 
 const PT_LOAD: u32 = 1;
 const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
@@ -27,12 +27,6 @@ struct Segment {
     vaddr: u64,
     filesz: u64,
     memsz: u64,
-}
-
-/// `size` bytes at `offset`, if they are all there
-fn range(bytes: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
-    let start = usize::try_from(offset).ok()?;
-    bytes.get(start..start.checked_add(usize::try_from(size).ok()?)?)
 }
 
 pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {

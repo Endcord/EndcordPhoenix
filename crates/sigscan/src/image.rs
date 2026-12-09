@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{elf, pe};
+use crate::{elf, macho, pe};
 
 pub(crate) const SCN_CODE: u32 = 0x20;
 pub(crate) const SCN_INITIALIZED: u32 = 0x40;
@@ -21,6 +21,8 @@ pub enum Error {
     NotX64(u16),
     /// ELF `e_machine` or Mach-O `cputype` other than x86-64 and AArch64
     UnsupportedMachine(u32),
+    /// `parse_for` was asked for an architecture the image doesn't have
+    MissingArch(Arch),
 }
 
 impl fmt::Display for Error {
@@ -32,6 +34,7 @@ impl fmt::Display for Error {
             Error::Truncated(what) => write!(f, "the image ends inside its {what}"),
             Error::NotX64(machine) => write!(f, "machine {machine:#x} isn't x86-64"),
             Error::UnsupportedMachine(machine) => write!(f, "machine {machine:#x} is neither x86-64 nor AArch64"),
+            Error::MissingArch(arch) => write!(f, "no {arch:?} code in the image"),
         }
     }
 }
@@ -130,6 +133,12 @@ pub(crate) fn u64_at(bytes: &[u8], at: usize, what: &'static str) -> Result<u64,
     bytes.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes"))).ok_or(Error::Truncated(what))
 }
 
+/// `size` bytes at `offset`, if they are all there
+pub(crate) fn range(bytes: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
+    let start = usize::try_from(offset).ok()?;
+    bytes.get(start..start.checked_add(usize::try_from(size).ok()?)?)
+}
+
 /// Little-endian reads that move along a byte slice
 pub(crate) struct Cursor<'a> {
     pub data: &'a [u8],
@@ -200,11 +209,24 @@ impl<'a> Cursor<'a> {
 }
 
 impl<'a> Image<'a> {
-    /// Reads a PE32+ or 64-bit little-endian ELF image, telling them apart by their magic
+    /// Reads a PE32+, 64-bit little-endian ELF or 64-bit Mach-O image, telling them apart by their magic. A universal
+    /// Mach-O gives its first slice.
     pub fn parse(bytes: &'a [u8], layout: Layout) -> Result<Self, Error> {
+        Self::parse_slice(bytes, layout, None)
+    }
+
+    /// Like `parse`, for an image of `arch`: a universal Mach-O gives that slice, and any other image must be one.
+    pub fn parse_for(bytes: &'a [u8], layout: Layout, arch: Arch) -> Result<Self, Error> {
+        let image = Self::parse_slice(bytes, layout, Some(arch))?;
+        if image.arch == arch { Ok(image) } else { Err(Error::MissingArch(arch)) }
+    }
+
+    fn parse_slice(bytes: &'a [u8], layout: Layout, arch: Option<Arch>) -> Result<Self, Error> {
         match bytes.get(..4) {
             Some([b'M', b'Z', ..]) => pe::parse(bytes, layout),
             Some(b"\x7fELF") => elf::parse(bytes, layout),
+            Some([0xcf, 0xfa, 0xed, 0xfe]) => macho::parse(bytes, layout),
+            Some([0xca, 0xfe, 0xba, 0xbe | 0xbf]) => macho::parse_universal(bytes, layout, arch),
             _ => Err(Error::UnknownFormat),
         }
     }

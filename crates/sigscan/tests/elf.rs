@@ -10,17 +10,7 @@ use endcord_sigscan::{Arch, Error, Format, Function, Image, Layout, StrRef, Xref
 fn x86() -> Elf {
     let mut elf = Elf::new(EM_X86_64);
     elf.rodata = b"hello world\0".to_vec();
-    let mut text = vec![0x48, 0x8d, 0x05];
-    text.extend_from_slice(&((RODATA as i32) - (TEXT as i32 + 7)).to_le_bytes());
-    text.push(0xc3);
-    text.resize(0x20, 0xcc);
-    text.extend_from_slice(&[0xe8]);
-    text.extend_from_slice(&(-0x25i32).to_le_bytes());
-    text.extend_from_slice(&[0x48, 0x8d, 0x05]);
-    text.extend_from_slice(&((DATA as i32) - (TEXT as i32 + 0x2c)).to_le_bytes());
-    text.push(0xc3);
-    text.resize(0x40, 0xcc);
-    elf.text = text;
+    elf.text = build::x86_functions(TEXT, RODATA, DATA);
     elf.data = [0u64.to_le_bytes(), 5u64.to_le_bytes()].concat();
     elf.functions = vec![(0, 0x20), (0x20, 0x20)];
     elf
