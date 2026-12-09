@@ -64,13 +64,13 @@ section back before Discord's load path runs.
 ## Rules
 
 - Plugins never see the token. Requests reach plugins as `{ method, path, query, body }` without headers.
-  `ctx.discord.request` is signed by the host, outside JavaScript.
+  `ctx.discord.request` is signed by the host, outside JavaScript. `ctx.discord.me()` leaves out your email and phone.
 - One QuickJS runtime per plugin, made when it starts and freed when it stops. Each plugin has its own global scope,
   memory limit (64 MB by default), interrupt deadline and promise job queue, so it can't read, change, starve or break
   another. The engine's entry points (`__endcord`) can't be overwritten from plugin code.
 - Each call has a time budget, 50 ms by default. A plugin over budget is interrupted (it can't catch that) and the event
   passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
-  plugin per turn.
+  plugin per turn. A plugin whose jobs fill every turn for ten seconds is stopped and says so in a toast.
 - Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
   timers and commands: `gateway`, `requests`, `net`, `users`, `clipboard` and `open`
   ([PLUGINS.md](PLUGINS.md#permissions) lists what each covers). The bridge refuses the rest in Rust, so patching
@@ -79,6 +79,8 @@ section back before Discord's load path runs.
 - Errors stay with their plugin. A hook that throws is logged under the plugin's id, and the rest keep running.
 - Stopping a plugin removes everything it registered through its `ctx`.
 - Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
+- Endcord's own updates come as separate files checked against the release's `SHA256SUMS` and for being whole x86-64
+  binaries of the right kind, over WinHTTP. Neither the launcher nor the loader starts another program.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
 - A locator finds exactly one function or it fails. Locators are data in a JSON manifest, not code. Several matches is a
