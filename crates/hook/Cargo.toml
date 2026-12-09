@@ -1,6 +1,6 @@
 [package]
 name = "endcord-hook"
-description = "x86-64 inline hooks for Windows: a function's first instructions move to a trampoline and a jump to the hook takes their place"
+description = "x86-64 inline hooks for Windows, Linux and macOS: a function's first instructions move to a trampoline and a jump to the hook takes their place"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

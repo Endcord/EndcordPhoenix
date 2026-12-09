@@ -1,6 +1,7 @@
-//! x86-64 inline hooks for Windows. A hook writes `jmp [rip+0]` over a function's first instructions and moves them,
-//! re-encoded for their new address, to a trampoline within 2 GiB that jumps back. [`plan`] and [`relocate`] work
-//! anywhere. Installing needs Windows and no thread running the target's first bytes.
+//! x86-64 inline hooks for Windows, Linux, Android and macOS. A hook writes `jmp [rip+0]` over a function's first
+//! instructions and moves them, re-encoded for their new address, to a trampoline within 2 GiB that jumps back.
+//! [`plan`] and [`relocate`] work anywhere. Installing needs an x86-64 process and no thread running the target's first
+//! bytes; elsewhere `Hook::install` returns `Error::Unsupported`. AArch64 hooking isn't implemented yet.
 
 use std::fmt;
 
@@ -24,6 +25,8 @@ pub enum Error {
     Relocate(String),
     /// A memory operation failed
     Memory(&'static str),
+    /// This target has no hook backend
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -34,6 +37,7 @@ impl fmt::Display for Error {
             Error::BranchIntoPatch(at) => write!(f, "the function jumps to its own byte {at}, inside the patch"),
             Error::Relocate(why) => write!(f, "the moved instructions don't fit the trampoline: {why}"),
             Error::Memory(what) => write!(f, "{what} failed"),
+            Error::Unsupported(why) => write!(f, "can't hook here: {why}"),
         }
     }
 }
@@ -103,6 +107,18 @@ mod sys;
 
 #[cfg(windows)]
 pub use sys::Hook;
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+mod unix;
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+pub use unix::Hook;
+
+#[cfg(not(any(windows, all(unix, target_arch = "x86_64"))))]
+mod unsupported;
+
+#[cfg(not(any(windows, all(unix, target_arch = "x86_64"))))]
+pub use unsupported::Hook;
 
 #[cfg(test)]
 mod tests {
