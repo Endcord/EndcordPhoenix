@@ -38,9 +38,12 @@ with `_NSGetExecutablePath`. Home: `~/Library/Application Support/EndcordPhoenix
 
 ### Android and iOS
 
-Not started. A port would reuse what isn't tied to Windows: `running.rs` (engine, plugin folder, status, watch
-thread), `scan.rs` and `check.rs` once sigscan reads ARM64 ELF and Mach-O, `net.rs` with a backend for the platform,
-and the home from `endcord_common::data_folder`. What it lacks is a way into Discord's process. Android apps fork from
+The pieces below Discord are there: sigscan reads ARM64 ELF and Mach-O, `hook` installs ARM64 hooks (on iOS it fails
+cleanly, since no new executable memory is allowed), and CI checks both crates and `common` for `aarch64-linux-android`
+and `aarch64-apple-ios`. The plugin runtime doesn't build for them yet: rquickjs ships prebuilt QuickJS bindings for
+desktop targets only, and generating them needs its `bindgen` feature, which adds dependencies. A port would reuse
+`running.rs` (engine, plugin folder, status, watch thread), `scan.rs`, `check.rs`, `net.rs` with a backend for the
+platform, and the home from `endcord_common::data_folder`. What it lacks is a way into Discord's process. Android apps fork from
 zygote, so `LD_PRELOAD` never reaches them; iOS passes no environment to an App Store app and loads only libraries
 signed into it. The usual route is to repackage the APK or re-sign the IPA with the library added. Endcord won't
 patch, repackage or re-sign Discord's apps, so a port waits for a way in that leaves Discord's package as it is.

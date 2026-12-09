@@ -55,15 +55,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      # The runtime, loader and launcher aren't checked here: rquickjs ships no QuickJS bindings for Android or iOS, and
+      # generating them needs its bindgen feature, which adds dependencies
       - name: Clippy the crates that are plain Rust
         run: cargo clippy --target ${{ matrix.target }} -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
-      - name: Check the runtime (Android)
-        if: matrix.target == 'aarch64-linux-android'
-        # QuickJS is C, so the build script needs the NDK's compiler for the target
-        run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang" AR_aarch64_linux_android="$bin/llvm-ar" \
-            cargo check --target ${{ matrix.target }} -p endcord-runtime
-      - name: Check the runtime (iOS)
-        if: matrix.target == 'aarch64-apple-ios'
-        run: cargo check --target ${{ matrix.target }} -p endcord-runtime
