@@ -1,5 +1,7 @@
 //! The loader once it is up, the same on every platform: the plugin engine and folder, `status.json`, the watch thread,
 //! and what the rest of the loader asks of the plugins.
+//! Linux and macOS hook nothing yet, so there what the hooks ask goes unused.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,6 +1,7 @@
 //! The library the launcher injects into Discord Phoenix, which calls [`endcord_init`] before the main thread runs.
 //! If every manifest function resolves it starts the plugin engine and hooks them. Otherwise it hooks nothing, writes
 //! why to `status.json`, and Discord starts unmodified. Every entry point is wrapped so a failure leaves Discord alone.
+//! On Linux and macOS it is preloaded instead, and only reports and runs plugins: see `unix.rs`.
 
 pub mod check;
 pub mod gateway;
@@ -49,6 +50,9 @@ mod window;
 
 #[cfg(windows)]
 mod windows;
+
+#[cfg(unix)]
+mod unix;
 
 #[cfg(windows)]
 pub use windows::endcord_init;

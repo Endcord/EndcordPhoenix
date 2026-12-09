@@ -1,6 +1,7 @@
 //! Checks `settings_map::derive` against addresses measured by hand on the installed Phoenix build. Ignored by default:
 //! `cargo test -p endcord-loader --test settings_map -- --ignored --nocapture` (`ENDCORD_PHOENIX_EXE` picks another
 //! Discord.exe). On a new build the values won't match, but derivation should still succeed and print the new map.
+#![cfg(windows)]
 
 use endcord::settings_map::{self, SettingsMap};
 use endcord_sigscan::{Image, Layout, XrefIndex};
