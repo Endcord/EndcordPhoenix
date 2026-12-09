@@ -47,8 +47,8 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
 | oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
 | OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
-| PingNotifications | `ping-notifications` | Customizable notifications with improved mention formatting | Chat, Friends, Notifications, Servers | gateway |
-| PolishWording | `polish-wording` | Tweaks your messages to make them look nicer and have better grammar. See settings | Chat | requests |
+| PingNotifications | `ping-notifications` | Notifications for mentions, DMs and friends' messages | Chat, Friends, Notifications, Servers | gateway |
+| PolishWording | `polish-wording` | Fixes apostrophes, capitals and punctuation in messages you send | Chat | requests |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
 | RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests |
 | ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway |
@@ -189,15 +189,15 @@ Phoenix and the Electron build.
   it in the clear. The ciphertext matches Endcord's byte for byte, so both versions read each other.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
-- HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel you're in. Moyai
-  has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
+- HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
+  you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
 - Message Logger shows deleted messages in red by default (Endcord's "Red text", done by colouring an `ansi` code
   block), or marked, or crossed out. Your own are logged too. A message you delete comes back as a message, because
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small
   card under the message, so the text Discord puts in the edit box stays yours. Endcord's red overlay has no
   counterpart.
 - MoreCommands' "uwuify every message" leaves commands, links, mentions and custom emoji alone, so a command another
-  plugin holds back (/remindme, /tags) still reaches it. Endcord's version changed them too.
+  plugin holds back (/remindme, /tags) still reaches it. Endcord's version uwuified those too.
 - MoreCommands keeps the commands that make text to send. /wordcount, /countdown, /ping and /echo answer only you,
   and /nekos, /anime-boys, /randomanimal, /gifroulette, /friendcloud and /imgtogif fetch or draw pictures, which a text
   command on Phoenix can't do in time. /transform and the setting that uwuifies all of Discord's text are left out too.
@@ -263,7 +263,7 @@ Phoenix and the Electron build.
 - `crates/loader/tests/settings_map.rs` (ignored by default, run it with `--ignored`) checks on the installed build that
   every hooked function is found by its shape: the message, voice state, profile, attachment and media loader sites.
 
-To try the plugins ported on 2026-12-10 in a live Discord, turn each on, then:
+To try the newest ports in a live Discord, turn each on, then:
 
 - RemindMe: send `/remindme 1 m stretch`. Nothing is sent, a notification confirms it, and another says "Reminder:
   stretch" a minute later. Quit Discord before it's due and the reminder shows at the next start.

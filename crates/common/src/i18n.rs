@@ -42,8 +42,8 @@ pub fn translate(language: Language, text: &str) -> Option<String> {
     if let Some(found) = exact(text, i18n_tr::EXACT) {
         return Some(found);
     }
-    // A pattern written for several sentences fits them best. Otherwise sentences a page joins with ". " (the health
-    // card's) are looked up one by one, before a one-sentence pattern could swallow the others into its part.
+    // Prefer a pattern that covers several sentences. Otherwise split on ". " and look each one up, so a one-sentence
+    // pattern's `{}` can't take in the rest.
     let pattern = fill(text, i18n_tr::PATTERNS);
     if pattern.as_ref().is_some_and(|(_, template)| template.contains(". ")) {
         return pattern.map(|(found, _)| found);

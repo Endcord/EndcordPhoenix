@@ -111,7 +111,7 @@ fn main() -> ExitCode {
         && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
         && installed_copy(&install)
     {
-        // The version the last update put in, which a release that ships no launcher can't tell from this program's own
+        // The version the last update installed. A release without a launcher leaves this binary's own version behind.
         let replaced_by =
             endcord_common::update::previous(&paths).and_then(|previous| previous.replaced_by).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
         if roll_back {
@@ -144,7 +144,7 @@ fn main() -> ExitCode {
                     _ = config.save(&paths);
                     endcord_common::boot::forget(&paths);
                     let problem = format!(
-                        "Endcord {broken} closed early every time Discord started, so Endcord went back to {version}. Updates are off until you turn them on."
+                        "Discord closed early on every start with Endcord {broken}, so Endcord went back to {version}. Updates are off until you turn them on."
                     );
                     println!("{problem}");
                     _ = endcord_common::update::report_problem(&paths, &version, problem, now);

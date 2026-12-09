@@ -67,8 +67,8 @@ pub fn early_ends(paths: &Paths) -> Option<(u32, u64)> {
     })
 }
 
-/// When the last start ran with plugins held back and still ended early, when that start was (Unix milliseconds). Then
-/// plugins aren't the cause.
+/// The time (Unix milliseconds) of the last start that ran with plugins held back and still ended early. That rules
+/// plugins out.
 pub fn held_start_ended_early(paths: &Paths) -> Option<u64> {
     let starting: Starting = serde_json::from_slice(&fs::read(paths.starting()).ok()?).ok()?;
     starting.held.then_some(starting.since)

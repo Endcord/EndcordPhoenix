@@ -1,5 +1,5 @@
-// Endcord's text commands that only make text. The ones that answer only you, fetch pictures or make GIFs have no
-// counterpart on Phoenix.
+// Endcord's commands that produce text to send. Those that answer only you, fetch pictures or make GIFs can't work on
+// Phoenix.
 const FACES = {
     dissatisfaction: "  ＞﹏＜",
     smug: " ಠ_ಠ",
@@ -64,7 +64,7 @@ function uwuify(message) {
     if (!words) return "";
     let out = "";
     for (const word of words) {
-        // A run of one character (spaces, "!!!"), links, and mentions, channels and custom emoji stay as they are
+        // Runs of one character ("!!!"), links and <...> tokens (mentions, channels, custom emoji) stay as typed
         if ([...word].every(char => char === word[0]) || /^https?:\/\//.test(word) || /^<[^>]*>$/.test(word)) {
             out += word;
             continue;
@@ -120,7 +120,7 @@ export default definePlugin({
         add("gettime", "Returns the current time", [], () => `> **Current Time**: ${new Date().toLocaleString()}`);
         add("lenny", "Sends a lenny face", [{ ...message, required: false }], args => `${args.message ?? ""} ${LENNY}`);
         add("mock", "mOcK PeOpLe", [{ ...message, required: true }], args => mock(String(args.message)));
-        add("slap", "Slap someone/something.", [{ name: "victim", description: "Thing to slap", type: "string", required: true }], args => {
+        add("slap", "Slap someone or something", [{ name: "victim", description: "Thing to slap", type: "string", required: true }], args => {
             const me = ctx.discord.me();
             return `${me ? `<@${me.id}>` : "I"} slaps ${args.victim} around a bit with a large trout`;
         });

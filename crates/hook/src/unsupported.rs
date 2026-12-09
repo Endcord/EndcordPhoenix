@@ -9,8 +9,6 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// Refuses: there's no backend for this target.
-    ///
     /// # Safety
     /// None needed here; the signature matches the real backends.
     pub unsafe fn install(_function: &[u8], _detour: usize) -> Result<Self, Error> {

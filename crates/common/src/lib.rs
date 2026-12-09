@@ -199,7 +199,7 @@ pub fn keep_unreadable(path: &Path) {
 }
 
 /// `T` from a JSON object, keeping every field that reads as its type and the default for the rest. A field that is an
-/// object (the plugins that are on) keeps the entries that read. None unless it's an object.
+/// object (the plugins that are on) keeps the entries that parse. None unless it's an object.
 fn field_by_field<T: Default + Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     use serde_json::{Map, Value};
 
@@ -358,8 +358,8 @@ impl SettingsLocation {
 }
 
 impl Config {
-    /// The config on disk, or the default when there is none. A field of the wrong type (a hand edit, an older Endcord's format) falls back to its default
-    /// alone, so one bad value doesn't turn every plugin off.
+    /// The config on disk, or the default when there is none. A field of the wrong type (a hand edit, an older
+    /// Endcord's format) falls back to its default alone, so one bad value doesn't turn every plugin off.
     pub fn load(paths: &Paths) -> Self {
         let Ok(bytes) = fs::read(paths.config()) else { return Self::default() };
         let bytes = without_bom(&bytes);

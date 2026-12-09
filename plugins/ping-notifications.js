@@ -5,7 +5,7 @@ const GROUP_DM = 3;
 
 export default definePlugin({
     name: "PingNotifications",
-    description: "Customizable notifications with improved mention formatting",
+    description: "Notifications for mentions, DMs and friends' messages",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
@@ -15,7 +15,7 @@ export default definePlugin({
         friends: { type: "boolean", default: false, description: "Notify when friends send messages in servers" },
         mentions: { type: "boolean", default: true, description: "Notify when someone @mentions you directly" },
         dms: { type: "boolean", default: true, description: "Notify for direct messages (DMs)" },
-        showInActive: { type: "boolean", default: false, description: "Show notifications even for currently active channel" },
+        showInActive: { type: "boolean", default: false, description: "Notify even for the channel you're in" },
         ignoreMuted: { type: "boolean", default: true, description: "Skip notifications from muted servers, channels, or users" }
     },
     start(ctx) {

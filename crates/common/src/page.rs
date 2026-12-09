@@ -2018,7 +2018,10 @@ fn safety(paths: &Paths, version: &str) -> Section {
     });
     section.note(match update::previous(paths) {
         Some(previous) => {
-            format!("Going back: v{} is kept, by the button above or on its own if an update never starts", previous.version.trim_start_matches('v'))
+            format!(
+                "Going back: v{} is kept for the button above, and comes back on its own if an update keeps closing early",
+                previous.version.trim_start_matches('v')
+            )
         }
         None => "Going back: waiting. The first update keeps the version it replaces".to_owned(),
     });

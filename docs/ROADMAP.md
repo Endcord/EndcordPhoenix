@@ -75,8 +75,7 @@ seconds. That was fine for the tool and hopeless for a loader at startup.
   per build under its PE fingerprint (the cache is ignored unless the bytes still match). It runs `EngineThread` with a
   Phoenix `Host`, hooks the gateway, and keeps `status.json` current as plugins and settings change on disk.
 - A locator that doesn't resolve to exactly one function is left unhooked and named in `status.json` and on the
-  Endcord page; the rest still runs. If nothing at all can be hooked, the loader stays out and Discord runs plain. A
-  client that starts without Endcord beats one that crashes with it.
+  Endcord page; the rest still runs. If nothing at all can be hooked, the loader stays out and Discord runs plain.
 
 The gateway hook is verified on the real build. [HOOKING-NOTES.md](HOOKING-NOTES.md) has how to check it on a live run
 when a new build breaks it.

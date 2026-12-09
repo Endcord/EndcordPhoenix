@@ -193,14 +193,13 @@ plain data (JSON, text, numbers) run outside the scope, so a crash of Discord's 
 
 The crash guard only sees faults it can pin on a feature. `common/src/boot.rs` catches the rest: an abort, a hang that
 gets killed, a crash somewhere else. The loader writes `starting.json` at init and removes it after 30 seconds up, at a
-normal exit (`DllMain` on Windows, `atexit` on Linux and macOS), or when the launcher closes Discord itself. If it's still there at the next start, that start
-ended early. After three in a row, one start runs with every plugin that's on kept off, and the Endcord page names
-the plugins turned on since Discord last stayed up (`last-good.json`). Plugins turned on during that start still
-start. The next start is normal again.
+normal exit (`DllMain` on Windows, `atexit` on Linux and macOS), or when the launcher closes Discord itself. If
+it's still there at the next start, that start ended early. After three in a row, one start runs with every plugin
+that's on kept off, and the Endcord page names the plugins turned on since Discord last stayed up
+(`last-good.json`). A plugin turned on during that start runs as usual. The next start is normal again.
 
-When no start has stayed up since an update and even the start with plugins held back ended early, the release is to
-blame, not a plugin:
-the launcher puts the previous version back before the next start, skips the broken one, turns automatic updates off
-and says why on the Updater page. Electron Endcord does the same (its ADR 0003).
+When no start has stayed up since an update and even the start with plugins held back ended early, the release is at
+fault, not a plugin. The launcher puts the previous version back before the next start, skips the broken one, turns
+automatic updates off and says why on the Updater page. Electron Endcord does the same (its ADR 0003).
 
 What's done and what comes next is in [ROADMAP.md](ROADMAP.md).

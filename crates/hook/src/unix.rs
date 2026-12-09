@@ -192,7 +192,8 @@ impl Hook {
         unsafe { flush(page, code.len()) };
 
         let saved = function[..patch.len()].to_vec();
-        // SAFETY: the planner covered `patch.len()` bytes of `function`, so the patch stays inside it, and the caller keeps threads out.
+        // SAFETY: the planner covered `patch.len()` bytes of `function`, so the patch stays inside it, and the caller
+        // keeps threads out.
         if let Err(error) = unsafe { write_code(target, &patch) } {
             return Err(fail(error));
         }

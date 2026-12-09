@@ -1,4 +1,4 @@
-// Contractions, with and without their apostrophe, drive both fixing and expanding
+// Each contraction with and without its apostrophe, for fixing and expanding
 const CONTRACTIONS = {
     "wasn't": "was not", "can't": "cannot", "don't": "do not", "won't": "will not", "isn't": "is not", "aren't": "are not",
     "haven't": "have not", "hasn't": "has not", "hadn't": "had not", "doesn't": "does not", "didn't": "did not",
@@ -69,25 +69,25 @@ function addPeriods(text) {
 
 export default definePlugin({
     name: "PolishWording",
-    description: "Tweaks your messages to make them look nicer and have better grammar. See settings",
+    description: "Fixes apostrophes, capitals and punctuation in messages you send",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat"],
     permissions: ["requests"],
     settings: {
-        quickDisable: { type: "boolean", default: false, description: "Quick disable. Turns off message modifying without requiring a client reload." },
-        blockedWords: { type: "string", default: "", description: "Words that will not be capitalized (comma separated)." },
-        fixApostrophes: { type: "boolean", default: true, description: "Ensure contractions contain apostrophes." },
-        expandContractions: { type: "boolean", default: false, description: "Expand contractions." },
-        fixCapitalization: { type: "boolean", default: false, description: "Capitalize sentences." },
-        fixPunctuation: { type: "boolean", default: false, description: "Punctate sentences." },
-        fixPunctuationFrequency: { type: "number", default: 100, min: 0, max: 100, description: "Percent period frequency (this majorly annoys some people)." }
+        quickDisable: { type: "boolean", default: false, description: "Pause all changes to messages" },
+        blockedWords: { type: "string", default: "", description: "Words not to capitalize, separated by commas" },
+        fixApostrophes: { type: "boolean", default: true, description: "Add missing apostrophes to contractions" },
+        expandContractions: { type: "boolean", default: false, description: "Expand contractions" },
+        fixCapitalization: { type: "boolean", default: false, description: "Capitalize sentences" },
+        fixPunctuation: { type: "boolean", default: false, description: "End sentences with a period" },
+        fixPunctuationFrequency: { type: "number", default: 100, min: 0, max: 100, description: "How often to add a period, in percent" }
     },
     start(ctx) {
         const polish = input => {
             const s = ctx.settings;
-            // Code, links, and mentions, channels and custom emoji stay exactly as typed
+            // Code, links and <...> tokens stay as typed
             const code = [];
             let text = input.replace(/```[\s\S]*?```|`[\s\S]*?`|https?:\/\/\S+|<[^<>\s]+>/g, block => {
                 code.push(block);

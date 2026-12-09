@@ -51,7 +51,7 @@ export default definePlugin({
             const held = { ...request, body: { ...request.body, content: "" } };
             const form = FORM.exec((command[1] || "").trim());
             if (!form) {
-                ctx.ui.toast("Write it as /remindme 10 m what to remember. Units: m, h or d.");
+                ctx.ui.toast("Write it as /remindme 10 m what to remember. Units: m, h or d");
                 return held;
             }
             const amount = Number(form[1]);
@@ -59,17 +59,17 @@ export default definePlugin({
             const text = form[3].trim();
             const time = Date.now() + amount * unit.ms;
             if (amount <= 0) {
-                ctx.ui.toast("Give a positive amount of time.");
+                ctx.ui.toast("Give a positive amount of time");
                 return held;
             }
             if (!Number.isSafeInteger(time) || time > 8.64e15) {
-                ctx.ui.toast("That's too far in the future.");
+                ctx.ui.toast("That's too far in the future");
                 return held;
             }
             const reminder = { text, time, channelId: request.path.split("/")[2] };
             ctx.storage.set(KEY, [...saved(), reminder]);
             schedule(reminder);
-            ctx.ui.toast(`I'll remind you about "${text}" in ${amount} ${amount === 1 ? unit.one : unit.many}.`);
+            ctx.ui.toast(`I'll remind you about "${text}" in ${amount} ${amount === 1 ? unit.one : unit.many}`);
             return held;
         });
     },

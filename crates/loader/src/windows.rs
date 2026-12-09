@@ -53,8 +53,8 @@ fn hex16(bytes: &[u8]) -> String {
 /// `starting.json`, wide and zero-terminated, so a normal exit can remove it without allocating
 static STARTING: OnceLock<Vec<u16>> = OnceLock::new();
 
-/// At a normal exit, drops the crash note a handled fault left and the note that this start hasn't proved good (see
-/// `endcord_common::boot`). Nothing else runs under the loader lock.
+/// At a normal exit, removes a handled fault's crash note and `starting.json` (see `endcord_common::boot`). Nothing else
+/// runs under the loader lock.
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
 pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
@@ -63,7 +63,8 @@ pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, reserved: *mut
     if reason == DLL_PROCESS_DETACH && !reserved.is_null() {
         guard::clean_exit();
         if let Some(path) = STARTING.get() {
-            // SAFETY: `path` was built with a trailing zero, and deleting a file takes no lock the loader lock conflicts with.
+            // SAFETY: `path` was built with a trailing zero, and deleting a file takes no lock the loader lock conflicts
+            // with.
             unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(path.as_ptr()) };
         }
     }
@@ -127,7 +128,7 @@ fn init() -> Result<(), ()> {
     let located = match located {
         Ok(located) => located,
         Err(mut located) => {
-            // Gate locators stay out on a build whose manifest didn't fully resolve, as before
+            // Gate locators stay out on a build whose manifest didn't fully resolve
             located.gates.clear();
             let failed: Vec<String> = located.statuses.iter().filter(|locator| locator.found.is_none()).map(|locator| locator.name.clone()).collect();
             let problem = format!("{} didn't resolve on this Discord build, so plugins get no gateway events", failed.join(", "));
