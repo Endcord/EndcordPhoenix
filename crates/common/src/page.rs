@@ -1509,6 +1509,13 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let mut about = Section::new("About");
     about.button("Endcord server", "Help, news and CustomProfile sharing", Button { label: "Join".into(), action: Action::Open(Place::Server), primary: true });
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
+    if let Some(fingerprint) = status.as_ref().map(|status| status.discord.fingerprint.as_str()).filter(|fingerprint| !fingerprint.is_empty()) {
+        if crate::TESTED_BUILDS.contains(&fingerprint) {
+            about.note(format!("Discord build {fingerprint}, tested with this Endcord"));
+        } else {
+            about.note(format!("Discord build {fingerprint} is newer than this Endcord was tested on. endcord-check lists what works on it."));
+        }
+    }
 
     let mut blocks: Vec<Block> = guard_block(paths, status.as_ref()).into_iter().collect();
     blocks.extend(health_block(status.as_ref()));
@@ -2762,6 +2769,22 @@ mod tests {
         assert_eq!((title.as_str(), button.label.as_str(), button.action), ("Crash in Endcord", "Dismiss", Action::TurnBackOn));
         act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap();
         assert_eq!(card(&paths), None);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_about_section_says_whether_this_discord_was_tested() {
+        let paths = scratch("tested");
+        let notes = |paths: &Paths| -> Vec<String> {
+            let page = build(paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+            let Some(Block::Section(about)) = page.blocks.last() else { panic!() };
+            about.items.iter().filter_map(|item| if let Item::Note(text) = item { Some(text.clone()) } else { None }).collect()
+        };
+        let with = |fingerprint: &str| Status { discord: DiscordBuild { fingerprint: fingerprint.into(), ..DiscordBuild::default() }, ..Status::default() };
+        with(crate::TESTED_BUILDS[0]).save(&paths).unwrap();
+        assert!(notes(&paths)[0].ends_with("tested with this Endcord"));
+        with("00000000-00000000-00000000").save(&paths).unwrap();
+        assert!(notes(&paths)[0].contains("endcord-check"));
         _ = fs::remove_dir_all(&paths.root);
     }
 

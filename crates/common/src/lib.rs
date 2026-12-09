@@ -29,6 +29,9 @@ pub mod sha256;
 pub mod tab;
 pub mod update;
 
+/// Discord builds this Endcord was checked against with endcord-check before release (`scan::fingerprint`)
+pub const TESTED_BUILDS: &[&str] = &["407236a9-1e8a2000-1e866d4d"];
+
 /// The product's name, as people read it
 pub const NAME: &str = "Endcord Phoenix";
 
