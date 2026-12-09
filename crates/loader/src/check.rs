@@ -48,7 +48,7 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
     let index = LazyIndex::new(image);
     let mut checks = Vec::new();
 
-    // The manifest: without all of it the loader hooks nothing
+    // The manifest: today only the gateway handler
     let started = Instant::now();
     let manifest = Manifest::parse(MANIFEST).expect("the manifest is checked by the tests");
     let (xrefs, table) = index.get();
@@ -57,7 +57,7 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
             Some(function) => hookable(image, function),
             None => Err(format!("{:?}", resolved.outcome)),
         };
-        checks.push(Check { name: resolved.name.to_owned(), feature: "everything (the loader stays out)", result, millis: started.elapsed().as_millis() });
+        checks.push(Check { name: resolved.name.to_owned(), feature: "gateway events for plugins", result, millis: started.elapsed().as_millis() });
     }
 
     checks.push(timed("settings sidebar", "Endcord's rows in User Settings", || {

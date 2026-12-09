@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use endcord_sigscan::{Image, Layout};
+use endcord_sigscan::{Arch, Format, Image, Layout};
 
 /// The installed Phoenix, where its installer puts it
 fn installed() -> Option<PathBuf> {
@@ -48,16 +48,23 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let windows_build = bytes.starts_with(b"MZ");
+    let windows_build = image.format() == Format::Pe;
+    let kind = match (image.format(), image.arch()) {
+        (Format::Pe, _) => "Windows",
+        (Format::Elf, Arch::X86_64) => "Linux x86-64",
+        (Format::Elf, Arch::Aarch64) => "Linux or Android ARM64",
+        (Format::MachO, Arch::X86_64) => "macOS Intel",
+        (Format::MachO, Arch::Aarch64) => "macOS or iOS ARM64",
+    };
     let fingerprint = endcord::scan::file_fingerprint(&bytes);
     let checks = endcord::check::run(&image);
     let failed = checks.iter().filter(|check| !check.ok()).count();
 
     if json {
-        let report = serde_json::json!({ "path": path.display().to_string(), "fingerprint": fingerprint, "checks": checks });
+        let report = serde_json::json!({ "path": path.display().to_string(), "kind": kind, "fingerprint": fingerprint, "checks": checks });
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     } else {
-        println!("{} (build {fingerprint})\n", path.display());
+        println!("{} ({kind}, build {fingerprint})\n", path.display());
         let width = checks.iter().map(|check| check.name.len()).max().unwrap_or(0);
         for check in &checks {
             match &check.result {
