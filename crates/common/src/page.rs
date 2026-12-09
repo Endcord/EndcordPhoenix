@@ -1427,6 +1427,9 @@ fn problem(status: Option<&Status>) -> Option<Line> {
     if status.state != "running" {
         return Some(line(status.problem.clone().unwrap_or_else(|| format!("Endcord is {}", status.state)), Tone::Bad));
     }
+    if status.held.is_some() {
+        return Some(line("Plugins are off for this start", Tone::Bad));
+    }
     // The crash guard's card explains the hooks it held back
     let off: Vec<&str> =
         status.hooks.iter().filter(|hook| !hook.active && hook.problem.as_deref() != Some(guard::TURNED_OFF)).map(|hook| hook.name.as_str()).collect();
@@ -1469,6 +1472,23 @@ fn listed(names: &[&str]) -> String {
         [one] => (*one).to_owned(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// The card for a start that runs with plugins off, after starts that ended early
+fn held_block(status: Option<&Status>) -> Option<Block> {
+    let held = status?.held.as_ref()?;
+    let mut text = format!("Discord closed early {} times in a row, so plugins that are on stay off until a relaunch.", held.failed);
+    if !held.suspects.is_empty() {
+        let names: Vec<&str> = held.suspects.iter().map(String::as_str).collect();
+        text.push_str(&format!(" Turned on since Discord last stayed up: {}.", listed(&names)));
+    }
+    let mut section = Section::new("");
+    section.items.push(Item::Warning {
+        title: "Plugins are off for this start".into(),
+        text,
+        button: Button { label: "Relaunch".into(), action: Action::Relaunch { plain: false }, primary: true },
+    });
+    Some(Block::Section(section))
 }
 
 /// The crash guard's card: what it keeps off on this build, what comes back after a relaunch, or a crash in Endcord's
@@ -1603,7 +1623,8 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         }
     }
 
-    let mut blocks: Vec<Block> = guard_block(paths, status.as_ref()).into_iter().collect();
+    let mut blocks: Vec<Block> = held_block(status.as_ref()).into_iter().collect();
+    blocks.extend(guard_block(paths, status.as_ref()));
     blocks.extend(health_block(status.as_ref()));
     blocks.extend([Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)]);
     Page { header, blocks }
@@ -2481,7 +2502,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{BUILTIN, DiscordBuild, HookStatus, PluginStatus};
+    use crate::{BUILTIN, DiscordBuild, Held, HookStatus, PluginStatus};
 
     fn scratch(name: &str) -> Paths {
         let root = std::env::temp_dir().join(format!("endcord-page-{name}-{}", std::process::id()));
@@ -3035,6 +3056,23 @@ mod tests {
             warnings(&paths),
             [("2 plugins have trouble".to_owned(), "Alpha didn't start (start took longer than 1000 ms). Beta logged 9 errors".to_owned())]
         );
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_start_with_plugins_held_back_says_why_and_names_suspects() {
+        let paths = scratch("held");
+        let held = Held { failed: 3, suspects: vec!["Alpha".into(), "Beta".into()] };
+        Status { state: "running".into(), held: Some(held), ..Status::default() }.save(&paths).unwrap();
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+        assert_eq!(page.header.status, Some(line("Plugins are off for this start", Tone::Bad)));
+        let Some(Block::Section(section)) = page.blocks.first() else { panic!("the card comes first") };
+        let Some(Item::Warning { text, button, .. }) = section.items.first() else { panic!("a warning card") };
+        assert_eq!(
+            text,
+            "Discord closed early 3 times in a row, so plugins that are on stay off until a relaunch. Turned on since Discord last stayed up: Alpha and Beta."
+        );
+        assert_eq!(button.action, Action::Relaunch { plain: false });
         _ = fs::remove_dir_all(&paths.root);
     }
 

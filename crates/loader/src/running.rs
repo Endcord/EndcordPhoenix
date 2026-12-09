@@ -69,7 +69,25 @@ pub(crate) fn start_engine(paths: &Paths, log: &Arc<Log>, status: &mut Status) -
     let host = Arc::new(PhoenixHost::new(paths.clone(), log.clone()));
     let engine = EngineThread::spawn(host.clone(), Options::default()).map_err(|error| error.to_string())?;
     let mut folder = PluginFolder::new(paths.clone());
+    // Only Windows tells a normal exit apart, so only there can a start be counted as ending early
+    #[cfg(windows)]
+    let start = endcord_common::boot::begin(paths);
+    #[cfg(windows)]
+    if start.held {
+        folder.hold_enabled();
+    }
     folder.sync(&engine, log);
+    #[cfg(windows)]
+    if start.held {
+        let held = folder.held();
+        let names = folder.names();
+        let suspects = endcord_common::boot::suspects(paths, &held)
+            .into_iter()
+            .map(|id| names.iter().find(|(known, _)| *known == id).map_or(id.clone(), |(_, name)| name.clone()))
+            .collect();
+        log.warn(&format!("Discord closed early {} times in a row, so the {} plugins that are on stay off this time", start.failed, held.len()));
+        status.held = Some(endcord_common::Held { failed: start.failed, suspects });
+    }
     // Started before READY, so they see it live
     folder.take_started();
     host.set_names(folder.names());
@@ -290,10 +308,20 @@ impl Plugins for EngineThread {
 fn watch(chores: Chores) {
     let Some(loader) = LOADER.get() else { return };
     let mut ticks = 0u64;
+    // Once Discord has stayed up this long, the start was a good one (see `endcord_common::boot`)
+    #[cfg(windows)]
+    let (up, mut proved) = (std::time::Instant::now(), false);
     (chores.start)();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         ticks += 1;
+        #[cfg(windows)]
+        if !proved && up.elapsed() >= endcord_common::boot::HEALTHY_AFTER {
+            let held = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).held.is_some();
+            let running = (!held).then(|| loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running());
+            endcord_common::boot::confirm(&loader.paths, running);
+            proved = true;
+        }
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let config = Config::load(&loader.paths);
             DEBUG_LOG.store(config.debug_log, Ordering::Relaxed);

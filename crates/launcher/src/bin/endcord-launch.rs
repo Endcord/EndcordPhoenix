@@ -76,8 +76,9 @@ fn main() -> ExitCode {
             eprintln!("couldn't close {left:?}");
             return ExitCode::from(1);
         }
-        // It was running, so a fault it noted didn't crash it
+        // It was running, so a fault it noted didn't crash it, and closing it isn't a start that ended early
         endcord_common::guard::forget_crash_of(&paths, &others);
+        endcord_common::boot::forget(&paths);
         std::thread::sleep(Duration::from_millis(500));
     }
     if plain {

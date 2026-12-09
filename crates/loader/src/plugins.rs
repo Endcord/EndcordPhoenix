@@ -1,8 +1,8 @@
 //! Keeps the engine in step with Endcord's folder. Loads every plugin, runs the enabled ones, and picks up toggles,
 //! setting changes and edited or added plugin files while Discord runs.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 
@@ -41,6 +41,10 @@ pub struct Plugins {
     known: BTreeMap<String, Known>,
     /// Plugins started since `take_started` was last asked
     started: Vec<String>,
+    /// Turned on but kept off for this start, after starts that ended early. One turned on later still starts.
+    held: BTreeSet<String>,
+    /// The next sync holds back every plugin that's on
+    holding: bool,
 }
 
 fn hash(text: &str) -> u64 {
@@ -91,7 +95,7 @@ impl Plugins {
     pub fn new(paths: Paths) -> Self {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
         endcord_common::snapshot::daily(&paths, now);
-        Self { paths, known: BTreeMap::new(), started: Vec::new() }
+        Self { paths, known: BTreeMap::new(), started: Vec::new(), held: BTreeSet::new(), holding: false }
     }
 
     /// Brings the engine in line with the folder. Returns whether anything changed.
@@ -168,7 +172,11 @@ impl Plugins {
             if !known.loaded {
                 continue;
             }
-            let wanted = config.enabled(id);
+            let mut wanted = config.enabled(id);
+            if wanted && self.holding {
+                self.held.insert(id.clone());
+            }
+            wanted &= !self.held.contains(id);
             if wanted && !known.running {
                 match engine.start(id.clone()) {
                     Ok(()) => {
@@ -215,6 +223,7 @@ impl Plugins {
                 known.settings_text = settings_text;
             }
         }
+        self.holding = false;
         changed
     }
 
@@ -223,6 +232,20 @@ impl Plugins {
     }
 
     /// (id, display name)
+    /// Keeps every plugin that's on from starting at the next sync, for the rest of this start
+    pub fn hold_enabled(&mut self) {
+        self.holding = true;
+    }
+
+    /// The plugins [`Plugins::hold_enabled`] kept off
+    pub fn held(&self) -> Vec<String> {
+        self.held.iter().cloned().collect()
+    }
+
+    pub fn running(&self) -> Vec<String> {
+        self.known.iter().filter(|(_, known)| known.running).map(|(id, _)| id.clone()).collect()
+    }
+
     pub fn names(&self) -> Vec<(String, String)> {
         self.known.iter().map(|(id, known)| (id.clone(), known.name.clone())).collect()
     }

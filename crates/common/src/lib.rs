@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod boot;
 pub mod guard;
 pub mod page;
 pub mod pe;
@@ -143,6 +144,16 @@ impl Paths {
 
     pub fn guard(&self) -> PathBuf {
         self.root.join("guard.json")
+    }
+
+    /// Present while a start hasn't proved good: see [`boot`]
+    pub fn starting(&self) -> PathBuf {
+        self.root.join("starting.json")
+    }
+
+    /// The plugins running at the last start that stayed up
+    pub fn last_good(&self) -> PathBuf {
+        self.root.join("last-good.json")
     }
 }
 
@@ -385,6 +396,18 @@ pub struct Status {
     pub counters: Counters,
     /// What the crash guard keeps off on this build
     pub tripped: Vec<guard::Tripped>,
+    /// Set when this start runs with plugins off after starts that ended early
+    pub held: Option<Held>,
+}
+
+/// Why plugins are off for this start: see [`boot`]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Held {
+    /// Starts in a row that ended early
+    pub failed: u32,
+    /// Names of the plugins turned on since the last good start
+    pub suspects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

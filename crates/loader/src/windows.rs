@@ -50,7 +50,11 @@ fn hex16(bytes: &[u8]) -> String {
     bytes.iter().take(16).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
 }
 
-/// At a normal exit, drops the crash note a handled fault left. Nothing else runs under the loader lock.
+/// `starting.json`, wide and zero-terminated, so a normal exit can remove it without allocating
+static STARTING: OnceLock<Vec<u16>> = OnceLock::new();
+
+/// At a normal exit, drops the crash note a handled fault left and the note that this start hasn't proved good (see
+/// `endcord_common::boot`). Nothing else runs under the loader lock.
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
 pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
@@ -58,6 +62,10 @@ pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, reserved: *mut
     // A null `reserved` is FreeLibrary, never an exit
     if reason == DLL_PROCESS_DETACH && !reserved.is_null() {
         guard::clean_exit();
+        if let Some(path) = STARTING.get() {
+            // SAFETY: `path` was built with a trailing zero, and deleting a file takes no lock the loader lock conflicts with.
+            unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(path.as_ptr()) };
+        }
     }
     1
 }
@@ -78,6 +86,10 @@ fn init() -> Result<(), ()> {
         return Ok(());
     }
     let paths = Paths::discover();
+    {
+        use std::os::windows::ffi::OsStrExt;
+        _ = STARTING.set(paths.starting().as_os_str().encode_wide().chain([0]).collect());
+    }
     let log = running::open_log(&paths);
     let started = SystemTime::now();
     log.info(&format!("Endcord Phoenix {} in Discord (pid {})", env!("CARGO_PKG_VERSION"), std::process::id()));
@@ -215,7 +227,8 @@ fn init() -> Result<(), ()> {
 
     // Nothing at all found: not a Discord build Endcord knows (or not Discord), so it stays out entirely
     if hooks.is_empty() {
-        let problem = status.problem.take().map_or_else(|| "no hook could be installed".to_owned(), |problem| format!("{problem}, and nothing else could be hooked"));
+        let problem =
+            status.problem.take().map_or_else(|| "no hook could be installed".to_owned(), |problem| format!("{problem}, and nothing else could be hooked"));
         refuse(&mut status, problem);
         return Err(());
     }
