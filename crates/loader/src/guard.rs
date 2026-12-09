@@ -320,8 +320,11 @@ mod handler {
     /// # Safety
     /// `base` is a loaded module.
     unsafe fn image_size(base: usize) -> usize {
-        let pe = unsafe { std::ptr::read_unaligned((base + 0x3c) as *const u32) } as usize;
-        unsafe { std::ptr::read_unaligned((base + pe + 0x50) as *const u32) as usize }
+        // SAFETY: Windows mapped the module from a valid PE, so e_lfanew and SizeOfImage lie in its header page.
+        unsafe {
+            let pe = std::ptr::read_unaligned((base + 0x3c) as *const u32) as usize;
+            std::ptr::read_unaligned((base + pe + 0x50) as *const u32) as usize
+        }
     }
 
     /// Notes where Discord and this DLL sit and registers the handler, once
@@ -329,18 +332,24 @@ mod handler {
         if ARMED.swap(true, Ordering::Relaxed) {
             return;
         }
+        // SAFETY: a null name asks for the main module, which is always loaded.
         let discord = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
         if discord != 0 {
+            // SAFETY: `discord` is the main module's base.
             DISCORD.set(discord, unsafe { image_size(discord) });
         }
         let mut ours = std::ptr::null_mut();
         let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // SAFETY: FROM_ADDRESS takes any address in a module, here a function of ours, and only writes the handle to `ours`.
         if unsafe { GetModuleHandleExW(flags, arm as *const () as *const u16, &mut ours) } != 0 {
+            // SAFETY: `ours` is this DLL's base, and the DLL is running this code.
             OURS.set(ours as usize, unsafe { image_size(ours as usize) });
         }
         _ = PATH.set(paths.crash().as_os_str().encode_wide().chain(Some(0)).collect());
         // Written into the note's JSON as it is
         _ = FINGERPRINT.set(fingerprint.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
+        // SAFETY: `on_exception` only reads the record it is handed and never handles it. This DLL is never unloaded
+        // (Discord's hooked code jumps into it), so the handler can't dangle.
         unsafe { AddVectoredExceptionHandler(1, Some(on_exception)) };
     }
 
@@ -406,6 +415,7 @@ mod handler {
             return;
         }
         if let Some(path) = PATH.get() {
+            // SAFETY: `arm` set `path` with a trailing zero.
             unsafe { DeleteFileW(path.as_ptr()) };
         }
     }

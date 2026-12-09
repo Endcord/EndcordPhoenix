@@ -188,7 +188,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let noticed_at = noticed as *const () as usize;
     let stubs: Vec<Vec<u8>> = found.iter().map(|&(kind, _)| stub(kind as u32, noticed_at)).collect();
     let total: usize = stubs.iter().map(|code| code.len().next_multiple_of(16)).sum();
-    // SAFETY: init, nothing else allocates near the image concurrently.
+    // SAFETY: only allocates.
     let Some(block) = (unsafe { alloc_near(base, total.next_multiple_of(0x1000)) }) else {
         log.warn("actions: no room near the image for the stubs");
         statuses.push(HookStatus { name: "client.actions".into(), active: false, problem: Some("no room for the stubs".into()) });
@@ -200,10 +200,12 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         let here = at;
         at += code.len().next_multiple_of(16);
         let Some(body) = image.read(function.begin, (function.end - function.begin) as usize) else { continue };
+        // SAFETY: `total` counts every stub rounded up to 16 bytes, so `here..here + code.len()` is inside the read-write block.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), here as *mut u8, code.len()) };
         // SAFETY: the bounds come from the exception table, so `body` is the whole function, and no thread runs it yet.
         match unsafe { Hook::install(body, here) } {
             Ok(hook) => {
+                // SAFETY: the stub's last 8 bytes are its jump slot, written just above, and the block isn't executable yet.
                 unsafe { std::ptr::write_unaligned((here + code.len() - 8) as *mut u64, hook.original() as u64) };
                 hooked[kind] += 1;
                 hooks.push(hook);
@@ -212,6 +214,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         }
     }
     let mut old: PAGE_PROTECTION_FLAGS = 0;
+    // SAFETY: the whole block alloc_near gave us, every stub in it complete.
     if unsafe { VirtualProtect(block as *const _, total.next_multiple_of(0x1000), PAGE_EXECUTE_READ, &mut old) } == 0 {
         // A stub that can't execute would crash, so unhook everything before Discord's main thread starts
         log.error("actions: the stubs couldn't be made executable, so nothing is watched");

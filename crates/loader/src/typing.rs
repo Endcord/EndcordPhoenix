@@ -94,7 +94,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         }
     };
     let Some(code) = image.read(function.begin, (function.end - function.begin) as usize) else { return };
-    // SAFETY: the bounds come from the exception table, so `code` is the whole function.
+    // SAFETY: the bounds come from the exception table, so `code` is the whole function, and no thread runs it yet.
     match unsafe { Hook::install(code, typing_detour as *const () as usize) } {
         Ok(hook) => {
             ORIGINAL.store(hook.original(), Ordering::SeqCst);
@@ -138,6 +138,9 @@ unsafe extern "C-unwind" fn typing_detour(client: usize, channel: usize, text: u
     if skip {
         return 0;
     }
+    // SAFETY: `install` stores the trampoline right after hooking, before Discord's main thread runs, so no call gets
+    // here first. It runs the original, which gets its own arguments back.
     let original: Call = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
+    // SAFETY: see `original` above.
     guard::discord(|| unsafe { original(client, channel, text, length, restored, f) })
 }

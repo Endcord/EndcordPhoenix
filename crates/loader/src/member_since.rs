@@ -92,7 +92,7 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
         }
     };
     let Some(code) = image.read(function.begin, (function.end - function.begin) as usize) else { return };
-    // SAFETY: the bounds come from the exception table.
+    // SAFETY: the bounds come from the exception table, so `code` is the whole function, and no thread runs it yet.
     match unsafe { Hook::install(code, format_detour as *const () as usize) } {
         Ok(hook) => {
             ORIGINAL.store(hook.original(), Ordering::SeqCst);
@@ -112,6 +112,9 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
 unsafe extern "C-unwind" fn format_detour(out: usize, cx: usize, seconds: i64) -> usize {
     let _scope = guard::enter(Feature::MemberSince);
     let seconds = std::panic::catch_unwind(|| crate::overrides::member_since(seconds, crate::windows::me_id().as_deref())).ok().flatten().unwrap_or(seconds);
+    // SAFETY: `install` stores the trampoline right after hooking, before Discord's main thread runs, so no call gets
+    // here first. It runs the original helper, whose signature `Format` spells out.
     let original: Format = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
+    // SAFETY: Discord's own arguments, with only the date (a plain integer) maybe changed.
     guard::discord(|| unsafe { original(out, cx, seconds) })
 }

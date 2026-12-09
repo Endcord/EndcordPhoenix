@@ -1,10 +1,11 @@
 //! Discord's main window, the biggest visible unowned top-level window of this process. Pets walk on it, and its thread
 //! is the UI thread the key hook goes on.
+//!
+//! The window functions here all check the handle they get and fail on a stale one, so any HWND value is safe to pass.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GetClassNameW, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
 };
@@ -21,20 +22,28 @@ struct Search {
     area: i64,
 }
 
+/// EnumWindows callback. `data` is the `Search` that `main_window` passes.
 unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+    // SAFETY: main_window lends its `Search` for the EnumWindows call, which calls back on the same thread before returning.
     let search = unsafe { &mut *(data as *mut Search) };
     let mut process = 0;
-    unsafe { GetWindowThreadProcessId(window, &mut process) };
-    if process != search.process || unsafe { IsWindowVisible(window) } == 0 || !unsafe { GetWindow(window, GW_OWNER) }.is_null() {
+    // SAFETY: handle checks only. `process` is the one thing written.
+    let skip = unsafe {
+        GetWindowThreadProcessId(window, &mut process);
+        process != search.process || IsWindowVisible(window) == 0 || !GetWindow(window, GW_OWNER).is_null()
+    };
+    if skip {
         return 1;
     }
     let mut class = [0u16; 64];
+    // SAFETY: the buffer's own length is passed, and the count returned is less than that.
     let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
     let class = String::from_utf16_lossy(&class[..length]);
     if OURS.contains(&class.as_str()) {
         return 1;
     }
-    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    let mut rect = RECT::default();
+    // SAFETY: writes only `rect`.
     if unsafe { GetWindowRect(window, &mut rect) } == 0 {
         return 1;
     }
@@ -48,11 +57,14 @@ unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
 
 pub fn main_window() -> Option<HWND> {
     let kept = FOUND.load(Ordering::Relaxed) as HWND;
-    if !kept.is_null() && unsafe { IsWindow(kept) } != 0 && unsafe { IsWindowVisible(kept) } != 0 {
+    // SAFETY: handle checks only, and a window found earlier may be gone by now, which they report.
+    if !kept.is_null() && unsafe { IsWindow(kept) != 0 && IsWindowVisible(kept) != 0 } {
         return Some(kept);
     }
-    let mut search = Search { process: unsafe { GetCurrentProcessId() }, best: std::ptr::null_mut(), area: 0 };
+    let mut search = Search { process: std::process::id(), best: std::ptr::null_mut(), area: 0 };
+    // SAFETY: `visit` takes `search` back from the LPARAM and uses it only until EnumWindows returns.
     unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
+    // SAFETY: as for the first check.
     if search.best.is_null() && !kept.is_null() && unsafe { IsWindow(kept) } != 0 {
         // Hidden (in the tray) or minimised, but still Discord's
         return Some(kept);
@@ -65,6 +77,7 @@ pub fn main_window() -> Option<HWND> {
 
 pub fn ui_thread() -> Option<u32> {
     let window = main_window()?;
+    // SAFETY: a null process pointer is allowed, and a window gone meanwhile returns 0.
     let thread = unsafe { GetWindowThreadProcessId(window, std::ptr::null_mut()) };
     (thread != 0).then_some(thread)
 }
@@ -108,6 +121,7 @@ static WANTED_TITLE: std::sync::Mutex<Option<Vec<u16>>> = std::sync::Mutex::new(
 fn window_title(window: HWND) -> Vec<u16> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
     let mut buffer = [0u16; 512];
+    // SAFETY: the buffer's own length is passed, and the count returned is less than that.
     let length = unsafe { GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32) }.max(0) as usize;
     buffer[..length].to_vec()
 }
@@ -140,6 +154,7 @@ pub fn keep_title() {
     };
     if current != target {
         let text: Vec<u16> = target.iter().copied().chain(Some(0)).collect();
+        // SAFETY: `text` ends in a zero and outlives the call, which waits for the window's thread to copy it.
         unsafe { SetWindowTextW(window, text.as_ptr()) };
     }
 }
@@ -162,6 +177,7 @@ pub fn open_link(url: &str) -> bool {
     }
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, target) = (wide("open"), wide(url));
+    // SAFETY: both strings end in a zero and outlive the call. The other pointers are optional and null.
     let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
     result as usize > 32
 }
