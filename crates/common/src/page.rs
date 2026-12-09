@@ -3582,6 +3582,7 @@ mod tests {
             archive: None,
             files: Vec::new(),
             sums: None,
+            signature: None,
             skipped: None,
             checked_at: now_millis(),
             problem: None,

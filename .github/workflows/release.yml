@@ -2,6 +2,7 @@ name: Release
 
 # A tag like v0.2.0 builds and publishes a release. The launcher's updater downloads endcord.dll and the .exe files
 # one by one and checks each against SHA256SUMS. The zip holds the same files for a manual install.
+# SHA256SUMS.sig is signed and uploaded by hand afterwards (docs/RELEASING.md), never here.
 
 on:
   push:

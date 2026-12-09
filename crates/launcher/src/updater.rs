@@ -13,6 +13,8 @@ const GITHUB_JSON: &str = "application/vnd.github+json";
 const FILE_LIMIT: usize = 64 << 20;
 const API_LIMIT: usize = 4 << 20;
 const SUMS_LIMIT: usize = 64 << 10;
+/// A DER ECDSA signature is at most 72 bytes
+const SIGNATURE_LIMIT: usize = 1 << 10;
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -58,6 +60,7 @@ pub fn check(paths: &Paths) -> Check {
             archive: None,
             files: Vec::new(),
             sums: None,
+            signature: None,
             skipped: None,
             checked_at: now_millis(),
             problem: Some(if problem.contains("404") { format!("{repository} has no published release yet") } else { problem }),
@@ -82,6 +85,13 @@ pub fn download(paths: &Paths) -> Result<Staged, String> {
     }
     let sums_asset = check.sums.as_ref().ok_or("the release has no SHA256SUMS")?;
     let sums = http::get(&sums_asset.url, None, SUMS_LIMIT, API_TIMEOUT)?;
+    if !update::SIGNING_KEYS.is_empty() {
+        let signature = match &check.signature {
+            Some(asset) => Some(http::get(&asset.url, None, SIGNATURE_LIMIT, API_TIMEOUT)?),
+            None => None,
+        };
+        update::check_signature(&sums, signature.as_deref(), update::SIGNING_KEYS)?;
+    }
     let sums = update::parse_sums(&String::from_utf8_lossy(&sums));
     let mut files = Vec::new();
     for asset in &check.files {

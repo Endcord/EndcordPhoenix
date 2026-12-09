@@ -42,6 +42,7 @@ Docs:
 - [SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md): how the pages are drawn inside Discord, and a live-test checklist
 - [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
 - [ROADMAP.md](docs/ROADMAP.md): what the client turned out to be, and what comes next
+- [RELEASING.md](docs/RELEASING.md): publishing a release, and signing it
 - [HOOKING-NOTES.md](docs/HOOKING-NOTES.md): finding the gateway and HTTP functions in a build
 
 ## A plugin

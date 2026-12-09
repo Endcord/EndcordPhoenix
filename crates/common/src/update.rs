@@ -43,6 +43,13 @@ pub fn repository(config: &Config) -> String {
 pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe", "endcord-start.exe", "endcord-check.exe"];
 /// The release file listing each file's SHA-256, as `sha256sum` writes it
 pub const SUMS: &str = "SHA256SUMS";
+/// `SUMS` signed with Endcord's release key: `openssl dgst -sha256 -sign <key> -out SHA256SUMS.sig SHA256SUMS`
+pub const SIGNATURE: &str = "SHA256SUMS.sig";
+
+/// The public keys a release's `SHA256SUMS.sig` must verify under, as hex of the uncompressed point (65 bytes, from
+/// `openssl ec -in <key> -pubout -outform DER | tail -c 65`): the one every release uses and a backup kept offline.
+/// While this is empty, releases aren't required to be signed. docs/RELEASING.md says how to make the keys.
+pub const SIGNING_KEYS: &[&str] = &[];
 
 /// Files from earlier releases (the old control panel) that an update removes. One still in use stays until a later
 /// update.
@@ -184,6 +191,10 @@ impl Release {
     pub fn sums(&self) -> Option<&Asset> {
         self.assets.iter().find(|asset| asset.name == SUMS)
     }
+
+    pub fn signature(&self) -> Option<&Asset> {
+        self.assets.iter().find(|asset| asset.name == SIGNATURE)
+    }
 }
 
 /// The newest release in GitHub's `releases` list, skipping drafts, and pre-releases unless `pre` is set
@@ -211,6 +222,9 @@ pub struct Check {
     pub files: Vec<Asset>,
     #[serde(default)]
     pub sums: Option<Asset>,
+    /// `SHA256SUMS.sig`, required once [`SIGNING_KEYS`] has a key
+    #[serde(default)]
+    pub signature: Option<Asset>,
     /// The newest release, left alone because it was gone back from
     #[serde(default)]
     pub skipped: Option<String>,
@@ -229,6 +243,7 @@ pub fn compare(current: &str, release: &Release, checked_at: u64) -> Check {
         archive: release.windows_archive().cloned(),
         files: release.files(),
         sums: release.sums().cloned(),
+        signature: release.signature().cloned(),
         skipped: None,
         checked_at,
         problem: None,
@@ -240,6 +255,9 @@ pub fn compare(current: &str, release: &Release, checked_at: u64) -> Check {
                 check.problem = Some(format!("{} has no endcord.dll to install", release.tag_name));
             } else if check.available && check.sums.is_none() {
                 check.problem = Some(format!("{} has no {SUMS} to check its files against", release.tag_name));
+            } else if check.available && !SIGNING_KEYS.is_empty() && check.signature.is_none() {
+                // Signed by hand after the release is published, so it may come a little later
+                check.problem = Some(format!("{} isn't signed yet", release.tag_name));
             }
         }
         (_, None) => check.problem = Some(format!("the release tag {:?} isn't a version", release.tag_name)),
@@ -293,6 +311,19 @@ pub fn parse_sums(text: &str) -> BTreeMap<String, String> {
             (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()).then(|| (name.to_owned(), hash.to_ascii_lowercase()))
         })
         .collect()
+}
+
+/// Ok when `sums` (the bytes of `SHA256SUMS`) is signed by one of `keys`, or when there are no keys yet
+pub fn check_signature(sums: &[u8], signature: Option<&[u8]>, keys: &[&str]) -> Result<(), String> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let signature = signature.ok_or_else(|| format!("the release has no {SIGNATURE}"))?;
+    let signed = keys.iter().any(|key| {
+        let key: Option<Vec<u8>> = (0..key.len()).step_by(2).map(|at| key.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
+        key.is_some_and(|key| crate::p256::verify(&key, sums, signature))
+    });
+    if signed { Ok(()) } else { Err(format!("{SIGNATURE} isn't signed by Endcord's release key, so nothing was installed")) }
 }
 
 /// Ok when `bytes` is the `name` the release's sums list, and a whole x86-64 binary of the kind its name says
@@ -439,6 +470,7 @@ pub fn report_problem(paths: &Paths, current: &str, problem: String, now: u64) -
         archive: None,
         files: Vec::new(),
         sums: None,
+        signature: None,
         skipped: None,
         checked_at: now,
         problem: Some(problem),
@@ -690,5 +722,23 @@ mod tests {
         assert_eq!(check.problem.as_deref(), Some("Couldn't go back to the previous version: denied"));
         assert!(!check.available, "nothing is offered with it");
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn sums_must_be_signed_once_there_is_a_key() {
+        // A throwaway key, and OpenSSL's signature over these sums
+        let key = "04255b34d8e0635fc12d885182897d17baa9c1ca9f178984ac2e3f2e34f7cce159cbe533fe5fc283bb575372507cd1f02ada50b5031a41a2ef24f5bdc80e47417b";
+        let sums = b"abc123  endcord.dll\nmessage 1\n";
+        let signature =
+            "3046022100ef94cbc68210f3db977578094d62ecdccdc68fca277717a40f1a672515c71eb60221008f4f42e6cfab7158549e157336d7a44adfcb85d02e4980d640ad562336fc768d";
+        let signature: Vec<u8> = (0..signature.len()).step_by(2).map(|at| u8::from_str_radix(&signature[at..at + 2], 16).unwrap()).collect();
+
+        assert_eq!(check_signature(sums, None, &[]), Ok(()), "no keys yet, so nothing is required");
+        assert_eq!(check_signature(sums, Some(&signature), &["04ff", key]), Ok(()), "the backup key may be the one that signed");
+        assert!(check_signature(sums, None, &[key]).unwrap_err().contains("has no SHA256SUMS.sig"));
+        assert!(check_signature(b"abc123  endcord.dll\nmessage 2\n", Some(&signature), &[key]).unwrap_err().contains("isn't signed by"));
+
+        let release = release("v0.2.0", &["endcord.dll", "SHA256SUMS", "SHA256SUMS.sig"]);
+        assert!(compare("0.1.0", &release, 5).signature.is_some_and(|asset| asset.name == SIGNATURE));
     }
 }
