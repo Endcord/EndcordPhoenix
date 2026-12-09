@@ -138,8 +138,29 @@ const MUTED: f32 = 0.7;
 struct Cached {
     entry: usize,
     built: Instant,
+    /// Built before the last change: drawn again from the files, but its controls still map clicks on what is on screen
+    stale: bool,
     page: Page,
     catalog: Catalog,
+}
+
+/// `mutex`'s guard unless someone holds it; one a panic left poisoned is used as it is, since what it guards is plain
+/// data that is always whole (a poisoned lock read as busy left the page and the keyboard dead until Discord restarted)
+fn take<T>(mutex: &'static Mutex<T>) -> Option<std::sync::MutexGuard<'static, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// The page is drawn from the files again next time; the last catalog is kept, for a moment the plugins are busy
+fn invalidate() {
+    if let Some(mut cache) = take(&CACHE)
+        && let Some(cached) = cache.as_mut()
+    {
+        cached.stale = true;
+    }
 }
 
 /// A track-caller location for the builders that take one
@@ -334,9 +355,7 @@ pub fn open(index: usize) -> bool {
     if OPEN.swap(index + 1, Ordering::Relaxed) != index + 1 {
         stop_search(true);
     }
-    if let Ok(mut cache) = CACHE.try_lock() {
-        *cache = None;
-    }
+    invalidate();
     true
 }
 
@@ -352,7 +371,7 @@ pub fn close() {
 fn stop_search(clear: bool) {
     SEARCHING.store(false, Ordering::Relaxed);
     DROPPING.store(false, Ordering::Relaxed);
-    if let Ok(mut view) = VIEW.try_lock() {
+    if let Some(mut view) = take(&VIEW) {
         view.searching = false;
         view.finding = false;
         page::stop_dropping(&mut view);
@@ -385,6 +404,15 @@ pub fn title() -> Option<&'static str> {
 /// # Safety
 /// `out` must be the section view's output slot, on Discord's UI thread inside its render.
 pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
+    // A panic must not unwind into Discord: Discord's own (empty) section draws instead
+    std::panic::catch_unwind(|| unsafe { draw_page(out, cx) }).ok().flatten()
+}
+
+/// [`draw`]'s work
+///
+/// # Safety
+/// As [`draw`].
+unsafe fn draw_page(out: usize, cx: usize) -> Option<usize> {
     let index = open_entry()?;
     let builders = BUILDERS.get()?;
     if out == 0 {
@@ -414,15 +442,16 @@ pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
 
 /// The page for entry `index`, from the cache when it is fresh. None when the cache is busy.
 fn current_page(index: usize) -> Option<Page> {
-    let mut cache = CACHE.try_lock().ok()?;
-    let fresh = cache.as_ref().is_some_and(|cached| cached.entry == index && cached.built.elapsed() < REFRESH);
+    let mut cache = take(&CACHE)?;
+    let fresh = cache.as_ref().is_some_and(|cached| cached.entry == index && !cached.stale && cached.built.elapsed() < REFRESH);
     if !fresh {
         let paths = PATHS.get()?;
+        // While the plugins are being synced their catalog is busy: the last one stands in
         let catalog = crate::windows::plugin_catalog().or_else(|| cache.as_ref().map(|cached| cached.catalog.clone())).unwrap_or_default();
-        let view = VIEW.try_lock().map(|view| view.clone()).unwrap_or_default();
+        let view = take(&VIEW)?.clone();
         let mut page = page::build(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"), &view);
         page.truncate_controls(MAX_CONTROLS);
-        *cache = Some(Cached { entry: index, built: Instant::now(), page, catalog });
+        *cache = Some(Cached { entry: index, built: Instant::now(), stale: false, page, catalog });
     }
     Some(cache.as_ref()?.page.clone())
 }
@@ -1623,7 +1652,7 @@ impl Ui<'_> {
 /// The action of control `control` on the open page, from the cache the page was drawn from
 fn control_action(control: usize) -> Option<Action> {
     let index = open_entry()?;
-    let cache = CACHE.try_lock().ok()?;
+    let cache = take(&CACHE)?;
     let cached = cache.as_ref().filter(|cached| cached.entry == index)?;
     cached.page.control(control).map(|found| found.action())
 }
@@ -1751,6 +1780,8 @@ fn run(control: usize, on: bool, app: usize) {
         let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let outcome = page::act(paths, &action, on, &mut view);
         SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
+        // Any control but the eyedropper puts it away
+        DROPPING.store(view.picker.as_ref().is_some_and(|picker| picker.dropping), Ordering::Relaxed);
         Some((action.clone(), outcome))
     });
     match result {
@@ -1791,9 +1822,7 @@ fn run(control: usize, on: bool, app: usize) {
         Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {} not changed: {error}", brief(&action))),
         Ok(None) | Err(_) => {}
     }
-    if let Ok(mut cache) = CACHE.try_lock() {
-        *cache = None;
-    }
+    invalidate();
     // Ask the settings view to draw again, so the page shows the new state.
     if let Some(builders) = BUILDERS.get()
         && ENTITY_SEEN.load(Ordering::Relaxed)
@@ -1861,7 +1890,7 @@ pub(crate) fn install_key_hook_on(thread: u32) {
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let message = unsafe { &mut *(lparam as *mut MSG) };
-        _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::settings::keep_visibility();
             if (DROPPING.load(Ordering::Relaxed) || SWALLOW_UP.load(Ordering::Relaxed)) && take_drop(message) {
                 return;
@@ -1875,6 +1904,12 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                 message.message = windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL;
             }
         }));
+        if handled.is_err() {
+            // A bug while taking a key: keys and clicks go back to Discord rather than into nothing
+            SEARCHING.store(false, Ordering::Relaxed);
+            DROPPING.store(false, Ordering::Relaxed);
+            SWALLOW_UP.store(false, Ordering::Relaxed);
+        }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -1890,6 +1925,11 @@ fn take_drop(message: &mut MSG) -> bool {
         WM_LBUTTONUP if SWALLOW_UP.swap(false, Ordering::Relaxed) => {
             message.message = WM_NULL;
             true
+        }
+        // The held-back click was let go outside Discord, so its button-up never came: this click is a new one
+        WM_LBUTTONDOWN if !DROPPING.load(Ordering::Relaxed) => {
+            SWALLOW_UP.store(false, Ordering::Relaxed);
+            false
         }
         WM_LBUTTONDOWN if DROPPING.swap(false, Ordering::Relaxed) => {
             message.message = WM_NULL;
@@ -1932,7 +1972,7 @@ fn screen_pixel(x: i32, y: i32) -> Option<u32> {
 /// The eyedropper is done: its colour (if it took one) goes into the open picker's setting, and the page draws again
 fn finish_drop(taken: Option<u32>) {
     let Some(paths) = PATHS.get() else { return };
-    if let Ok(mut view) = VIEW.try_lock() {
+    if let Some(mut view) = take(&VIEW) {
         match taken {
             Some(rgb) => {
                 if let Err(error) = page::dropped(paths, &mut view, rgb) {
@@ -1942,9 +1982,7 @@ fn finish_drop(taken: Option<u32>) {
             None => page::stop_dropping(&mut view),
         }
     }
-    if let Ok(mut cache) = CACHE.try_lock() {
-        *cache = None;
-    }
+    invalidate();
     redraw_outside_a_frame();
 }
 
@@ -1954,6 +1992,8 @@ fn is_f8(message: &MSG) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
     message.message == WM_KEYDOWN
         && message.wParam as u16 == VK_F8
+        // Held down, the key repeats: only the first press counts
+        && (message.lParam >> 30) & 1 == 0
         && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|&key| unsafe { GetKeyState(i32::from(key)) } >= 0)
 }
 
@@ -2027,7 +2067,7 @@ fn take_message(message: &mut MSG) {
 /// Ctrl+V: the clipboard's text, up to its first line, goes into the search box
 fn paste() {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
     if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {
@@ -2038,8 +2078,11 @@ fn paste() {
     if !data.is_null() {
         let units = unsafe { GlobalLock(data) } as *const u16;
         if !units.is_null() {
+            // Never past the clipboard's own memory, even without a terminator; as much as a setting takes (a picture's
+            // link is longer than the search box's 64 characters)
+            let most = (unsafe { GlobalSize(data) } / 2).min(page::MAX_DRAFT + 1);
             let mut length = 0;
-            while length < page::MAX_QUERY * 2 && unsafe { *units.add(length) } != 0 {
+            while length < most && unsafe { *units.add(length) } != 0 {
                 length += 1;
             }
             text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(units, length) });
@@ -2047,8 +2090,24 @@ fn paste() {
         }
     }
     unsafe { CloseClipboard() };
-    for c in text.lines().next().unwrap_or_default().chars() {
-        type_key(Key::Char(c));
+    type_text(text.lines().next().unwrap_or_default());
+}
+
+/// Several characters at once (a paste): typed in one go, drawn once
+fn type_text(text: &str) {
+    let Some(paths) = PATHS.get() else { return };
+    let changed = {
+        let Some(mut view) = take(&VIEW) else { return };
+        let mut changed = false;
+        for c in text.chars() {
+            changed |= page::type_key(paths, &mut view, Key::Char(c));
+        }
+        SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
+        changed
+    };
+    if changed {
+        invalidate();
+        redraw_outside_a_frame();
     }
 }
 
@@ -2057,7 +2116,7 @@ fn paste() {
 fn type_key(key: Key) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
-        let Ok(mut view) = VIEW.try_lock() else { return };
+        let Some(mut view) = take(&VIEW) else { return };
         let changed = page::type_key(paths, &mut view, key);
         SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         changed
@@ -2065,9 +2124,7 @@ fn type_key(key: Key) {
     if !changed {
         return;
     }
-    if let Ok(mut cache) = CACHE.try_lock() {
-        *cache = None;
-    }
+    invalidate();
     redraw_outside_a_frame();
 }
 

@@ -393,26 +393,35 @@ fn watch() {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let config = Config::load(&loader.paths);
             DEBUG_LOG.store(config.debug_log, Ordering::Relaxed);
-            let mut folder = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if RELOAD.swap(false, Ordering::Relaxed) {
-                folder.forget();
-                loader.log.info("reloading every plugin, as the settings page asked");
-            }
-            let changed = folder.sync(&loader.engine, &loader.log);
-            if changed {
-                loader.host.set_names(folder.names());
-            }
-            // A plugin started after READY gets it, as if it had been running then
-            let ready = LAST_READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-            for id in folder.take_started() {
-                if let Some(ready) = ready.clone() {
-                    loader.engine.post(move |engine| engine.replay(&id, "READY", &ready));
+            // Saves made before this sync reach their plugins after it; one made while it runs waits for the next
+            let saved = take_after_save();
+            // The folder is held only while it syncs: the settings page reads its catalog while drawing, and what
+            // follows may wait on Discord's UI thread (the window title)
+            let (changed, statuses) = {
+                let mut folder = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if RELOAD.swap(false, Ordering::Relaxed) {
+                    folder.forget();
+                    loader.log.info("reloading every plugin, as the settings page asked");
                 }
-            }
+                let changed = folder.sync(&loader.engine, &loader.log);
+                if changed {
+                    loader.host.set_names(folder.names());
+                }
+                // A plugin started after READY gets it, as if it had been running then
+                let ready = LAST_READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                for id in folder.take_started() {
+                    if let Some(ready) = ready.clone() {
+                        loader.engine.post(move |engine| engine.replay(&id, "READY", &ready));
+                    }
+                }
+                (changed, folder.statuses())
+            };
+            // Read again: the sync can take a while, and a switch flipped meanwhile counts
+            let config = Config::load(&loader.paths);
             settings::set_hide_endcord(config.enabled("hide-endcord"));
             settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
             // Buttons pressed on a page that saved first: the plugins have the saved settings now
-            for (plugin, key) in take_after_save() {
+            for (plugin, key) in saved {
                 loader.engine.post(move |engine| engine.action(&plugin, &key));
             }
             window::keep_title();
@@ -430,7 +439,7 @@ fn watch() {
                         counters.frames, counters.events, counters.replaced, counters.dropped
                     ));
                 }
-                status.plugins = folder.statuses();
+                status.plugins = statuses;
                 status.counters = counters;
                 status.updated_at = unix_millis(SystemTime::now());
                 _ = status.save(&loader.paths);

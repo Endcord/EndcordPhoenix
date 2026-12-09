@@ -143,8 +143,12 @@ pub struct View {
 pub struct Editing {
     pub plugin: String,
     pub key: String,
-    /// It takes a number: the text is read as one when it is saved
+    /// It takes a number: the text is read as one when it is saved, and kept within these
     pub number: bool,
+    pub min: Option<serde_json::Number>,
+    pub max: Option<serde_json::Number>,
+    /// What it held when typing started: saved again unchanged, nothing is written
+    pub from: String,
     /// One number of a colour, typed into its picker; the colour keeps its other numbers
     pub part: Option<Part>,
     /// What is typed is held unsaved, like every change on its page
@@ -255,8 +259,9 @@ pub enum Action {
     Dropdown(Option<DropdownId>),
     /// Pick a tag in the tag filter, or unpick it (a drop-down's choice; the list stays open)
     Tag(String),
-    /// Type into a plugin's text or number setting (a click on its field), starting from what it holds
-    Edit { plugin: String, key: String, number: bool, from: String },
+    /// Type into a plugin's text or number setting (a click on its field), starting from what it holds; a number is
+    /// kept within its setting's `min` and `max`
+    Edit { plugin: String, key: String, number: bool, from: String, min: Option<serde_json::Number>, max: Option<serde_json::Number> },
     /// A plugin's own button (`actions` in its definition)
     PluginAction { plugin: String, key: String },
     /// Write every event plugins see to the log
@@ -455,6 +460,7 @@ pub struct Section {
 
 /// One card of a grid
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "a page has a few dozen cards, built once a second at most; nothing to save by boxing")]
 pub enum Card {
     /// A plugin: its name and tags, a settings gear and its switch, then its description
     Plugin { action: Action, name: String, description: String, on: bool, tags: Vec<Line>, settings: Option<Action> },
@@ -949,9 +955,15 @@ fn accepts(setting: &Value, value: &Value) -> bool {
 fn saved_settings(paths: &Paths, plugin: &str) -> Map<String, Value> {
     fs::read(paths.settings(plugin))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(crate::without_bom(&bytes)).ok())
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default()
+}
+
+/// Writes a plugin's settings file; one there that doesn't read is kept as `<id>.json.unreadable` first
+fn write_settings(paths: &Paths, plugin: &str, settings: Map<String, Value>) -> io::Result<()> {
+    crate::keep_unreadable(&paths.settings(plugin));
+    write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(settings)).map_err(io::Error::other)?)
 }
 
 /// A plugin's settings as they stand: the saved value of each declared key when it is valid, else the default
@@ -972,7 +984,7 @@ pub fn set_setting(paths: &Paths, plugin: &str, key: &str, value: Value) -> io::
     }
     let mut saved = saved_settings(paths, plugin);
     saved.insert(key.to_owned(), value);
-    write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(saved)).map_err(io::Error::other)?)
+    write_settings(paths, plugin, saved)
 }
 
 /// A value as a person reads it
@@ -1230,7 +1242,14 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
                 text,
                 placeholder,
                 active,
-                action: wrap(Action::Edit { plugin: id.into(), key: key.into(), number, from: held }),
+                action: wrap(Action::Edit {
+                    plugin: id.into(),
+                    key: key.into(),
+                    number,
+                    from: held,
+                    min: setting.get("min").and_then(Value::as_number).cloned(),
+                    max: setting.get("max").and_then(Value::as_number).cloned(),
+                }),
             }
         }
     }
@@ -1651,7 +1670,10 @@ fn updater(paths: &Paths, version: &str) -> Page {
     let config = Config::load(paths);
     let check = update::load_check(paths);
     let status = match &check {
-        Some(check) if check.available => line(format!("{} is ready to install", check.latest.clone().unwrap_or_default()), Tone::Brand),
+        // A check from before this version was installed may still say so: only a newer one is ready to install
+        Some(check) if check.available && check.latest.as_deref().is_some_and(|latest| update::is_newer(latest, version)) => {
+            line(format!("{} is ready to install", check.latest.clone().unwrap_or_default()), Tone::Brand)
+        }
         Some(check) if check.problem.is_some() => line(format!("Check failed {}", ago(check.checked_at)), Tone::Bad),
         Some(check) => line(format!("Up to date · checked {}", ago(check.checked_at)), Tone::Good),
         None => line("Not checked yet", Tone::Muted),
@@ -1673,7 +1695,7 @@ fn updater(paths: &Paths, version: &str) -> Page {
     if let Some(problem) = check.and_then(|check| check.problem) {
         updates.note(problem);
     }
-    if let Some(staged) = update::staged(paths) {
+    if let Some(staged) = update::staged(paths).filter(|staged| update::is_newer(&staged.version, version)) {
         updates.note(format!("v{} installs when Discord restarts.", staged.version));
     }
     Page { header, blocks: vec![Block::Section(updates)] }
@@ -1831,12 +1853,21 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             view.finding = true;
             Ok(Some(Effect::Search))
         }
-        Action::Edit { plugin, key, number, from } if on => {
+        Action::Edit { plugin, key, number, from, min, max } if on => {
             if typing_here {
                 return Ok(Some(Effect::Search));
             }
             view.draft = from.clone();
-            view.editing = Some(Editing { plugin: plugin.clone(), key: key.clone(), number: *number, part: None, draft });
+            view.editing = Some(Editing {
+                plugin: plugin.clone(),
+                key: key.clone(),
+                number: *number,
+                min: min.clone(),
+                max: max.clone(),
+                from: from.clone(),
+                part: None,
+                draft,
+            });
             Ok(Some(Effect::Search))
         }
         Action::Part { plugin, key, part, from } if on => {
@@ -1844,7 +1875,8 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
                 return Ok(Some(Effect::Search));
             }
             view.draft = from.clone();
-            view.editing = Some(Editing { plugin: plugin.clone(), key: key.clone(), number: false, part: Some(*part), draft });
+            view.editing =
+                Some(Editing { plugin: plugin.clone(), key: key.clone(), number: false, min: None, max: None, from: from.clone(), part: Some(*part), draft });
             Ok(Some(Effect::Search))
         }
         Action::PluginAction { plugin, key } if on => {
@@ -1958,7 +1990,7 @@ fn save_unsaved(paths: &Paths, view: &mut View, plugin: &str) -> io::Result<bool
             saved.insert(key.clone(), value.clone());
         }
     }
-    write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(saved)).map_err(io::Error::other)?)?;
+    write_settings(paths, plugin, saved)?;
     view.unsaved.retain(|(owner, _, _)| owner != plugin);
     for (key, _) in &changes {
         note_change(view, plugin, Some(key));
@@ -1993,7 +2025,7 @@ fn typed_part(current: Option<u32>, hue: f32, part: Part, text: &str) -> Option<
     if part == Part::Hex {
         return parse_typed_color(text);
     }
-    let number = text.trim_end_matches(['%', '°']).trim().parse::<f32>().ok().filter(|number| number.is_finite())?;
+    let number = typed_number(text)?;
     let byte = |shift: u32| {
         let rgb = current.unwrap_or(0);
         (rgb & !(0xff << shift)) | ((number.round().clamp(0.0, 255.0) as u32) << shift)
@@ -2012,6 +2044,11 @@ fn typed_part(current: Option<u32>, hue: f32, part: Part, text: &str) -> Option<
     })
 }
 
+/// A number typed into a colour's picker: a `%` or `°` after it is fine
+fn typed_number(text: &str) -> Option<f32> {
+    text.trim().trim_end_matches(['%', '°']).trim().parse::<f32>().ok().filter(|number| number.is_finite())
+}
+
 /// Puts `keys` of `plugin` back to their defaults, by leaving them out of its settings file
 fn reset_settings(paths: &Paths, plugin: &str, keys: &[String]) -> io::Result<()> {
     if !valid_plugin_id(plugin) {
@@ -2021,7 +2058,7 @@ fn reset_settings(paths: &Paths, plugin: &str, keys: &[String]) -> io::Result<()
     for key in keys {
         saved.remove(key);
     }
-    write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(saved)).map_err(io::Error::other)?)
+    write_settings(paths, plugin, saved)
 }
 
 /// What a key typed into the search box or a setting does to what it holds
@@ -2059,7 +2096,8 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
         Key::Char(_) => return false,
         Key::Backspace => return text.pop().is_some(),
         Key::DeleteWord => {
-            let kept = text.trim_end().rfind(char::is_whitespace).map_or(0, |at| at + 1);
+            // Up to the last space, which may be more than one byte (a no-break or an ideographic space)
+            let kept = text.trim_end().char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(at, c)| at + c.len_utf8());
             if kept == text.len() {
                 return false;
             }
@@ -2086,24 +2124,40 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
 pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
     let Some(editing) = view.editing.take() else { return Ok(()) };
     let draft = std::mem::take(&mut view.draft);
+    // Clicked and left as it was: nothing changes (a colour's rounded numbers would otherwise move it a little)
+    if draft == editing.from {
+        return Ok(());
+    }
     let value = match editing.part {
         Some(part) => {
             let current = current_color(paths, view, &editing.plugin, &editing.key);
             let hue = view.picker.as_ref().filter(|state| state.plugin == editing.plugin && state.key == editing.key).map_or(0.0, |state| f32::from(state.hue));
             let Some(rgb) = typed_part(current, hue, part, &draft) else { return Ok(()) };
             if let Some(state) = picker_of(view, &editing.plugin, &editing.key) {
-                if part == Part::Hue {
-                    state.hue = (draft.trim().trim_end_matches('°').parse::<f32>().unwrap_or(0.0).clamp(0.0, 360.0).round() as u16) % 360;
+                if part == Part::Hue
+                    && let Some(typed) = typed_number(&draft)
+                {
+                    state.hue = (typed.clamp(0.0, 360.0).round() as u16) % 360;
                 } else if has_hue(rgb) {
                     state.hue = hue_of(rgb);
                 }
             }
             Value::String(format!("#{rgb:06x}"))
         }
-        None if editing.number => match draft.trim().parse::<f64>().ok().filter(|number| number.is_finite()).and_then(serde_json::Number::from_f64) {
-            Some(number) => Value::Number(number),
-            None => return Ok(()),
-        },
+        None if editing.number => {
+            let Some(mut number) = draft.trim().parse::<f64>().ok().filter(|number| number.is_finite()) else { return Ok(()) };
+            // Past its limits, the nearest one: the plugin would refuse it, and the value it had would be lost
+            if let Some(min) = editing.min.as_ref().and_then(serde_json::Number::as_f64) {
+                number = number.max(min);
+            }
+            if let Some(max) = editing.max.as_ref().and_then(serde_json::Number::as_f64) {
+                number = number.min(max);
+            }
+            match serde_json::Number::from_f64(number) {
+                Some(number) => Value::Number(number),
+                None => return Ok(()),
+            }
+        }
         None => Value::String(draft),
     };
     write(paths, view, &editing.plugin, &editing.key, value, editing.draft)
@@ -2311,7 +2365,8 @@ mod tests {
         assert!(set_setting(&paths, "../x", "a", json!(1)).is_err());
 
         // Typing into the fields: a number is saved as one, Escape keeps what was there, another control keeps the text
-        let delay = Action::Edit { plugin: "silent-typing".into(), key: "delay".into(), number: true, from: "5".into() };
+        let delay =
+            Action::Edit { plugin: "silent-typing".into(), key: "delay".into(), number: true, from: "5".into(), min: Some(0.into()), max: Some(60.into()) };
         assert_eq!(act(&paths, &delay, true, &mut view).unwrap(), Some(Effect::Search));
         assert!(view.takes_keys() && view.draft == "5");
         type_key(&paths, &mut view, Key::Backspace);
@@ -2327,7 +2382,7 @@ mod tests {
         type_key(&paths, &mut view, Key::Done);
         assert!(!view.takes_keys());
         assert_eq!(setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings)["delay"], json!(12.0));
-        let note = Action::Edit { plugin: "silent-typing".into(), key: "note".into(), number: false, from: String::new() };
+        let note = Action::Edit { plugin: "silent-typing".into(), key: "note".into(), number: false, from: String::new(), min: None, max: None };
         act(&paths, &note, true, &mut view).unwrap();
         type_key(&paths, &mut view, Key::Char('x'));
         type_key(&paths, &mut view, Key::Cancel);
@@ -2595,7 +2650,14 @@ mod tests {
 
         // Save writes everything at once, and asks no restart
         act(&paths, &staff, true, &mut view).unwrap();
-        let name = Action::Draft(Box::new(Action::Edit { plugin: PROFILE_PLUGIN.into(), key: "username".into(), number: false, from: String::new() }));
+        let name = Action::Draft(Box::new(Action::Edit {
+            plugin: PROFILE_PLUGIN.into(),
+            key: "username".into(),
+            number: false,
+            from: String::new(),
+            min: None,
+            max: None,
+        }));
         act(&paths, &name, true, &mut view).unwrap();
         for c in "panda".chars() {
             type_key(&paths, &mut view, Key::Char(c));
@@ -2816,6 +2878,83 @@ mod tests {
         let Item::Warning { text, .. } = &card.items[0] else { panic!() };
         assert!(text.contains("CustomProfile") && !text.contains("Silent Typing"), "only plugins that need it are named: {text}");
         assert!(matches!(page.blocks[1], Block::Search { .. }), "then the search, as before");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn typing_keeps_within_limits_and_leaves_alone_what_wasnt_changed() {
+        let paths = scratch("typing-edges");
+        let catalog = silent_typing();
+        let mut view = View::default();
+        let delay =
+            Action::Edit { plugin: "silent-typing".into(), key: "delay".into(), number: true, from: "5".into(), min: Some(0.into()), max: Some(60.into()) };
+        act(&paths, &delay, true, &mut view).unwrap();
+        type_key(&paths, &mut view, Key::DeleteWord);
+        for c in "500".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        type_key(&paths, &mut view, Key::Done);
+        assert_eq!(setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings)["delay"], json!(60.0), "past its max, its max");
+
+        // A space of more than one byte, then Ctrl+Backspace: the word before it stays whole
+        act(&paths, &Action::Search, true, &mut view).unwrap();
+        for c in "a\u{a0}bc\u{3000}de".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        assert!(type_key(&paths, &mut view, Key::DeleteWord));
+        assert_eq!(view.query, "a\u{a0}bc\u{3000}");
+        type_key(&paths, &mut view, Key::Backspace);
+        type_key(&paths, &mut view, Key::DeleteWord);
+        assert_eq!(view.query, "a\u{a0}");
+
+        // Clicked and left unchanged: nothing to save
+        let catalog = profile_catalog();
+        let name = Action::Draft(Box::new(Action::Edit {
+            plugin: PROFILE_PLUGIN.into(),
+            key: "username".into(),
+            number: false,
+            from: String::new(),
+            min: None,
+            max: None,
+        }));
+        act(&paths, &name, true, &mut view).unwrap();
+        type_key(&paths, &mut view, Key::Done);
+        assert!(!view.has_unsaved(PROFILE_PLUGIN));
+        assert!(build(&paths, "profile", &catalog, "0.1.0", &view).header.buttons.iter().all(|button| button.label != "Save"));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_updater_only_offers_a_newer_version() {
+        let paths = scratch("updater-stale");
+        let check = update::Check {
+            current: "0.1.0".into(),
+            latest: Some("0.2.0".into()),
+            available: true,
+            notes: None,
+            page: None,
+            archive: None,
+            checked_at: now_millis(),
+            problem: None,
+        };
+        update::save_check(&paths, &check).unwrap();
+        let status = |version: &str| build(&paths, "updates", &Catalog::new(), version, &View::default()).header.status.unwrap();
+        assert_eq!(status("0.1.0").text, "0.2.0 is ready to install");
+        assert!(status("0.2.0").text.starts_with("Up to date"), "installed since the check: {:?}", status("0.2.0"));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_settings_file_that_doesnt_read_is_kept_before_it_is_written() {
+        let paths = scratch("unreadable");
+        fs::create_dir_all(paths.settings("silent-typing").parent().unwrap()).unwrap();
+        fs::write(paths.settings("silent-typing"), b"\xEF\xBB\xBF{\"delay\": 7}").unwrap();
+        assert_eq!(setting_values(&paths, "silent-typing", &silent_typing()["silent-typing"].settings)["delay"], json!(7), "a byte-order mark is fine");
+        fs::write(paths.settings("silent-typing"), b"{\"delay\": 7,}").unwrap();
+        set_setting(&paths, "silent-typing", "self", json!(true)).unwrap();
+        let mut kept = paths.settings("silent-typing").into_os_string();
+        kept.push(".unreadable");
+        assert_eq!(fs::read(kept).unwrap(), b"{\"delay\": 7,}", "the broken file is kept");
         _ = fs::remove_dir_all(&paths.root);
     }
 

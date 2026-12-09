@@ -15,7 +15,8 @@ export default definePlugin({
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
             const content = request.body?.content;
             if (!content) return;
-            const blocked = ctx.settings.blockedWords.split(", ");
+            // Commas with or without spaces; an empty list blocks nothing (an empty word would block everything)
+            const blocked = String(ctx.settings.blockedWords ?? "").split(",").map(word => word.trim()).filter(Boolean);
             const sentences = content.split(/(?<=[.!?]+['")\]]*)(\s+)/);
             const changed = sentences
                 .map((element, i) => {

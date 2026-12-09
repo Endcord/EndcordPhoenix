@@ -55,7 +55,8 @@ fn environment(home: &Path) -> Vec<u16> {
 pub fn launch(launch: &Launch<'_>) -> Result<Launched, Error> {
     let exe = wide(launch.exe.as_os_str());
     let mut line = wide(OsStr::new(&command_line(launch.exe, launch.args)));
-    let directory = launch.exe.parent().map(|dir| wide(dir.as_os_str()));
+    // A bare file name has an empty parent, which CreateProcess refuses as a folder: then Discord starts in ours
+    let directory = launch.exe.parent().filter(|dir| !dir.as_os_str().is_empty()).map(|dir| wide(dir.as_os_str()));
     let env = launch.home.map(environment);
 
     let mut startup: STARTUPINFOW = unsafe { zeroed() };
@@ -133,13 +134,14 @@ unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Re
     let load_library = unsafe { GetProcAddress(kernel32, c"LoadLibraryW".as_ptr() as *const u8) }.ok_or("LoadLibraryW not found")? as usize;
     let loaded = unsafe { remote_call(process, load_library, remote, timeout) };
     unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
+    let name = dll.file_name().ok_or("the library has no file name")?;
     match loaded? {
-        Some(0) => return Err("LoadLibraryW failed inside Discord".into()),
+        // The thread's exit code holds only the low 32 bits of the module's address, which can be 0 for a module that
+        // did load: the module list says which
+        Some(0) if unsafe { module_base(pid, name) }.is_none() => return Err("LoadLibraryW failed inside Discord".into()),
         None => return Err("LoadLibraryW didn't return in time".into()),
         Some(_) => {}
     }
-
-    let name = dll.file_name().ok_or("the library has no file name")?;
     let base = unsafe { module_base(pid, name) }.ok_or("the library loaded but isn't in Discord's module list")?;
     let offset = unsafe { export_offset(&dll, c"endcord_init") }.ok_or("the library has no endcord_init")?;
     Ok(match unsafe { remote_call(process, base + offset, null(), timeout) }? {

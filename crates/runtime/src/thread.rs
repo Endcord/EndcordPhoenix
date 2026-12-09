@@ -115,6 +115,11 @@ impl EngineThread {
 
     /// Late counts as unchanged. READY, megabytes once a session, may take the start budget.
     pub fn gateway(&self, event: String, payload: String) -> Outcome {
+        // Only listened to: the listeners can't change it, so it goes on at once and they see it right after
+        if !self.wants().intercepted(&event) {
+            self.post(move |engine| _ = engine.gateway(&event, &payload));
+            return Outcome::Pass;
+        }
         let wait = if event.starts_with("READY") { self.start_wait } else { self.wait };
         self.call(wait, move |engine| engine.gateway(&event, &payload)).unwrap_or(Outcome::Pass)
     }

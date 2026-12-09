@@ -135,8 +135,9 @@ message itself.
     (`docs/PROFILES-MIRROR.md`), read every ten minutes, and from the channel's messages as Discord delivers them. They
     are kept between starts.
 - **EncryptedMessage:** the chat-bar lock is the "Encrypt what I send" switch and the technique a number; an encrypted
-  message you receive shows its text under it (Endcord decrypts it from the message menu). The ciphertext matches
-  Endcord's byte for byte, so both versions read each other.
+  message you receive shows its text under it (Endcord decrypts it from the message menu); your own shows it in a small
+  card under it instead, since Discord puts a message's text in the edit box and an edit would send it in the clear.
+  The ciphertext matches Endcord's byte for byte, so both versions read each other.
 - **FakeProfileThemes:** the colours are typed as `#rrggbb`; "Copy 3y3" is a settings button.
 - **GlobalBadges:** badges show in profiles; there is no "see all" window.
 - **HopOn, MessageNotifier, AntiSnitch:** "the channel you're in" is the channel you last typed in.
@@ -145,7 +146,11 @@ message itself.
 - **NoF1:** F1 is held back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
 - **SendTimestamps:** "/timestamp 2026-12-24 18:00 R" stands in for the picker button.
 - **ShowMeYourName:** server messages only (it changes each message's server nickname, so the member list shows it too).
-- **SuspiciousLinks, ToneIndicators:** written into the message as it arrives (a `-#` line, or "/j (Joking)").
+- **SuspiciousLinks, ToneIndicators:** written into the message as it arrives (a `-#` line, or "/j (Joking)"); not into
+  your own, whose text Discord puts in the edit box.
+- **SecretGuard:** a message held back keeps its files: Phoenix sends a message's files whatever its text, so only the
+  text is held back (the notice says so).
+- **ZeroWidthSanitizer:** a zero-width joiner between two emoji stays (it makes them one, as in a family or a flag).
 - **TextReplace:** rules are lines "find => replace (=> only if includes)", split by " ;; ", or Endcord's rule list as
   JSON.
 - **Title:** sets the whole window title.

@@ -1745,15 +1745,27 @@ export default definePlugin({
         };
         ctx.gateway.on("MESSAGE_CREATE", onMessage);
         ctx.gateway.on("MESSAGE_UPDATE", onMessage);
-        ctx.gateway.on("MESSAGE_DELETE", deletion => {
-            if (deletion.channel_id !== PROFILES_CHANNEL_ID) return;
+        // Seen among the intercepts, which come before MessageLogger's (it turns a deletion into an edit, so the deletion
+        // itself never reaches the listeners); nothing about the event changes here
+        const dropMessages = (channel, ids) => {
+            if (channel !== PROFILES_CHANNEL_ID) return;
+            const gone = new Set(ids);
+            let changed = false;
             for (const [author, entry] of Object.entries(cache.profiles)) {
-                if (entry.m !== deletion.id) continue;
+                if (!gone.has(entry.m)) continue;
                 delete cache.profiles[author];
+                changed = true;
+            }
+            if (changed) {
                 save();
                 sync();
-                return;
             }
+        };
+        ctx.gateway.intercept("MESSAGE_DELETE", deletion => {
+            dropMessages(deletion?.channel_id, [deletion?.id]);
+        });
+        ctx.gateway.intercept("MESSAGE_DELETE_BULK", bulk => {
+            dropMessages(bulk?.channel_id, Array.isArray(bulk?.ids) ? bulk.ids : []);
         });
 
         // ---- The mirror: a copy of the whole channel, so profiles Discord never sent show too ----

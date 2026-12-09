@@ -38,7 +38,6 @@
     // Whether this plugin set the window's title, so stopping puts Discord's back
     let titled = false;
     // net.fetch promises waiting for their answer, by number
-    let nextFetch = 0;
     const fetching = new Map();
 
     const valid = (setting, value) => {
@@ -154,6 +153,7 @@
                 retype: (type, payload) => {
                     const name = String(type);
                     if (!/^[A-Z0-9_]{1,64}$/.test(name)) throw new TypeError(`${name} isn't a gateway event name`);
+                    if (!payload || typeof payload !== "object") throw new TypeError(`retype("${name}") needs the new event's data, an object`);
                     const out = Object.freeze({ type: name, payload });
                     retyped.add(out);
                     return out;
@@ -219,7 +219,7 @@
                 },
                 fetch: (url, init = {}) => new Promise((resolve, reject) => {
                     running("net.fetch");
-                    const id = ++nextFetch;
+                    const id = native.fetchId();
                     fetching.set(id, { resolve, reject });
                     native.fetch(id, JSON.stringify({
                         url: String(url),
@@ -303,7 +303,15 @@
             }
             definition = exported;
             schema = exported.settings ?? {};
-            const saved = savedSettings ? JSON.parse(savedSettings) : {};
+            // A settings file edited by hand and broken (a byte-order mark first is fine) leaves every setting at its default
+            // rather than the plugin unable to load
+            let saved = {};
+            try {
+                const parsed = savedSettings ? JSON.parse(savedSettings.replace(/^\uFEFF/, "")) : {};
+                if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) saved = parsed;
+            } catch {
+                log.warn("its settings file doesn't read as JSON, so its settings start from their defaults");
+            }
             values = {};
             for (const [key, setting] of Object.entries(schema)) values[key] = valid(setting, saved[key]) ? saved[key] : setting.default;
             return JSON.stringify({
@@ -324,18 +332,19 @@
             definition.start(context(id));
         },
         stop() {
-            try {
-                definition.stop?.();
-            } finally {
-                for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
-                for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
-                for (const key of hooks?.keys.splice(0) ?? []) native.blockKey(key, false);
-                if (hooks?.images) native.unimage();
-                if (titled) native.title("");
-                for (const waiting of fetching.values()) waiting.reject(new Error("the plugin stopped"));
-                fetching.clear();
-                hooks = null;
-            }
+            definition.stop?.();
+        },
+        // After stop(), in a call of its own (one that runs out of time skips its finally): everything registered goes
+        release() {
+            for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
+            for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
+            for (const key of hooks?.keys.splice(0) ?? []) native.blockKey(key, false);
+            if (hooks?.images) native.unimage();
+            if (titled) native.title("");
+            titled = false;
+            for (const waiting of fetching.values()) waiting.reject(new Error("the plugin stopped"));
+            fetching.clear();
+            hooks = null;
         },
         fetched(id, status, body, error) {
             const waiting = fetching.get(id);
@@ -366,8 +375,18 @@
         timer(id) {
             const timer = hooks?.timers.get(id);
             if (!timer) return undefined;
-            if (timer.every === null) hooks.timers.delete(id);
-            else native.timer(id, timer.every);
+            if (timer.every === null) {
+                hooks.timers.delete(id);
+            } else {
+                // Armed again before the callback runs (one that runs out of time can't end the interval), and when it
+                // can't be, this run still happens
+                try {
+                    native.timer(id, timer.every);
+                } catch (error) {
+                    hooks.timers.delete(id);
+                    report("setInterval", error);
+                }
+            }
             try {
                 timer.callback(...timer.args);
             } catch (error) {

@@ -17,7 +17,9 @@ export default definePlugin({
     start(ctx) {
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
             const content = request.body?.content;
-            if (!ctx.settings.isEnabled || typeof content !== "string") return;
+            // Empty means another plugin stopped the message (SecretGuard, a message too long to encrypt): a signature
+            // alone would send it after all
+            if (!ctx.settings.isEnabled || typeof content !== "string" || !content.trim()) return;
             const header = ctx.settings.textHeader ? `${ctx.settings.textHeader} ` : "";
             return { ...request, body: { ...request.body, content: `${content}\n${header}${ctx.settings.name}` } };
         });

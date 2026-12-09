@@ -93,14 +93,38 @@ impl Paths {
     }
 }
 
-/// Writes through a temporary file and a rename, so a reader never sees half a file
+/// Writes through a temporary file and a rename, so a reader never sees half a file. Each write has a temporary file of
+/// its own, so two threads writing the same file at once never rename each other's half-written one into place.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_extension(format!("{}.{write}.tmp", std::process::id()));
     fs::write(&temporary, contents)?;
     fs::rename(&temporary, path).inspect_err(|_| _ = fs::remove_file(&temporary))
+}
+
+/// A JSON file's bytes without the byte-order mark Notepad may put first, which serde_json doesn't take
+pub fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// Before a JSON file is written over: when it is there but doesn't read as a JSON object (edited by hand and broken),
+/// it is kept as `<name>.unreadable` rather than lost, since the write starts from defaults
+pub fn keep_unreadable(path: &Path) {
+    let Ok(bytes) = fs::read(path) else { return };
+    if !matches!(serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)), Ok(serde_json::Value::Object(_))) {
+        keep_copy(path);
+    }
+}
+
+/// Copies a file to `<name>.unreadable`, over an older copy
+fn keep_copy(path: &Path) {
+    let mut kept = path.as_os_str().to_owned();
+    kept.push(".unreadable");
+    _ = fs::copy(path, PathBuf::from(kept));
 }
 
 /// A plugin id is a file name: lowercase letters, digits and dashes
@@ -214,11 +238,15 @@ impl SettingsLocation {
 impl Config {
     /// The config on disk, or the default when there is none or it doesn't parse
     pub fn load(paths: &Paths) -> Self {
-        fs::read(paths.config()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        fs::read(paths.config()).ok().and_then(|bytes| serde_json::from_slice(without_bom(&bytes)).ok()).unwrap_or_default()
     }
 
+    /// Writes the config; one on disk that doesn't parse is kept as `config.json.unreadable` first
     pub fn save(&self, paths: &Paths) -> io::Result<()> {
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        if fs::read(paths.config()).is_ok_and(|bytes| serde_json::from_slice::<Config>(without_bom(&bytes)).is_err()) {
+            keep_copy(&paths.config());
+        }
         write_atomic(&paths.config(), &json)
     }
 

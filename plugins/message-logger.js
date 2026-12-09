@@ -107,21 +107,37 @@ export default definePlugin({
             footer: { text: "Message Logger" }
         });
         const withHistoryCard = (id, embeds) => [...(embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger"), historyCard(id)];
-        const log = message => {
+        // Written once per event, however many messages it deleted
+        const log = gone => {
             const kept = ctx.storage.get("deleted") ?? [];
-            kept.push({
-                id: message.id,
-                channelId: message.channel_id,
-                guildId: message.guild_id ?? null,
-                author: { id: message.author.id, username: message.author.username },
-                content: message.content,
-                versions: versions.get(message.id) ?? [],
-                deletedAt: new Date().toISOString()
-            });
+            for (const message of gone) {
+                kept.push({
+                    id: message.id,
+                    channelId: message.channel_id,
+                    guildId: message.guild_id ?? null,
+                    author: { id: message.author.id, username: message.author.username },
+                    content: message.content,
+                    versions: versions.get(message.id) ?? [],
+                    deletedAt: new Date().toISOString()
+                });
+            }
             ctx.storage.set("deleted", kept.slice(-LOGGED));
         };
+        // A deleted message as it goes on. Phoenix already took your own off the screen: it comes back as a message,
+        // without the nonce that would tie it to one being sent
+        const comeBack = message => {
+            if (mine(message)) {
+                const { nonce: _nonce, ...kept } = deleted(message);
+                return ctx.gateway.retype("MESSAGE_CREATE", { ...kept, embeds: (message.embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger") });
+            }
+            return ctx.gateway.retype("MESSAGE_UPDATE", deleted(message));
+        };
 
-        ctx.gateway.on("MESSAGE_CREATE", remember);
+        // Remembered where edits are compared, among the intercepts: plugins after this one change both alike, so a
+        // message they changed doesn't read as edited
+        ctx.gateway.intercept("MESSAGE_CREATE", message => {
+            remember(message);
+        });
         const thread = channel => {
             if (channel?.id && channel.parent_id) parents.set(channel.id, channel.parent_id);
         };
@@ -155,27 +171,18 @@ export default definePlugin({
             if (!ctx.settings.logDeletes) return;
             const message = messages.get(deletion.id);
             if (!message || ignored(message)) return;
-            log(message);
-            // Phoenix already took your own off the screen: it comes back as a message, without the nonce that would
-            // tie it to one being sent
-            if (mine(message)) {
-                const { nonce: _nonce, ...kept } = deleted(message);
-                return ctx.gateway.retype("MESSAGE_CREATE", { ...kept, embeds: (message.embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger") });
-            }
-            return ctx.gateway.retype("MESSAGE_UPDATE", deleted(message));
+            log([message]);
+            return comeBack(message);
         });
 
         ctx.gateway.intercept("MESSAGE_DELETE_BULK", bulk => {
             if (!ctx.settings.logDeletes) return;
-            const kept = bulk.ids.filter(id => messages.has(id) && !ignored(messages.get(id)));
+            const kept = (Array.isArray(bulk.ids) ? bulk.ids : []).filter(id => messages.has(id) && !ignored(messages.get(id)));
             if (!kept.length) return;
-            kept.forEach(id => log(messages.get(id)));
+            log(kept.map(id => messages.get(id)));
             const rest = bulk.ids.filter(id => !kept.includes(id));
             // One event goes on per event that came: a lone message is marked like any other; several stay as they were
-            if (!rest.length && kept.length === 1) {
-                const message = messages.get(kept[0]);
-                return ctx.gateway.retype(mine(message) ? "MESSAGE_CREATE" : "MESSAGE_UPDATE", deleted(message));
-            }
+            if (!rest.length && kept.length === 1) return comeBack(messages.get(kept[0]));
             return rest.length ? { ...bulk, ids: rest } : null;
         });
     }

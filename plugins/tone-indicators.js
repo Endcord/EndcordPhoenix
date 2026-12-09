@@ -65,6 +65,8 @@ export default definePlugin({
         const outsideCode = content => content.split(/(```[\s\S]*?```|`[^`\n]*`)/g).map((part, i) => (i % 2 ? part : spell(part))).join("");
         const received = message => {
             if (typeof message.content !== "string" || !message.content.includes(ctx.settings.prefix || "/")) return;
+            // Not your own: Discord puts a message's text in the edit box, and an edit would save the meanings into it
+            if (message.author?.id && message.author.id === ctx.discord.me()?.id) return;
             const content = outsideCode(message.content);
             if (content !== message.content) return { ...message, content };
         };

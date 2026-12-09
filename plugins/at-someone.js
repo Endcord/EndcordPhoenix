@@ -22,7 +22,8 @@ export default definePlugin({
             if (set.size > 5000) set.delete(set.values().next().value);
         };
         const learnGuild = guild => {
-            for (const channel of guild.channels ?? []) channelGuild.set(String(channel.id), String(guild.id));
+            // Threads and forum posts too, so @someone works in them
+            for (const channel of [...(guild.channels ?? []), ...(guild.threads ?? [])]) channelGuild.set(String(channel.id), String(guild.id));
             for (const member of guild.members ?? []) seen(String(guild.id), member.user?.id);
         };
         ctx.gateway.on("READY", ready => {
@@ -34,7 +35,13 @@ export default definePlugin({
             if (channel.guild_id) channelGuild.set(String(channel.id), String(channel.guild_id));
             else recipients.set(String(channel.id), (channel.recipients ?? []).map(user => String(user.id)));
         });
-        ctx.gateway.on("MESSAGE_CREATE", message => seen(message.guild_id, message.author?.id));
+        ctx.gateway.on("MESSAGE_CREATE", message => {
+            if (message.guild_id && message.channel_id) channelGuild.set(String(message.channel_id), String(message.guild_id));
+            seen(message.guild_id, message.author?.id);
+        });
+        ctx.gateway.on("THREAD_CREATE", thread => {
+            if (thread?.guild_id && thread.id) channelGuild.set(String(thread.id), String(thread.guild_id));
+        });
         ctx.gateway.on("GUILD_MEMBER_ADD", member => seen(member.guild_id, member.user?.id));
         ctx.gateway.on("GUILD_MEMBERS_CHUNK", chunk => (chunk.members ?? []).forEach(member => seen(chunk.guild_id, member.user?.id)));
         ctx.gateway.on("GUILD_MEMBER_LIST_UPDATE", update => {

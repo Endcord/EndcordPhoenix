@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -135,6 +135,8 @@ impl From<rquickjs::Error> for Error {
 #[derive(Debug, Default)]
 pub struct Wants {
     events: RwLock<HashSet<String>>,
+    /// The events some plugin intercepts (and so may change): only these are worth waiting for
+    intercepts: RwLock<HashSet<String>>,
     requests: AtomicBool,
     responses: AtomicBool,
     /// A request handler may take a moment (it fetches something first): the client waits longer for requests
@@ -144,6 +146,11 @@ pub struct Wants {
 impl Wants {
     pub fn event(&self, name: &str) -> bool {
         self.events.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(name)
+    }
+
+    /// Whether some plugin intercepts `name`; an event only listened to can't change, so nobody needs to wait for it
+    pub fn intercepted(&self, name: &str) -> bool {
+        self.intercepts.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(name)
     }
 
     pub fn requests(&self) -> bool {
@@ -160,7 +167,11 @@ impl Wants {
 
     fn add(&self, kind: &str, name: &str) {
         match kind {
-            "intercept" | "on" => _ = self.events.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.to_owned()),
+            "intercept" => {
+                self.events.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.to_owned());
+                self.intercepts.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.to_owned());
+            }
+            "on" => _ = self.events.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(name.to_owned()),
             "request" => self.requests.store(true, Ordering::Relaxed),
             "response" => self.responses.store(true, Ordering::Relaxed),
             "slow" => self.slow.store(true, Ordering::Relaxed),
@@ -176,6 +187,8 @@ struct Subscriptions {
     on: HashSet<String>,
     request: bool,
     response: bool,
+    /// Its request handler may take a moment
+    slow: bool,
     commands: Vec<CommandInfo>,
 }
 
@@ -211,6 +224,17 @@ fn reply(value: Value<'_>) -> rquickjs::Result<Reply> {
     Ok(Reply::Text(text))
 }
 
+/// A reply that goes back into Discord's traffic (an event, a request, a response) must be JSON: anything else
+/// (`undefined` from a payload that wasn't one) would reach Discord as a broken frame. Such a reply counts as no change.
+fn json_only(reply: Option<Reply>) -> Option<Reply> {
+    let json = |text: &str| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
+    match reply {
+        Some(Reply::Text(text)) if !json(&text) => Some(Reply::Same),
+        Some(Reply::Retype(_, payload)) if !json(&payload) => Some(Reply::Same),
+        other => other,
+    }
+}
+
 /// Calls into the context's `__endcord` dispatchers; a JS exception comes back as its message and stack
 fn invoke<R>(context: &Context, f: impl for<'js> FnOnce(&Ctx<'js>, Object<'js>) -> rquickjs::Result<R>) -> Result<R, String> {
     context.with(|ctx| {
@@ -229,8 +253,12 @@ struct Timer {
     due: Instant,
 }
 
-/// The most timers waiting at once, all plugins together; past it, `setTimeout` throws
+/// The most timers one plugin may have waiting at once; past it, its `setTimeout` throws. Per plugin, so one plugin's
+/// timers never leave another without any
 const MAX_TIMERS: usize = 4096;
+
+/// The next `net.fetch` number, across every plugin and every load
+static NEXT_FETCH: AtomicU32 = AtomicU32::new(1);
 
 pub struct Engine {
     runtime: Runtime,
@@ -311,18 +339,23 @@ impl Engine {
 
     /// Rebuilds `wants` from the running plugins, after something may have been removed
     fn refresh_wants(&self) {
-        let mut events = HashSet::new();
-        let (mut requests, mut responses) = (false, false);
+        let (mut events, mut intercepts) = (HashSet::new(), HashSet::new());
+        let (mut requests, mut responses, mut slow) = (false, false, false);
         for plugin in self.plugins.iter().filter(|plugin| plugin.running) {
             let subscriptions = plugin.subscriptions.borrow();
             events.extend(subscriptions.intercept.iter().cloned());
+            intercepts.extend(subscriptions.intercept.iter().cloned());
             events.extend(subscriptions.on.iter().cloned());
             requests |= subscriptions.request;
             responses |= subscriptions.response;
+            slow |= subscriptions.slow;
         }
         *self.wants.events.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = events;
+        *self.wants.intercepts.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = intercepts;
         self.wants.requests.store(requests, Ordering::Relaxed);
         self.wants.responses.store(responses, Ordering::Relaxed);
+        // A slow request handler that stopped no longer makes every message wait the longer while
+        self.wants.slow.store(slow, Ordering::Relaxed);
     }
 
     pub fn plugins(&self) -> Vec<(PluginInfo, bool)> {
@@ -374,7 +407,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Calls the plugin's stop() and removes everything it registered, even if stop() throws
+    /// Calls the plugin's stop() and removes everything it registered, even if stop() throws or runs past its budget:
+    /// that is a call of its own, since running out of time ends a call without its `finally`
     pub fn stop(&mut self, id: &str) -> Result<(), Error> {
         let index = self.index(id)?;
         if !self.plugins[index].running {
@@ -382,6 +416,10 @@ impl Engine {
         }
         let context = self.plugins[index].context.clone();
         let stopped = self.timed(self.options.start_budget, || invoke(&context, |_, engine| engine.get::<_, Function>("stop")?.call::<_, ()>(())));
+        let released = self.timed(self.options.start_budget, || invoke(&context, |_, engine| engine.get::<_, Function>("release")?.call::<_, ()>(())));
+        if let Err(message) = released {
+            self.host.log(id, Level::Error, &format!("what it registered couldn't all be released: {message}"));
+        }
         let plugin = &mut self.plugins[index];
         plugin.running = false;
         *plugin.subscriptions.borrow_mut() = Subscriptions::default();
@@ -411,7 +449,7 @@ impl Engine {
         let budget = self.budget_for(event);
         for index in self.wanting(|subscriptions| subscriptions.intercept.contains(event)) {
             let data = changed.as_deref().unwrap_or(payload);
-            match self.dispatch_within(index, "intercept", (event, data), budget) {
+            match json_only(self.dispatch_within(index, "intercept", (event, data), budget)) {
                 Some(Reply::Drop) => return Outcome::Drop,
                 Some(Reply::Text(json)) => changed = Some(json),
                 Some(Reply::Retype(new_event, json)) => {
@@ -442,7 +480,7 @@ impl Engine {
         let mut changed: Option<String> = None;
         for index in self.wanting(|subscriptions| subscriptions.request) {
             let data = changed.as_deref().unwrap_or(request_json);
-            match self.dispatch(index, "request", (data,)) {
+            match json_only(self.dispatch(index, "request", (data,))) {
                 Some(Reply::Drop) => return Outcome::Drop,
                 Some(Reply::Text(json)) => changed = Some(json),
                 Some(Reply::Same | Reply::Retype(..)) | None => {}
@@ -456,7 +494,7 @@ impl Engine {
         let mut changed: Option<String> = None;
         for index in self.wanting(|subscriptions| subscriptions.response) {
             let data = changed.as_deref().unwrap_or(response_json);
-            if let Some(Reply::Text(json)) = self.dispatch(index, "response", (data,)) {
+            if let Some(Reply::Text(json)) = json_only(self.dispatch(index, "response", (data,))) {
                 changed = Some(json);
             }
         }
@@ -594,6 +632,7 @@ impl Engine {
                     "on" => _ = subscriptions.on.insert(name),
                     "request" => subscriptions.request = true,
                     "response" => subscriptions.response = true,
+                    "slow" => subscriptions.slow = true,
                     _ => {}
                 }
             })?,
@@ -618,7 +657,7 @@ impl Engine {
             "timer",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, timer: u32, delay: f64| -> rquickjs::Result<()> {
                 let mut timers = timers.borrow_mut();
-                if timers.len() >= MAX_TIMERS {
+                if timers.iter().filter(|waiting| waiting.plugin == plugin).count() >= MAX_TIMERS {
                     return Err(Exception::throw_range(&ctx, "too many timers are waiting"));
                 }
                 let delay = if delay.is_finite() { delay.clamp(0.0, 1e9) } else { 0.0 };
@@ -650,9 +689,23 @@ impl Engine {
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("fetch", Function::new(ctx.clone(), move |request: u32, json: String| host.fetch(&plugin, request, &json))?)?;
+        // Numbers unique across every plugin and every load, so an answer to a request made before a reload never
+        // resolves one made after it
+        native.set("fetchId", Function::new(ctx.clone(), || NEXT_FETCH.fetch_add(1, Ordering::Relaxed))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("fetchNow", Function::new(ctx.clone(), move |json: String| host.fetch_now(&plugin, &json))?)?;
+        let (host, plugin, deadline) = (self.host.clone(), id.to_owned(), self.deadline.clone());
+        native.set(
+            "fetchNow",
+            Function::new(ctx.clone(), move |json: String| {
+                // Waiting for the answer isn't the plugin's own time: its budget moves on by as long
+                let asked = Instant::now();
+                let answer = host.fetch_now(&plugin, &json);
+                if let Some(until) = deadline.get() {
+                    deadline.set(Some(until + asked.elapsed()));
+                }
+                answer
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("title", Function::new(ctx.clone(), move |title: String| host.title(&plugin, &title))?)?;

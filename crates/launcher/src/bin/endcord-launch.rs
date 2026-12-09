@@ -32,9 +32,10 @@ fn main() -> ExitCode {
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
             "--minimized" => minimized = true,
-            "--exe" => exe = args.next().map(PathBuf::from),
+            // Absolute, so Discord's working folder and the home it is told are the ones meant here
+            "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
-            "--home" => home = args.next().map(PathBuf::from),
+            "--home" => home = args.next().map(absolute),
             other => {
                 eprintln!("unknown argument {other}");
                 return ExitCode::from(2);
@@ -80,6 +81,13 @@ fn main() -> ExitCode {
         Ok(false) => {}
         Err(error) => eprintln!("couldn't write the default config: {error}"),
     }
+    // A new release's built-ins show up (off), and a renamed one keeps its switch
+    let mut config = Config::load(&paths);
+    if config.sync_builtins()
+        && let Err(error) = config.save(&paths)
+    {
+        eprintln!("couldn't add the new built-in plugins to the config: {error}");
+    }
     // Updates go in now: Discord is closed, so the loader isn't in use. Only for an installed copy (no `--dll`, not a
     // build from source), so a development build is never overwritten by a release.
     if dll.is_none()
@@ -90,7 +98,7 @@ fn main() -> ExitCode {
         if !no_update {
             look_for_update(&paths);
         }
-        match endcord_common::update::apply_staged(&paths, &install) {
+        match endcord_common::update::apply_staged(&paths, &install, env!("CARGO_PKG_VERSION")) {
             Ok(Some(version)) => println!("updated Endcord to {version}"),
             Ok(None) => {}
             Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
@@ -134,6 +142,13 @@ fn main() -> ExitCode {
 const CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
 
 /// False for a build from source (`target\debug`, `target\release`): those are never replaced by a release
+/// A path from the command line, made absolute against the working folder (as it is when it can't be)
+#[cfg(windows)]
+fn absolute(text: String) -> PathBuf {
+    let path = PathBuf::from(text);
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 #[cfg(windows)]
 fn installed_copy(install: &std::path::Path) -> bool {
     let name = |path: Option<&std::path::Path>| path.and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_lowercase());

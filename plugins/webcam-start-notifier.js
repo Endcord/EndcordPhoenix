@@ -16,16 +16,24 @@ export default definePlugin({
         playInServer: { type: "boolean", default: true, description: "Play notification sound in server voice channels" }
     },
     start(ctx) {
+        // Each user's camera as last seen: from the voice states Discord sends with the servers, then from each change, so
+        // the first camera turned on after you join is heard too. Your own changes (muting) leave them alone.
         const video = new Map();
         let myChannel = null;
         let myGuild = null;
+        const learn = states => {
+            for (const state of Array.isArray(states) ? states : []) {
+                if (state?.user_id) video.set(String(state.user_id), Boolean(state.self_video));
+            }
+        };
+        ctx.gateway.on("READY", ready => (ready?.guilds ?? []).forEach(guild => learn(guild?.voice_states)));
+        ctx.gateway.on("GUILD_CREATE", guild => learn(guild?.voice_states));
         ctx.gateway.on("VOICE_STATE_UPDATE", state => {
             const me = ctx.discord.me()?.id;
             const user = String(state.user_id);
             if (user === me) {
                 myChannel = state.channel_id ? String(state.channel_id) : null;
                 myGuild = state.guild_id ? String(state.guild_id) : null;
-                video.clear();
                 return;
             }
             if (!myChannel) return;

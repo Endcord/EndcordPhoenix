@@ -57,7 +57,10 @@ export default definePlugin({
         const translate = (content, channelId) => {
             const s = ctx.settings;
             if (!s.translateUserIds && !s.translateChannelIds && !s.translateRoleIds && !s.translateMessageIds) return content;
-            const regex = new RegExp(`\\b\\d{${s.minIdLength},${s.maxIdLength}}\\b`, "g");
+            // Each setting is checked on its own, so the two may come the wrong way round
+            const shortest = Math.max(1, Math.floor(Math.min(s.minIdLength, s.maxIdLength)));
+            const longest = Math.max(shortest, Math.floor(Math.max(s.minIdLength, s.maxIdLength)));
+            const regex = new RegExp(`\\b\\d{${shortest},${longest}}\\b`, "g");
             const replacements = new Map();
             const found = [];
             let match;

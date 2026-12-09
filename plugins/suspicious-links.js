@@ -196,6 +196,8 @@ export default definePlugin({
         const warn = message => {
             const { content } = message;
             if (typeof content !== "string" || !content.includes("http")) return;
+            // Not your own: Discord puts a message's text in the edit box, and an edit would save the warning into it
+            if (message.author?.id && message.author.id === ctx.discord.me()?.id) return;
             let warnings = cache.get(content);
             if (!warnings) {
                 warnings = checkMessage(content);

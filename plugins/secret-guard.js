@@ -32,8 +32,9 @@ export default definePlugin({
     },
     start(ctx) {
         const SECRETS = [
-            // A Discord token is the account's id in base64, a timestamp and a signature, joined by dots
-            { name: "a Discord token", test: pattern(/\b[MNO][\w-]{23,27}\.[\w-]{6}\.[\w-]{27,40}\b|\bmfa\.[\w-]{80,}/) },
+            // A Discord token is the account's id in base64, a timestamp and a signature, joined by dots (an account from
+            // before late 2015 has a 17-digit id: 23 characters in base64)
+            { name: "a Discord token", test: pattern(/\b[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{27,40}\b|\bmfa\.[\w-]{80,}/) },
             { name: "a webhook link", test: pattern(/discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]{50,}/i) },
             { name: "a private key", test: pattern(/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/) },
             { name: "a GitHub token", test: pattern(/\b(?:gh[pousr]_[A-Za-z\d]{36,}|github_pat_\w{60,})\b/) },
@@ -66,7 +67,11 @@ export default definePlugin({
                 return;
             }
             stopped = { channelId, content, at: Date.now() };
-            ctx.ui.toast(`This message looks like it has ${found.name} in it, so it wasn't sent. Send it again to send it anyway.`);
+            // Files go with a message whatever its text: only the text is held back then
+            const files = Array.isArray(request.body?.attachments) && request.body.attachments.length > 0;
+            ctx.ui.toast(files
+                ? `This message looks like it has ${found.name} in it, so its text wasn't sent (its files were). Send it again to send the text anyway.`
+                : `This message looks like it has ${found.name} in it, so it wasn't sent. Send it again to send it anyway.`);
             return { ...request, body: { ...request.body, content: "" } };
         });
     },

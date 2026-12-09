@@ -69,9 +69,11 @@ impl Version {
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let text = text.strip_prefix('v').or_else(|| text.strip_prefix('V')).unwrap_or(text);
+        // Build metadata (`+…`) says nothing about the order, and may hold dashes of its own
+        let text = text.split('+').next().unwrap_or("");
         let (numbers, pre) = match text.split_once('-') {
-            Some((numbers, pre)) => (numbers, pre.split('+').next().unwrap_or("").to_owned()),
-            None => (text.split('+').next().unwrap_or(""), String::new()),
+            Some((numbers, pre)) => (numbers, pre.to_owned()),
+            None => (text, String::new()),
         };
         let mut parts = numbers.split('.');
         let major = parts.next()?.parse().ok()?;
@@ -96,8 +98,33 @@ impl Ord for Version {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Greater,
             (false, true) => Ordering::Less,
-            (false, false) => self.pre.cmp(&other.pre),
+            (false, false) => pre_order(&self.pre, &other.pre),
         })
+    }
+}
+
+/// Two pre-release tags in semver's order: part by part, numbers as numbers (beta.10 after beta.2) and before words,
+/// and a tag that runs out first comes first
+fn pre_order(a: &str, b: &str) -> Ordering {
+    let mut left = a.split('.');
+    let mut right = b.split('.');
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(x), Ok(y)) => x.cmp(&y),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
     }
 }
 
@@ -277,11 +304,16 @@ fn find_file(folder: &Path, name: &str, depth: u32) -> Option<PathBuf> {
 
 /// Puts a staged update in place in `install` (the folder holding `endcord-launch.exe` and the rest). A file that is
 /// in use is renamed to `<name>.old` first, which Windows allows for a running program; `.old` files from a previous
-/// apply are removed. The staged folder is removed once every file is in. Returns the version applied, or None when
-/// nothing was staged.
-pub fn apply_staged(paths: &Paths, install: &Path) -> io::Result<Option<String>> {
+/// apply are removed. The staged folder is removed once every file is in. One that isn't newer than `current` (the
+/// version installed, as a newer one may have been put in by hand since) is thrown away instead. Returns the version
+/// applied, or None when nothing was.
+pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<Option<String>> {
     cleanup_old(install);
     let Some(staged) = staged(paths) else { return Ok(None) };
+    if !is_newer(&staged.version, current) {
+        _ = fs::remove_dir_all(paths.staged());
+        return Ok(None);
+    }
     for file in &staged.files {
         let from = paths.staged().join(file);
         let to = install.join(file);
@@ -300,6 +332,12 @@ pub fn apply_staged(paths: &Paths, install: &Path) -> io::Result<Option<String>>
     }
     _ = fs::remove_dir_all(paths.staged());
     Ok(Some(staged.version))
+}
+
+/// Whether version `candidate` is newer than `current` (both as tags may have them, `v` optional); false when either
+/// doesn't read as a version
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    matches!((Version::parse(candidate), Version::parse(current)), (Some(candidate), Some(current)) if candidate > current)
 }
 
 /// Removes `.old` files a previous apply left behind; one still in use stays until the next time
@@ -379,6 +417,33 @@ mod tests {
     }
 
     #[test]
+    fn pre_releases_order_as_semver_says() {
+        let v = |text: &str| Version::parse(text).unwrap();
+        assert!(v("1.0.0-beta.10") > v("1.0.0-beta.2"), "numbers as numbers");
+        assert!(v("1.0.0-beta") < v("1.0.0-beta.1"), "a shorter tag first");
+        assert!(v("1.0.0-1") < v("1.0.0-alpha"), "numbers before words");
+        assert!(v("1.0.0-rc.1") < v("1.0.0"));
+        assert_eq!(v("v1.0.0+build-7"), v("1.0.0"), "build metadata, dashes and all, says nothing");
+        assert!(is_newer("v0.2.0", "0.1.9") && !is_newer("0.1.0", "0.1.0") && !is_newer("x", "0.1.0"));
+    }
+
+    #[test]
+    fn an_older_staged_update_is_thrown_away() {
+        let paths = scratch("older-staged");
+        let unpacked = paths.root.join("unpacked");
+        fs::create_dir_all(&unpacked).unwrap();
+        fs::write(unpacked.join("endcord.dll"), b"old").unwrap();
+        stage(&paths, &unpacked, "0.2.0", 1).unwrap();
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("endcord.dll"), b"newer, put in by hand").unwrap();
+        assert_eq!(apply_staged(&paths, &install, "0.3.0").unwrap(), None);
+        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"newer, put in by hand");
+        assert!(staged(&paths).is_none(), "and gone");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn newest_skips_drafts_and_prereleases() {
         let mut beta = release("v0.3.0-beta.1", &[]);
         beta.prerelease = true;
@@ -415,13 +480,13 @@ mod tests {
         fs::create_dir_all(&install).unwrap();
         fs::write(install.join("endcord.dll"), b"old dll").unwrap();
         fs::write(install.join("endcord.exe"), b"old panel").unwrap();
-        assert_eq!(apply_staged(&paths, &install).unwrap().as_deref(), Some("0.2.0"));
+        assert_eq!(apply_staged(&paths, &install, "0.1.0").unwrap().as_deref(), Some("0.2.0"));
         assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"new dll");
         assert_eq!(fs::read(install.join("endcord-launch.exe")).unwrap(), b"new launcher");
         assert!(!install.join("endcord.exe").exists(), "the retired panel is removed");
         assert!(!install.join("evil.bat").exists());
         assert!(super::staged(&paths).is_none(), "the staged folder is gone once applied");
-        assert_eq!(apply_staged(&paths, &install).unwrap(), None, "nothing to apply twice");
+        assert_eq!(apply_staged(&paths, &install, "0.2.0").unwrap(), None, "nothing to apply twice");
         _ = fs::remove_dir_all(&paths.root);
     }
 

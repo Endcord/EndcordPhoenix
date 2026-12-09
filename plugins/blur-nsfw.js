@@ -14,19 +14,23 @@ export default definePlugin({
     tags: ["Privacy", "Appearance"],
     start(ctx) {
         const nsfw = new Set();
+        // A thread has no age restriction of its own: it is as age-restricted as the channel it is in
         const learn = channel => {
-            if (channel?.nsfw) nsfw.add(String(channel.id));
-            else if (channel?.id) nsfw.delete(String(channel.id));
+            if (!channel?.id) return;
+            if (channel.nsfw || (channel.parent_id && channel.nsfw === undefined && nsfw.has(String(channel.parent_id)))) nsfw.add(String(channel.id));
+            else nsfw.delete(String(channel.id));
         };
-        const learnGuild = guild => [...(guild.channels ?? []), ...(guild.threads ?? [])].forEach(learn);
+        // Channels first, so their threads find them
+        const learnGuild = guild => {
+            (guild.channels ?? []).forEach(learn);
+            (guild.threads ?? []).forEach(learn);
+        };
         ctx.gateway.on("READY", ready => (ready.guilds ?? []).forEach(learnGuild));
         ctx.gateway.on("GUILD_CREATE", learnGuild);
         ctx.gateway.on("CHANNEL_CREATE", learn);
         ctx.gateway.on("CHANNEL_UPDATE", learn);
-        ctx.gateway.on("THREAD_CREATE", thread => {
-            // A thread is as age-restricted as the channel it is in
-            if (nsfw.has(String(thread.parent_id))) nsfw.add(String(thread.id));
-        });
+        ctx.gateway.on("THREAD_CREATE", learn);
+        ctx.gateway.on("THREAD_LIST_SYNC", sync => (sync?.threads ?? []).forEach(learn));
         const cover = message => {
             if (!nsfw.has(String(message.channel_id)) || !message.attachments?.length) return;
             const attachments = message.attachments.map(attachment => ({

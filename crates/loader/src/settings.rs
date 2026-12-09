@@ -761,9 +761,10 @@ pub(crate) fn move_group(location: SettingsLocation) {
     log_info(&format!("settings: Endcord Settings group moved to {location:?} (group {place})"));
 }
 
-/// Whether entry `index` is listed in the sidebar now
+/// Whether entry `index` is listed in the sidebar now: Custom Profile while CustomProfile is on, or while its page is open
+/// (CustomProfile's settings open it even while it is off, and the sidebar is then told that row is the selected one)
 fn listed(index: usize) -> bool {
-    ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed)
+    ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed) || crate::native_page::open_entry() == Some(index)
 }
 
 /// The page that edits CustomProfile's profile

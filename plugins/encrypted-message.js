@@ -62,27 +62,39 @@ function encrypt(plaintext, technique) {
     return MARKER + hex;
 }
 
-function decrypt(ciphertext, technique) {
+// Each technique's inverse S-box, made once and kept: making all 400 again for every message ran past the time a plugin
+// has per message
+const inverses = new Array(400);
+const inverseOf = technique => (inverses[technique] ??= invertSBox(makeSBox(seededRng((technique + 1) * 7919 + 31337 + 65537))));
+
+/** A ciphertext's bytes, or null when it isn't one */
+function cipherBytes(ciphertext) {
     if (!ciphertext.startsWith(MARKER)) return null;
     const stripped = ciphertext.slice(3).replace(/[^0-9a-fA-F]/g, "");
-    if (stripped.length < 2 || stripped.length % 2 !== 0) return null;
+    if (stripped.length < 6 || stripped.length % 2 !== 0) return null;
     const bytes = new Uint8Array(stripped.length / 2);
     for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(stripped.slice(i * 2, i * 2 + 2), 16);
-    const base = (technique + 1) * 7919 + 31337;
-    const xorRng = seededRng(base);
-    const inv = invertSBox(makeSBox(seededRng(base + 65537)));
+    return bytes;
+}
+
+function decryptBytes(bytes, technique) {
+    const xorRng = seededRng((technique + 1) * 7919 + 31337);
+    const inv = inverseOf(technique);
     const plain = new Uint8Array(bytes.length);
-    for (let i = 0; i < bytes.length; i++) plain[i] = inv[bytes[i]] ^ Math.floor(xorRng() * 256);
-    // Only a technique that gives back "NC:" can be the right one; the rest needn't be decoded
-    if (plain[0] !== 0x4e || plain[1] !== 0x43 || plain[2] !== 0x3a) return null;
+    for (let i = 0; i < bytes.length; i++) {
+        plain[i] = inv[bytes[i]] ^ Math.floor(xorRng() * 256);
+        // Only a technique that gives back "NC:" can be the right one: three bytes tell, the rest needn't be decoded
+        if (i === 2 && (plain[0] !== 0x4e || plain[1] !== 0x43 || plain[2] !== 0x3a)) return null;
+    }
     const text = fromUtf8(plain);
     return text?.startsWith("NC:") ? text.slice(3) : null;
 }
 
 function autoDecrypt(ciphertext) {
-    if (!ciphertext.startsWith(MARKER)) return null;
+    const bytes = cipherBytes(ciphertext);
+    if (!bytes) return null;
     for (let t = 0; t < 400; t++) {
-        const result = decrypt(ciphertext, t);
+        const result = decryptBytes(bytes, t);
         if (result !== null) return { text: result, technique: t };
     }
     return null;
@@ -101,6 +113,8 @@ export default definePlugin({
         decryptIncoming: { type: "boolean", default: true, description: "Show the decrypted text under encrypted messages" }
     },
     start(ctx) {
+        // Every technique's table made now, within the time a plugin has to start, so a message never waits for them
+        if (ctx.settings.decryptIncoming) for (let t = 0; t < 400; t++) inverseOf(t);
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {
             const content = request.body?.content;
             if (!ctx.settings.encrypt || typeof content !== "string" || content.trim().length === 0 || content.startsWith(MARKER)) return;
@@ -117,6 +131,13 @@ export default definePlugin({
             if (!ctx.settings.decryptIncoming || typeof message.content !== "string" || !message.content.startsWith(MARKER)) return;
             const found = autoDecrypt(message.content.split("\n")[0]);
             if (!found) return;
+            // Your own: in a card under it, not in its text, which is what Discord puts in the edit box (an edit would
+            // send the plain text)
+            if (message.author?.id && message.author.id === ctx.discord.me()?.id) {
+                const card = { type: "rich", description: found.text, color: 0x80848e, footer: { text: `Decrypted, technique ${found.technique}` } };
+                const embeds = (Array.isArray(message.embeds) ? message.embeds : []).filter(embed => !embed?.footer?.text?.startsWith("Decrypted, technique "));
+                return { ...message, embeds: [...embeds, card] };
+            }
             return { ...message, content: `${message.content}\n${found.text}\n-# (decrypted, technique ${found.technique})` };
         };
         ctx.gateway.intercept("MESSAGE_CREATE", received);

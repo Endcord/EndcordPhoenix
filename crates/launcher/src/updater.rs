@@ -103,7 +103,8 @@ pub fn download(paths: &Paths) -> Result<Staged, String> {
         return Err(format!("the archive is {} MB, which is more than an Endcord release should be", archive.size >> 20));
     }
     let version = check.latest.clone().unwrap_or_default();
-    let work = paths.updates().join("download");
+    // A folder of this process's own: a second check (or a relaunch) during a download must not delete this one's
+    let work = paths.updates().join(format!("download-{}", std::process::id()));
     _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;
     let zip = work.join("release.zip");

@@ -414,3 +414,56 @@ fn translate_sends_translated_and_reads_the_last_message() {
     assert_eq!(host.toasts().last().unwrap().1, "Translated from es: hello friend");
     no_errors(&host);
 }
+
+#[test]
+fn your_own_encrypted_message_shows_its_text_in_a_card_not_in_its_text() {
+    let endcord = "\u{200b}\u{200c}\u{200d}bc7f78a4\u{2465}5543\u{2469}91b9cbc23261a66d\u{2463}b854\u{2467}9f3c0a\u{2467}3f\u{246a}f6a708\u{2461}0b5c09\u{2465}053da8\u{2461}";
+    let (mut engine, host) = with(&["encrypted-message"]);
+    let mine = json!({ "id": "901", "channel_id": "100", "content": endcord, "author": { "id": "1", "username": "me" }, "embeds": [] });
+    let shown = changed(event(&mut engine, "MESSAGE_CREATE", mine));
+    assert_eq!(shown["content"], endcord, "the text Discord puts in the edit box stays the ciphertext");
+    assert_eq!(shown["embeds"][0]["description"], "hello there, çağrı 🔐");
+    // A message that only starts like one, decided quickly enough for every technique
+    let started = std::time::Instant::now();
+    assert_eq!(received(&mut engine, &format!("\u{200b}\u{200c}\u{200d}{}", "ab".repeat(400))), None);
+    assert!(started.elapsed() < std::time::Duration::from_millis(150), "{:?}", started.elapsed());
+    no_errors(&host);
+}
+
+#[test]
+fn messages_other_plugins_stop_stay_stopped_and_emoji_stay_whole() {
+    let (mut engine, host) = with(&["secret-guard", "signature"]);
+    // Discord tokens of accounts from before late 2015 (17-digit ids) count too
+    let old = "fake-token-removed-for-history";
+    assert_eq!(send(&mut engine, old).as_deref(), Some(""), "held back, and no signature sends it after all");
+    assert!(host.toasts().last().unwrap().1.contains("a Discord token"));
+
+    let (mut engine, _) = with(&["zero-width-sanitizer"]);
+    assert_eq!(send(&mut engine, "\u{1f469}\u{200d}\u{1f4bb} hi"), None, "the joiner inside an emoji stays");
+    assert_eq!(send(&mut engine, "h\u{200d}i \u{1f469}\u{200d}\u{1f4bb}").as_deref(), Some("hi \u{1f469}\u{200d}\u{1f4bb}"), "one between letters goes");
+
+    let (mut engine, host) = with(&["write-upper-case", "id-translater"]);
+    set(&mut engine, "write-upper-case", "blockedWords", json!(""));
+    assert_eq!(send(&mut engine, "hello. there").as_deref(), Some("Hello. There"), "an empty list blocks nothing");
+    set(&mut engine, "write-upper-case", "blockedWords", json!("hello,http"));
+    assert_eq!(send(&mut engine, "hello. there").as_deref(), Some("hello. There"), "commas without spaces split too");
+    set(&mut engine, "id-translater", "minIdLength", json!(20));
+    set(&mut engine, "id-translater", "maxIdLength", json!(19));
+    _ = received(&mut engine, "look at 123456789012345678901");
+    no_errors(&host);
+}
+
+#[test]
+fn a_profile_deleted_while_message_logger_is_on_goes_too() {
+    let (mut engine, host) = with(&["custom-profile", "message-logger"]);
+    let post = json!({
+        "id": "70", "channel_id": "1575191153672986694", "guild_id": "1543323763695820942", "content": r#"ecp1 {"username":"gone_soon"}"#,
+        "author": { "id": "7", "username": "o" }, "mentions": [], "attachments": [], "embeds": []
+    });
+    _ = event(&mut engine, "MESSAGE_CREATE", post);
+    assert!(host.overrides().iter().any(|(user, _)| user == "7"));
+    // MessageLogger turns the deletion into an edit; CustomProfile sees it among the intercepts, before that
+    _ = event(&mut engine, "MESSAGE_DELETE", json!({ "id": "70", "channel_id": "1575191153672986694", "guild_id": "1543323763695820942" }));
+    assert!(host.overrides().iter().all(|(user, _)| user != "7"), "the profile goes with its message");
+    no_errors(&host);
+}
