@@ -18,6 +18,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "filters",
     tags: ["Appearance", "Customization", "Privacy"],
+    permissions: ["gateway"],
     settings: {
         blockedWords: { type: "string", default: "", description: "Words to block, separated by commas" },
         useRegex: { type: "boolean", default: false, description: "Read each word as a regular expression" },

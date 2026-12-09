@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use endcord_common::BUILTIN;
-use endcord_runtime::{Area, Engine, Level, Options, Outcome, StandIn};
+use endcord_runtime::{Area, Engine, Level, Options, Outcome, Permission, StandIn};
 use serde_json::{Value, json};
 
 fn engine_with(id: &str) -> (Engine, Arc<StandIn>) {
@@ -179,6 +179,32 @@ fn every_builtin_loads_with_a_name_and_settings() {
     }
 }
 
+/// A permission a built-in only uses on a path the busy session doesn't take would fail in Discord, not here. So each one
+/// declares exactly the permissions whose calls appear in its code.
+#[test]
+fn every_builtin_declares_the_permissions_it_uses() {
+    let calls = |permission: Permission| -> &[&str] {
+        match permission {
+            Permission::Gateway => &["ctx.gateway.on(", "ctx.gateway.intercept(", "ctx.gateway.onSend("],
+            Permission::Requests => &["ctx.http.onRequest(", "ctx.http.onResponse(", "ctx.discord.request("],
+            Permission::Net => &["ctx.net.fetch(", "ctx.net.fetchSync(", "ctx.ui.playSound("],
+            Permission::Users => &["ctx.ui.overrideUser(", "ctx.ui.image("],
+            Permission::Clipboard => &["ctx.ui.copy("],
+            Permission::Open => &["ctx.ui.open("],
+        }
+    };
+    let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
+    for builtin in BUILTIN {
+        let declared = engine.load(builtin.id, builtin.source).unwrap().permissions;
+        // Calls split over lines, like `ctx.net\n.fetch(`, read as one
+        let code: String = builtin.source.chars().filter(|c| !c.is_whitespace()).collect();
+        let used: Vec<Permission> = Permission::ALL.into_iter().filter(|&permission| calls(permission).iter().any(|call| code.contains(call))).collect();
+        let mut sorted = declared.clone();
+        sorted.sort_by_key(|permission| Permission::ALL.iter().position(|each| each == permission));
+        assert_eq!(sorted, used, "{}", builtin.id);
+    }
+}
+
 #[test]
 fn the_catalog_has_its_plugins_and_endcords_popular_ones() {
     let shipped = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))
@@ -198,7 +224,7 @@ fn the_catalog_has_its_plugins_and_endcords_popular_ones() {
 
 /// Every built-in's options show in its settings on Discord's Plugins page: a switch for an on/off option, a button
 /// per choice (exactly one picked) for a pick-one option, and a line naming its file for a number or text option. A control
-/// flipped there writes a value the engine accepts.
+/// flipped there writes a value the engine accepts. Its permissions are listed there too.
 #[test]
 fn every_builtins_options_show_in_its_settings() {
     use endcord_common::page::{self, Action, Catalog, PluginMeta, View};
@@ -220,6 +246,7 @@ fn every_builtins_options_show_in_its_settings() {
                 settings: info.settings,
                 actions: info.actions,
                 restart: info.restart_needed,
+                permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
             },
         );
         tab::set_plugin(&paths, builtin.id, true).unwrap();
@@ -247,6 +274,8 @@ fn every_builtins_options_show_in_its_settings() {
     for (id, meta) in &catalog {
         let view = View { settings: Some(id.clone()), ..View::default() };
         let panel = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
+        let listed = panel.notes().filter(|note| note.starts_with("Can ")).count();
+        assert_eq!(listed, meta.permissions.len(), "{id} lists its permissions in its settings");
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
             let on_page = setting.get("page").is_some();
             let built = if on_page { &profile } else { &panel };

@@ -8,6 +8,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["popular", "Voice", "Utility"],
+    permissions: ["gateway"],
     settings: {
         active: { type: "boolean", default: false, description: "Appear muted without muting" }
     },

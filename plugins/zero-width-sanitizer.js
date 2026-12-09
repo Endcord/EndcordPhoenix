@@ -21,6 +21,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat", "Utility"],
+    permissions: ["requests"],
     settings: {
         sanitizeOutgoing: { type: "boolean", default: true, description: "Clean messages you send" },
         showToastOnDetection: { type: "boolean", default: true, description: "Notify when invisible characters are removed" },

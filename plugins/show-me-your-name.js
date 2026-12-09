@@ -8,6 +8,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance", "Customization"],
+    permissions: ["gateway"],
     settings: {
         mode: {
             type: "select",

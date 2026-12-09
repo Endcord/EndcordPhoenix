@@ -52,6 +52,18 @@ export type SettingsSchema = Record<string, SettingDefinition>;
 
 export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]: S[K]["default"] };
 
+/**
+ * What a plugin may reach beyond settings, storage, the log, toasts, timers, commands, pets, buttons, the title, keys and
+ * `discord.me`/`currentChannel`. A call it didn't declare throws an error naming the permission.
+ * - `gateway`: `gateway.on`, `gateway.intercept`, `gateway.onSend`
+ * - `requests`: `http.onRequest`, `http.onResponse`, `discord.request`
+ * - `net`: `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound)
+ * - `users`: `ui.overrideUser`, `ui.image`
+ * - `clipboard`: `ui.copy`
+ * - `open`: `ui.open`
+ */
+export type Permission = "gateway" | "requests" | "net" | "users" | "clipboard" | "open";
+
 export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility" | "appearance";
 
 export interface PluginDefinition<S extends SettingsSchema = {}> {
@@ -78,6 +90,8 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     >;
     /** Turning the plugin on or off takes full effect only after Discord restarts, so the Plugins page asks for one */
     restartNeeded?: boolean;
+    /** Shown in the plugin's settings. Read when the plugin loads; without it the plugin gets only what needs none */
+    permissions?: Permission[];
     /** Everything registered through `ctx` is removed when the plugin stops */
     start(ctx: PluginContext<S>): void;
     stop?(): void;
@@ -107,7 +121,7 @@ export interface FetchInit {
     body?: string;
 }
 
-/** HTTPS only, through WinHTTP, never with Discord's cookies or credentials. Answers up to 8 MB */
+/** Needs `net`. HTTPS only, through WinHTTP, never with Discord's cookies or credentials. Answers up to 8 MB */
 export interface Net {
     fetch(url: string, init?: FetchInit): Promise<{ status: number; ok: boolean; text(): Promise<string>; json(): Promise<any> }>;
     /**
@@ -176,6 +190,7 @@ export interface Retyped {
     readonly payload: unknown;
 }
 
+/** Needs `gateway` */
 export interface Gateway {
     /** Sees each event after every intercept has run */
     on<K extends keyof GatewayEvents>(type: K, listener: (payload: GatewayEvents[K]) => void): Dispose;
@@ -220,6 +235,7 @@ export interface ResponseView {
     request: { method: string; path: string };
 }
 
+/** Needs `requests` */
 export interface Http {
     /** Return nothing to send it as is, a changed request to send that instead, or false to block it */
     onRequest(route: Route, handler: (request: RequestView) => RequestView | false | void): Dispose;
@@ -254,7 +270,7 @@ export interface DiscordApi {
     me(): User | null;
     /** The channel you last typed in, Endcord's best guess at the one you're looking at */
     currentChannel(): string | null;
-    /** Sent as the signed-in user. Not available on Phoenix yet, so the promise rejects */
+    /** Needs `requests`. Sent as the signed-in user. Not available on Phoenix yet, so the promise rejects */
     request(request: { method?: string; path: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
 }
 
@@ -283,23 +299,23 @@ export interface Ui {
     toast(text: string): void;
     /** A pet that walks over Discord's window while the plugin runs */
     pet(spec: PixelPet | OnekoPet): Dispose;
-    /** Puts text on the clipboard */
+    /** Needs `clipboard`. Puts text on the clipboard */
     copy(text: string): void;
-    /** Opens an https link or an app's own link, never a file, script or shell location */
+    /** Needs `open`. Opens an https link or an app's own link, never a file, script or shell location */
     open(url: string): void;
-    /** Plays the sound at an https address, volume 0 to 100 */
+    /** Needs `net`. Plays the sound at an https address, volume 0 to 100 */
     playSound(url: string, volume?: number): void;
     /** Sets Discord's window title while the plugin runs. "" gives Discord's back */
     setTitle(title: string): void;
     /** Keeps F1 to F12 from reaching Discord's window while the plugin runs. Throws for any other key */
     blockKey(key: string): Dispose;
     /**
-     * Overrides fields on every user object with this id ("@me" for you) that Discord receives, and on profiles.
+     * Needs `users`. Overrides fields on every user object with this id ("@me" for you) that Discord receives, and on profiles.
      * `member_since` (Unix ms) isn't a Discord field: it changes the Member Since date on the user's profile.
      */
     overrideUser(user: string, fields: Record<string, unknown> & { member_since?: number }): Dispose;
     /**
-     * A stand-in hash for a picture at an https address. Put it where Discord expects an avatar, banner or badge icon
+     * Needs `users`. A stand-in hash for a picture at an https address. Put it where Discord expects an avatar, banner or badge icon
      * hash and the picture loads there. Null for an address that can't be one. Forgotten when the plugin stops.
      */
     image(url: string): string | null;

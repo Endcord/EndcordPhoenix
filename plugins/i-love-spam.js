@@ -9,6 +9,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "filters",
     tags: ["Utility", "Chat"],
+    permissions: ["gateway"],
     start(ctx) {
         const unmark = message => {
             const flags = message.author?.public_flags;

@@ -9,6 +9,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "utility",
     tags: ["Fun"],
+    permissions: ["gateway", "open"],
     settings: {
         regex: { type: "string", default: "hop on (?:fortnite|fn)", description: "Regex to trigger on" },
         url: {

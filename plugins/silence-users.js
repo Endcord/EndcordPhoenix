@@ -5,6 +5,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications"],
+    permissions: ["gateway"],
     settings: {
         mutedUserIds: { type: "string", default: "", description: "Comma-separated user IDs to silence" }
     },

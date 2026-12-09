@@ -7,68 +7,68 @@ needs a token or a patched client. Turn them on in Discord under User Settings, 
 
 The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 
-| Plugin | Id | Description | Tags |
-|---|---|---|---|
-| AnonymiseFileNames | `anonymise-file-names` | Anonymize uploaded file names | Privacy, Utility |
-| AntiSnitch | `anti-snitch` | Sounds an alarm when chosen people type in your channel or join your call | Privacy, Utility |
-| AtSomeone | `at-someone` | Mention a random member of the channel | Chat, Fun |
-| AutoVaporwave | `auto-vaporwave` | Turn every message you send into fullwidth text | Fun, Chat |
-| BlockKeywords | `block-keywords` | Hides messages that contain your keywords, as if their sender were blocked | Appearance, Customization, Privacy |
-| BlurNSFW | `blur-nsfw` | Hide attachments in NSFW channels behind a spoiler until clicked | Privacy, Appearance |
-| BoldText | `bold-text` | /bold writes your message in Unicode bold, which works where Markdown doesn't | Commands, Fun |
-| BypassStatus | `bypass-status` | Still get notifications from chosen people, servers and channels on Do Not Disturb | Notifications, Utility |
-| Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility |
-| ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun |
-| ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility |
-| ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun |
-| CustomProfile | `custom-profile` | Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too. | popular, Customization, Appearance |
-| EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility |
-| EncryptedMessage | `encrypted-message` | Encrypts your messages with one of 400 techniques and decrypts the ones you receive | Privacy, Chat |
-| FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility |
-| FakeNitro | `fake-nitro` | Send any emoji as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization |
-| FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization |
-| GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance |
-| GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility |
-| Hide Endcord | `hide-endcord` | Press F8 to hide or bring back Endcord's settings and buttons. Plugins keep working, and badges stay. | popular |
-| HopOn | `hop-on` | Opens a link, Fortnite by default, when a message in your channel matches a regex | Fun |
-| ID Translater | `id-translater` | Turns Discord IDs in messages into clickable mentions | Chat, Utility |
-| iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat |
-| KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat |
-| LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k | Commands, Fun |
-| Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility |
-| MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications |
-| NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat |
-| NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications |
-| NoF1 | `no-f1` | Disables F1 help bind | Utility |
-| NoProfileThemes | `no-profile-themes` | Completely removes Nitro profile themes from everyone but yourself | Appearance |
-| NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat |
-| oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance |
-| OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization |
-| Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications |
-| ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications |
-| ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun |
-| SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat |
-| SendTimestamps | `send-timestamps` | Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp. | Chat, Commands |
-| ShipCalc | `ship-calc` | /ship rates the love between two people | Commands, Fun |
-| ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customization |
-| Signature | `signature` | Adds a signature to the end of your messages | Appearance, Chat |
-| SilenceUsers | `silence-users` | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | Notifications |
-| Silent Typing | `silent-typing` | Hide that you are typing | popular, Chat, Privacy |
-| SilentEdit | `silent-edit` | Hides "(edited)" on your own edited messages, for you only. Nothing is deleted or resent. | Chat, Utility |
-| SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter | Commands, Fun |
-| Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆ | Commands, Fun |
-| Streamer Shield | `streamer-shield` | Hides incoming messages while you share your screen, so a DM can't show up on stream | Privacy, Utility |
-| SuspiciousLinks | `suspicious-links` | Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online. | Privacy, Chat |
-| TextReplace | `text-replace` | Replace text in your messages. Pre-made rules are in #textreplace-rules on Endcord's server. | Chat, Customization, Utility |
-| Title | `title` | Replaces the window title prefix | Customization |
-| ToneIndicators | `tone-indicators` | Spells out tone indicators like /srs and /gen in messages you receive | Chat, Utility |
-| Translate | `translate` | Translate messages with Google Translate | Chat, Utility |
-| Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility |
-| VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun |
-| WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications |
-| WhosWatching | `whos-watching` | See who is watching your stream | Activity |
-| WriteUpperCase | `write-upper-case` | Capitalizes the first letter of each sentence you send | Appearance, Customization, Chat |
-| ZeroWidthSanitizer | `zero-width-sanitizer` | Removes invisible zero-width characters from messages to prevent fingerprinting and tracking | Privacy, Chat, Utility |
+| Plugin | Id | Description | Tags | Permissions |
+|---|---|---|---|---|
+| AnonymiseFileNames | `anonymise-file-names` | Anonymize uploaded file names | Privacy, Utility | gateway |
+| AntiSnitch | `anti-snitch` | Sounds an alarm when chosen people type in your channel or join your call | Privacy, Utility | gateway, net |
+| AtSomeone | `at-someone` | Mention a random member of the channel | Chat, Fun | gateway, requests |
+| AutoVaporwave | `auto-vaporwave` | Turn every message you send into fullwidth text | Fun, Chat | requests |
+| BlockKeywords | `block-keywords` | Hides messages that contain your keywords, as if their sender were blocked | Appearance, Customization, Privacy | gateway |
+| BlurNSFW | `blur-nsfw` | Hide attachments in NSFW channels behind a spoiler until clicked | Privacy, Appearance | gateway |
+| BoldText | `bold-text` | /bold writes your message in Unicode bold, which works where Markdown doesn't | Commands, Fun | none |
+| BypassStatus | `bypass-status` | Still get notifications from chosen people, servers and channels on Do Not Disturb | Notifications, Utility | gateway |
+| Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | none |
+| ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | none |
+| ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway, requests, net |
+| ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
+| CustomProfile | `custom-profile` | Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too. | popular, Customization, Appearance | gateway, requests, net, users, clipboard, open |
+| EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
+| EncryptedMessage | `encrypted-message` | Encrypts your messages with one of 400 techniques and decrypts the ones you receive | Privacy, Chat | gateway, requests |
+| FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway |
+| FakeNitro | `fake-nitro` | Send any emoji as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway, requests, users |
+| FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard |
+| GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance | requests, net, users |
+| GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility | none |
+| Hide Endcord | `hide-endcord` | Press F8 to hide or bring back Endcord's settings and buttons. Plugins keep working, and badges stay. | popular | none |
+| HopOn | `hop-on` | Opens a link, Fortnite by default, when a message in your channel matches a regex | Fun | gateway, open |
+| ID Translater | `id-translater` | Turns Discord IDs in messages into clickable mentions | Chat, Utility | gateway |
+| iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat | gateway |
+| KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat | gateway, clipboard |
+| LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k | Commands, Fun | none |
+| Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility | gateway |
+| MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications | gateway |
+| NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat | gateway |
+| NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications | gateway |
+| NoF1 | `no-f1` | Disables F1 help bind | Utility | none |
+| NoProfileThemes | `no-profile-themes` | Completely removes Nitro profile themes from everyone but yourself | Appearance | requests |
+| NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
+| oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
+| OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
+| Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
+| ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway |
+| ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun | none |
+| SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat | requests |
+| SendTimestamps | `send-timestamps` | Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp. | Chat, Commands | requests |
+| ShipCalc | `ship-calc` | /ship rates the love between two people | Commands, Fun | none |
+| ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customization | gateway |
+| Signature | `signature` | Adds a signature to the end of your messages | Appearance, Chat | requests |
+| SilenceUsers | `silence-users` | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | Notifications | gateway |
+| Silent Typing | `silent-typing` | Hide that you are typing | popular, Chat, Privacy | requests |
+| SilentEdit | `silent-edit` | Hides "(edited)" on your own edited messages, for you only. Nothing is deleted or resent. | Chat, Utility | gateway |
+| SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter | Commands, Fun | none |
+| Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆ | Commands, Fun | none |
+| Streamer Shield | `streamer-shield` | Hides incoming messages while you share your screen, so a DM can't show up on stream | Privacy, Utility | gateway |
+| SuspiciousLinks | `suspicious-links` | Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online. | Privacy, Chat | gateway |
+| TextReplace | `text-replace` | Replace text in your messages. Pre-made rules are in #textreplace-rules on Endcord's server. | Chat, Customization, Utility | requests |
+| Title | `title` | Replaces the window title prefix | Customization | none |
+| ToneIndicators | `tone-indicators` | Spells out tone indicators like /srs and /gen in messages you receive | Chat, Utility | gateway |
+| Translate | `translate` | Translate messages with Google Translate | Chat, Utility | gateway, requests, net, clipboard |
+| Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility | gateway, requests |
+| VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun | none |
+| WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications | gateway, net |
+| WhosWatching | `whos-watching` | See who is watching your stream | Activity | gateway, clipboard |
+| WriteUpperCase | `write-upper-case` | Capitalizes the first letter of each sentence you send | Appearance, Customization, Chat | requests |
+| ZeroWidthSanitizer | `zero-width-sanitizer` | Removes invisible zero-width characters from messages to prevent fingerprinting and tracking | Privacy, Chat, Utility | requests |
 
 ## What plugins can reach on Phoenix
 
@@ -89,6 +89,24 @@ have no counterpart. A plugin works through what the loader hooks:
 What changes, plugin by plugin, is where Endcord draws into Discord's views: a menu entry, a button, a tooltip, a box
 under a message. On Phoenix that becomes a setting, a settings button, a notification, or a small `-#` line in the
 message itself.
+
+## Permissions
+
+A plugin lists in `definePlugin({ permissions: [...] })` what it reaches beyond its own settings and storage. A call it
+didn't declare throws an error naming the permission, and its settings on the Plugins page show a line for each.
+
+| Permission | Shown as | Covers |
+|---|---|---|
+| `gateway` | Can read and change gateway events | `gateway.on`, `gateway.intercept`, `gateway.onSend` |
+| `requests` | Can read, change and send Discord requests | `http.onRequest`, `http.onResponse`, `discord.request` |
+| `net` | Can connect to other websites | `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound) |
+| `users` | Can change how users and profiles look | `ui.overrideUser`, `ui.image` |
+| `clipboard` | Can put text on your clipboard | `ui.copy` |
+| `open` | Can open links in your browser | `ui.open` |
+
+The rest needs none: settings, storage, the log, toasts, timers, commands, pets, buttons, the window title, held-back
+F-keys, `discord.me` and `discord.currentChannel`. A command's text needs none, since you typed the command. Rewriting a
+message you send goes through `http.onRequest`, so it is `requests`.
 
 ## Changes from Endcord's versions
 
@@ -199,7 +217,8 @@ Phoenix and the Electron build.
 ## Tests
 
 - `crates/loader/tests/builtins.rs` loads and starts every built-in against `StandIn`, runs a busy session of gateway
-  events, and fails if any plugin logs an error. It also checks the catalogue and every plugin's settings page.
+  events, and fails if any plugin logs an error. It also checks the catalogue, every plugin's settings page, and that
+  each plugin declares exactly the permissions its code calls.
 - `crates/loader/tests/plugins_incoming.rs`, `plugins_messages.rs` and `plugins_more.rs` test each plugin's behaviour
   with payloads shaped like Discord's: filters, pings, notifications, commands, outgoing text, profiles, pictures, file
   names, translation, and encryption against vectors made by Endcord's own EncryptedMessage.

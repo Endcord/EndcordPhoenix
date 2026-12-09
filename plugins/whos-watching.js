@@ -8,6 +8,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "social",
     tags: ["Activity"],
+    permissions: ["gateway", "clipboard"],
     settings: {
         notify: { type: "boolean", default: true, description: "Notify when someone starts or stops watching" }
     },

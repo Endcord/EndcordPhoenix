@@ -7,6 +7,7 @@ export default definePlugin({
     version: "3.0.0",
     category: "privacy",
     tags: ["popular", "Chat", "Privacy"],
+    permissions: ["requests"],
     settings: {
         isEnabled: { type: "boolean", default: true, description: "Hide typing" }
     },

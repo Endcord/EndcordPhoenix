@@ -15,6 +15,7 @@ export default definePlugin({
     version: "2.0.0",
     category: "messages",
     tags: ["popular", "Chat", "Utility"],
+    permissions: ["gateway"],
     settings: {
         logDeletes: { type: "boolean", default: true, description: "Keep deleted messages" },
         deleteStyle: {

@@ -65,10 +65,17 @@ section back before Discord's load path runs.
 
 - Plugins never see the token. Requests reach plugins as `{ method, path, query, body }` without headers.
   `ctx.discord.request` is signed by the host, outside JavaScript.
-- One context per plugin. Each plugin gets its own JS global scope, so it can't read, change or break another. The
-  engine's entry points (`__endcord`) can't be overwritten from plugin code.
+- One QuickJS runtime per plugin, made when it starts and freed when it stops. Each plugin has its own global scope,
+  memory limit (64 MB by default), interrupt deadline and promise job queue, so it can't read, change, starve or break
+  another. The engine's entry points (`__endcord`) can't be overwritten from plugin code.
 - Each call has a time budget, 50 ms by default. A plugin over budget is interrupted (it can't catch that) and the event
-  passes on unchanged. Memory is capped for the whole runtime, 64 MB by default.
+  passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
+  plugin per turn.
+- Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
+  timers and commands: `gateway`, `requests`, `net`, `users`, `clipboard` and `open`
+  ([PLUGINS.md](PLUGINS.md#permissions) lists what each covers). The bridge refuses the rest in Rust, so patching
+  JavaScript's built-ins doesn't get past it, and holds a plugin to what it declared when it loaded, which is what its
+  settings show.
 - Errors stay with their plugin. A hook that throws is logged under the plugin's id, and the rest keep running.
 - Stopping a plugin removes everything it registered through its `ctx`.
 - Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
@@ -134,8 +141,9 @@ is a Windows notification (`notify.rs`). `ctx.ui.pet` draws a pet in a see-throu
 ## Threading
 
 `Engine` is single-threaded, as QuickJS is. `EngineThread` owns one on a dedicated thread. Client threads send calls and
-wait with a timeout, or post a call without waiting (Endcord's own events), and the thread runs due timers between
-calls. A call that doesn't answer in time counts as "unchanged", so a plugin can never hang the client.
+wait with a timeout, or post a call without waiting (Endcord's own events), and between calls the thread runs due timers
+and gives each plugin a turn at its waiting promise jobs. A call that doesn't answer in time counts as "unchanged", so a
+plugin can never hang the client.
 
 The `Wants` set is the one thing shared across threads outside the engine. It is read on every frame and updated only
 when a plugin subscribes, stops or unloads.

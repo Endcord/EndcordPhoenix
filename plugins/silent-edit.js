@@ -7,6 +7,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
+    permissions: ["gateway"],
     start(ctx) {
         ctx.gateway.intercept("MESSAGE_UPDATE", message => {
             const me = ctx.discord.me()?.id;

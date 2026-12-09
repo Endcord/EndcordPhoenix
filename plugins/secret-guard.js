@@ -24,6 +24,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat"],
+    permissions: ["requests"],
     settings: {
         cards: { type: "boolean", default: true, description: "Also stop messages with a card number in them" },
         passwords: { type: "boolean", default: true, description: "Also stop messages that write out a password, like \"password: hunter2\"" }

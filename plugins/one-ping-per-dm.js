@@ -11,6 +11,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Customization"],
+    permissions: ["gateway"],
     settings: {
         channelToAffect: {
             type: "select",

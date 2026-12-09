@@ -8,6 +8,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "notifications",
     tags: ["Voice", "Notifications"],
+    permissions: ["gateway", "net"],
     settings: {
         playInPrivate: { type: "boolean", default: true, description: "Play notification sound in private voice calls (DMs)" },
         playInServer: { type: "boolean", default: true, description: "Play notification sound in server voice channels" }

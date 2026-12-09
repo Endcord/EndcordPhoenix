@@ -39,6 +39,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Commands"],
+    permissions: ["requests"],
     settings: {
         replaceMessageContents: { type: "boolean", default: true, description: "Turn times in backticks, like `18:30`, into timestamps" }
     },

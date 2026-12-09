@@ -40,6 +40,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Customization", "Utility"],
+    permissions: ["requests"],
     settings: {
         stringRules: { type: "string", default: "", description: "Simple replacements: find => replace (=> only if includes), split by ' ;; '" },
         regexRules: { type: "string", default: "", description: "Regex replacements: /pattern/flags => replace (=> only if includes), split by ' ;; '" }

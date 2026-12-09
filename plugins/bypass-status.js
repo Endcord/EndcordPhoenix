@@ -7,6 +7,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Utility"],
+    permissions: ["gateway"],
     settings: {
         guilds: { type: "string", default: "", description: "Servers where a ping still notifies you (IDs, comma separated)" },
         channels: { type: "string", default: "", description: "Channels where a ping still notifies you (IDs, comma separated)" },

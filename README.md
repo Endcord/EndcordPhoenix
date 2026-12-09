@@ -42,6 +42,7 @@ export default definePlugin({
     name: "Quiet Typing",
     description: "Nobody shows as typing",
     authors: [{ name: "rootpoi" }],
+    permissions: ["gateway"],
     start(ctx) {
         ctx.gateway.intercept("TYPING_START", () => null);
     }
@@ -49,7 +50,7 @@ export default definePlugin({
 ```
 
 Plugins never see your token. Events and requests reach them without headers, and `ctx.net.fetch` never carries
-Discord's cookies or credentials.
+Discord's cookies or credentials. A plugin gets only the permissions it declares, and its settings list them.
 
 ## Build and run
 

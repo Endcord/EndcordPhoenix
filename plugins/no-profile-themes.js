@@ -5,6 +5,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance"],
+    permissions: ["requests"],
     // profiles Discord already loaded keep their theme until a restart
     restartNeeded: true,
     start(ctx) {

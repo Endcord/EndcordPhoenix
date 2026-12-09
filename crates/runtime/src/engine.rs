@@ -12,6 +12,7 @@ use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object
 use serde::{Deserialize, Serialize};
 
 use crate::host::{ApiRequest, Area, Host, Level};
+use crate::permission::Permission;
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// URL, URLSearchParams, atob and btoa, which QuickJS doesn't have and Endcord's plugins use
@@ -23,13 +24,15 @@ pub struct Options {
     pub budget: Duration,
     /// Loading, starting and stopping a plugin
     pub start_budget: Duration,
-    /// For the whole runtime, all plugins together
+    /// Per plugin, per turn of the engine thread, for promise jobs a call left waiting
+    pub job_budget: Duration,
+    /// Per plugin, since each has a runtime of its own
     pub memory_limit: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { budget: Duration::from_millis(50), start_budget: Duration::from_secs(1), memory_limit: 64 << 20 }
+        Self { budget: Duration::from_millis(50), start_budget: Duration::from_secs(1), job_budget: Duration::from_millis(10), memory_limit: 64 << 20 }
     }
 }
 
@@ -84,6 +87,9 @@ pub struct PluginInfo {
     /// Toggling it needs a Discord restart
     #[serde(default, rename = "restartNeeded")]
     pub restart_needed: bool,
+    /// What it declared it reaches; the rest of the API throws for it
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
 }
 
 fn default_category() -> String {
@@ -194,9 +200,36 @@ struct Subscriptions {
 
 struct Plugin {
     info: PluginInfo,
-    context: Context,
-    running: bool,
+    source: String,
+    /// Only a running plugin has one
+    vm: Option<Vm>,
     subscriptions: Rc<RefCell<Subscriptions>>,
+}
+
+impl Plugin {
+    fn running(&self) -> bool {
+        self.vm.is_some()
+    }
+}
+
+/// A plugin's own QuickJS runtime, so its memory, its deadline and its promise jobs are its alone
+struct Vm {
+    runtime: Runtime,
+    context: Context,
+    deadline: Rc<Cell<Option<Instant>>>,
+}
+
+impl Vm {
+    fn new(options: &Options) -> Result<Self, Error> {
+        let runtime = Runtime::new()?;
+        runtime.set_memory_limit(options.memory_limit);
+        runtime.set_max_stack_size(512 << 10);
+        let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
+        let watch = deadline.clone();
+        runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
+        let context = Context::full(&runtime)?;
+        Ok(Self { runtime, context, deadline })
+    }
 }
 
 /// A dispatcher's answer: undefined, null or JSON text
@@ -261,10 +294,8 @@ const MAX_TIMERS: usize = 4096;
 static NEXT_FETCH: AtomicU32 = AtomicU32::new(1);
 
 pub struct Engine {
-    runtime: Runtime,
     host: Arc<dyn Host>,
     options: Options,
-    deadline: Rc<Cell<Option<Instant>>>,
     plugins: Vec<Plugin>,
     wants: Arc<Wants>,
     timers: Rc<RefCell<Vec<Timer>>>,
@@ -272,13 +303,29 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(host: Arc<dyn Host>, options: Options) -> Result<Self, Error> {
-        let runtime = Runtime::new()?;
-        runtime.set_memory_limit(options.memory_limit);
-        runtime.set_max_stack_size(512 << 10);
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
-        let watch = deadline.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
-        Ok(Self { runtime, host, options, deadline, plugins: Vec::new(), wants: Arc::default(), timers: Rc::default() })
+        Ok(Self { host, options, plugins: Vec::new(), wants: Arc::default(), timers: Rc::default() })
+    }
+
+    /// Whether a running plugin has promise jobs left over from a call that ran out of time
+    pub fn jobs_pending(&self) -> bool {
+        self.plugins.iter().any(|plugin| plugin.vm.as_ref().is_some_and(|vm| vm.runtime.is_job_pending()))
+    }
+
+    /// One turn of left-over promise jobs: each running plugin gets up to `job_budget` for its own
+    pub fn run_jobs(&mut self) {
+        for plugin in &self.plugins {
+            if let Some(vm) = &plugin.vm
+                && vm.runtime.is_job_pending()
+            {
+                self.timed(&plugin.info.id, vm, self.options.job_budget, |_| ());
+            }
+        }
+    }
+
+    /// Bytes the plugin's runtime has allocated, or None when it has none because it isn't running
+    pub fn memory(&self, id: &str) -> Option<usize> {
+        let vm = self.plugins.iter().find(|plugin| plugin.info.id == id)?.vm.as_ref()?;
+        usize::try_from(vm.runtime.memory_usage().malloc_size).ok()
     }
 
     /// When the next timer is due, if any waits
@@ -297,7 +344,7 @@ impl Engine {
         };
         for timer in due {
             if let Ok(index) = self.index(&timer.plugin)
-                && self.plugins[index].running
+                && self.plugins[index].running()
             {
                 self.dispatch(index, "timer", (timer.id,));
             }
@@ -307,7 +354,7 @@ impl Engine {
     /// The answer to a plugin's `net.fetch` number `request`: a status and body, or what went wrong
     pub fn fetched(&mut self, id: &str, request: u32, status: u16, body: &str, error: &str) {
         if let Ok(index) = self.index(id)
-            && self.plugins[index].running
+            && self.plugins[index].running()
         {
             self.dispatch(index, "fetched", (request, status, body, error));
         }
@@ -316,7 +363,7 @@ impl Engine {
     /// One of the plugin's own buttons was pressed
     pub fn action(&mut self, id: &str, key: &str) {
         if let Ok(index) = self.index(id)
-            && self.plugins[index].running
+            && self.plugins[index].running()
         {
             self.dispatch(index, "action", (key,));
         }
@@ -325,7 +372,7 @@ impl Engine {
     /// Hands one plugin an event only its own listeners see: READY again for a plugin started after it came
     pub fn replay(&mut self, id: &str, event: &str, payload: &str) {
         if let Ok(index) = self.index(id)
-            && self.plugins[index].running
+            && self.plugins[index].running()
             && self.plugins[index].subscriptions.borrow().on.contains(event)
         {
             self.dispatch_within(index, "observe", (event, payload), self.budget_for(event));
@@ -341,7 +388,7 @@ impl Engine {
     fn refresh_wants(&self) {
         let (mut events, mut intercepts) = (HashSet::new(), HashSet::new());
         let (mut requests, mut responses, mut slow) = (false, false, false);
-        for plugin in self.plugins.iter().filter(|plugin| plugin.running) {
+        for plugin in self.plugins.iter().filter(|plugin| plugin.running()) {
             let subscriptions = plugin.subscriptions.borrow();
             events.extend(subscriptions.intercept.iter().cloned());
             intercepts.extend(subscriptions.intercept.iter().cloned());
@@ -359,46 +406,62 @@ impl Engine {
     }
 
     pub fn plugins(&self) -> Vec<(PluginInfo, bool)> {
-        self.plugins.iter().map(|plugin| (plugin.info.clone(), plugin.running)).collect()
+        self.plugins.iter().map(|plugin| (plugin.info.clone(), plugin.running())).collect()
     }
 
-    /// Evaluates the plugin's module and reads its definition. It doesn't start yet.
+    /// Evaluates the plugin's module and reads its definition. It doesn't start yet, and keeps no runtime until it does.
     pub fn load(&mut self, id: &str, source: &str) -> Result<PluginInfo, Error> {
         if self.plugins.iter().any(|plugin| plugin.info.id == id) {
             return Err(Error::AlreadyLoaded(id.into()));
         }
         let subscriptions: Rc<RefCell<Subscriptions>> = Rc::default();
-        let context = Context::full(&self.runtime)?;
-        context.with(|ctx| {
-            self.bridge(&ctx, id, &subscriptions)?;
+        let (_, meta) = self.instantiate(id, source, &subscriptions, &[], "load")?;
+        let mut info: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
+        info.id = id.into();
+        self.plugins.push(Plugin { info: info.clone(), source: source.into(), vm: None, subscriptions });
+        Ok(info)
+    }
+
+    /// A new runtime with the prelude, the plugin's module evaluated and its definition registered. Returns the definition
+    /// as JSON. `granted` is what it declared when it loaded, so a module that declares more the second time gets no more.
+    fn instantiate(
+        &self,
+        id: &str,
+        source: &str,
+        subscriptions: &Rc<RefCell<Subscriptions>>,
+        granted: &[Permission],
+        during: &str,
+    ) -> Result<(Vm, String), Error> {
+        let vm = Vm::new(&self.options)?;
+        vm.context.with(|ctx| {
+            self.bridge(&ctx, id, subscriptions, granted, &vm.deadline)?;
             ctx.eval::<(), _>(WEB).catch(&ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
-
         let saved = self.host.read(id, Area::Settings);
-        let meta = self.timed(self.options.start_budget, || {
-            invoke(&context, |ctx, engine| {
+        let meta = self.timed(id, &vm, self.options.start_budget, |context| {
+            invoke(context, |ctx, engine| {
                 let (module, promise) = Module::declare(ctx.clone(), id, source)?.eval()?;
                 promise.finish::<()>()?;
                 let exported: Value = module.get("default")?;
                 engine.get::<_, Function>("register")?.call::<_, String>((exported, saved))
             })
         });
-        let meta = meta.map_err(|message| self.plugin_error(id, "load", message))?;
-        let mut info: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
-        info.id = id.into();
-        self.plugins.push(Plugin { info: info.clone(), context, running: false, subscriptions });
-        Ok(info)
+        let meta = meta.map_err(|message| self.plugin_error(id, during, message))?;
+        Ok((vm, meta))
     }
 
+    /// Gives the plugin a fresh runtime and calls its start()
     pub fn start(&mut self, id: &str) -> Result<(), Error> {
         let index = self.index(id)?;
-        if self.plugins[index].running {
+        let plugin = &self.plugins[index];
+        if plugin.running() {
             return Ok(());
         }
-        let context = self.plugins[index].context.clone();
-        let started = self.timed(self.options.start_budget, || invoke(&context, |_, engine| engine.get::<_, Function>("start")?.call::<_, ()>((id,))));
-        self.plugins[index].running = true;
+        let (vm, _) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start")?;
+        let started =
+            self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("start")?.call::<_, ()>((id,))));
+        self.plugins[index].vm = Some(vm);
         if let Err(message) = started {
             // Whatever it registered before failing goes away again
             let _ = self.stop(id);
@@ -407,22 +470,20 @@ impl Engine {
         Ok(())
     }
 
-    /// Calls the plugin's stop() and removes everything it registered, even if stop() throws or runs out of time. The
-    /// cleanup is a separate call because running out of time skips `finally`.
+    /// Calls the plugin's stop(), removes everything it registered, even if stop() throws or runs out of time, and frees
+    /// its runtime. The cleanup is a separate call because running out of time skips `finally`.
     pub fn stop(&mut self, id: &str) -> Result<(), Error> {
         let index = self.index(id)?;
-        if !self.plugins[index].running {
-            return Ok(());
-        }
-        let context = self.plugins[index].context.clone();
-        let stopped = self.timed(self.options.start_budget, || invoke(&context, |_, engine| engine.get::<_, Function>("stop")?.call::<_, ()>(())));
-        let released = self.timed(self.options.start_budget, || invoke(&context, |_, engine| engine.get::<_, Function>("release")?.call::<_, ()>(())));
+        let Some(vm) = self.plugins[index].vm.take() else { return Ok(()) };
+        let stopped =
+            self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("stop")?.call::<_, ()>(())));
+        let released =
+            self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("release")?.call::<_, ()>(())));
         if let Err(message) = released {
             self.host.log(id, Level::Error, &format!("what it registered couldn't all be released: {message}"));
         }
-        let plugin = &mut self.plugins[index];
-        plugin.running = false;
-        *plugin.subscriptions.borrow_mut() = Subscriptions::default();
+        drop(vm);
+        *self.plugins[index].subscriptions.borrow_mut() = Subscriptions::default();
         self.timers.borrow_mut().retain(|timer| timer.plugin != id);
         self.refresh_wants();
         stopped.map_err(|message| self.plugin_error(id, "stop", message))
@@ -432,13 +493,20 @@ impl Engine {
         let stopped = self.stop(id);
         let index = self.index(id)?;
         self.plugins.remove(index);
-        self.runtime.run_gc();
         stopped
     }
 
     pub fn set_setting(&mut self, id: &str, key: &str, value_json: &str) -> Result<(), Error> {
-        let context = self.plugins[self.index(id)?].context.clone();
-        let set = self.timed(self.options.budget, || invoke(&context, |_, engine| engine.get::<_, Function>("setSetting")?.call::<_, ()>((key, value_json))));
+        let plugin = &self.plugins[self.index(id)?];
+        let call = |context: &Context| invoke(context, |_, engine| engine.get::<_, Function>("setSetting")?.call::<_, ()>((key, value_json)));
+        let set = match &plugin.vm {
+            Some(vm) => self.timed(id, vm, self.options.budget, call),
+            // A stopped plugin has no runtime, so a short-lived one checks and saves the value
+            None => {
+                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), &[], "setting")?;
+                self.timed(id, &vm, self.options.budget, call)
+            }
+        };
         set.map_err(|message| Error::Plugin { plugin: id.into(), message })
     }
 
@@ -502,7 +570,7 @@ impl Engine {
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
-        self.plugins.iter().filter(|plugin| plugin.running).flat_map(|plugin| plugin.subscriptions.borrow().commands.clone()).collect()
+        self.plugins.iter().filter(|plugin| plugin.running()).flat_map(|plugin| plugin.subscriptions.borrow().commands.clone()).collect()
     }
 
     /// A message typed as `/name …`: the text the plugin with that command makes of it, if a running one has it.
@@ -528,7 +596,7 @@ impl Engine {
     /// Running plugins, in load order, whose subscriptions pass `filter`
     fn wanting(&self, filter: impl Fn(&Subscriptions) -> bool) -> std::vec::IntoIter<usize> {
         let indexes: Vec<usize> =
-            (0..self.plugins.len()).filter(|&index| self.plugins[index].running && filter(&self.plugins[index].subscriptions.borrow())).collect();
+            (0..self.plugins.len()).filter(|&index| self.plugins[index].running() && filter(&self.plugins[index].subscriptions.borrow())).collect();
         indexes.into_iter()
     }
 
@@ -546,7 +614,8 @@ impl Engine {
         A: for<'js> rquickjs::function::IntoArgs<'js>,
     {
         let plugin = &self.plugins[index];
-        let answer = self.timed(budget, || invoke(&plugin.context, |_, engine| reply(engine.get::<_, Function>(name)?.call(args)?)));
+        let vm = plugin.vm.as_ref()?;
+        let answer = self.timed(&plugin.info.id, vm, budget, |context| invoke(context, |_, engine| reply(engine.get::<_, Function>(name)?.call(args)?)));
         match answer {
             Ok(reply) => Some(reply),
             Err(message) => {
@@ -558,26 +627,37 @@ impl Engine {
     }
 
     fn plugin_error(&self, id: &str, during: &str, message: String) -> Error {
-        let message = if message.contains("interrupted") {
-            let budget = if matches!(during, "load" | "start" | "stop") { self.options.start_budget } else { self.options.budget };
-            format!("{during} took longer than {} ms and was stopped", budget.as_millis())
-        } else {
-            format!("{during}: {message}")
-        };
-        Error::Plugin { plugin: id.into(), message }
+        let budget = if matches!(during, "load" | "start" | "stop" | "setting") { self.options.start_budget } else { self.options.budget };
+        Error::Plugin { plugin: id.into(), message: self.explain(during, budget, message) }
     }
 
-    /// Runs `f` and the promise jobs it queued, with the interrupt armed for `budget`
-    fn timed<R>(&self, budget: Duration, f: impl FnOnce() -> R) -> R {
+    fn explain(&self, during: &str, budget: Duration, message: String) -> String {
+        if message.contains("interrupted") {
+            format!("{during} took longer than {} ms and was stopped", budget.as_millis())
+        } else if message.contains("out of memory") {
+            format!("{during} ran out of memory, past its {} MB", self.options.memory_limit >> 20)
+        } else {
+            format!("{during}: {message}")
+        }
+    }
+
+    /// Runs `f` with the plugin's interrupt armed for `budget`, then its promise jobs until then. Jobs still waiting at
+    /// the deadline wait for its next call or the next turn.
+    fn timed<R>(&self, id: &str, vm: &Vm, budget: Duration, f: impl FnOnce(&Context) -> R) -> R {
         let deadline = Instant::now() + budget;
-        self.deadline.set(Some(deadline));
-        let out = f();
-        while self.runtime.is_job_pending() && Instant::now() <= deadline {
-            if let Err(error) = self.runtime.execute_pending_job() {
-                self.host.log("runtime", Level::Error, &format!("a promise job failed: {error:?}"));
+        vm.deadline.set(Some(deadline));
+        let out = f(&vm.context);
+        while vm.runtime.is_job_pending() && Instant::now() <= deadline {
+            // A job started in time gets at least the hook budget. Cut short, it would reject its promise without a word.
+            let began = Instant::now();
+            let allowed = deadline.max(began + self.options.budget) - began;
+            vm.deadline.set(Some(began + allowed));
+            if let Err(error) = vm.runtime.execute_pending_job() {
+                let message = error.0.with(|ctx| Err::<(), _>(rquickjs::Error::Exception).catch(&ctx).err().map(|caught| caught.to_string()));
+                self.host.log(id, Level::Error, &self.explain("a promise job", allowed, message.unwrap_or_default()));
             }
         }
-        self.deadline.set(None);
+        vm.deadline.set(None);
         out
     }
 
@@ -585,9 +665,18 @@ impl Engine {
         self.plugins.iter().position(|plugin| plugin.info.id == id).ok_or_else(|| Error::UnknownPlugin(id.into()))
     }
 
-    /// The `__native` object the prelude takes for this plugin
-    fn bridge<'js>(&self, ctx: &Ctx<'js>, id: &str, subscriptions: &Rc<RefCell<Subscriptions>>) -> Result<(), Error> {
+    /// The `__native` object the prelude takes for this plugin. What needs a permission is checked here, where plugin
+    /// code can't reach.
+    fn bridge<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        id: &str,
+        subscriptions: &Rc<RefCell<Subscriptions>>,
+        granted: &[Permission],
+        deadline: &Rc<Cell<Option<Instant>>>,
+    ) -> Result<(), Error> {
         let native = Object::new(ctx.clone())?;
+        let granted: Rc<[Permission]> = granted.into();
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("log", Function::new(ctx.clone(), move |level: String, message: String| host.log(&plugin, Level::parse(&level), &message))?)?;
@@ -611,20 +700,29 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("toast", Function::new(ctx.clone(), move |text: String| host.toast(&plugin, &text))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
             "api",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<String> {
+                check(&ctx, &allowed, Permission::Requests, "discord.request")?;
                 let request: ApiRequest = serde_json::from_str(&json).map_err(|error| Exception::throw_type(&ctx, &format!("discord.request: {error}")))?;
                 let response = host.api(&plugin, &request).map_err(|message| Exception::throw_message(&ctx, &message))?;
                 serde_json::to_string(&response).map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
             })?,
         )?;
 
-        let (watched, wants) = (subscriptions.clone(), self.wants.clone());
+        let (watched, wants, allowed) = (subscriptions.clone(), self.wants.clone(), granted.clone());
         native.set(
             "subscribe",
-            Function::new(ctx.clone(), move |kind: String, name: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, kind: String, name: String| -> rquickjs::Result<()> {
+                let (permission, api) = match kind.as_str() {
+                    "on" => (Permission::Gateway, "gateway.on"),
+                    "intercept" if name.starts_with("@send:") => (Permission::Gateway, "gateway.onSend"),
+                    "intercept" => (Permission::Gateway, "gateway.intercept"),
+                    "response" => (Permission::Requests, "http.onResponse"),
+                    _ => (Permission::Requests, "http.onRequest"),
+                };
+                check(&ctx, &allowed, permission, api)?;
                 wants.add(&kind, &name);
                 let mut subscriptions = watched.borrow_mut();
                 match kind.as_str() {
@@ -635,6 +733,7 @@ impl Engine {
                     "slow" => subscriptions.slow = true,
                     _ => {}
                 }
+                Ok(())
             })?,
         )?;
 
@@ -675,35 +774,63 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("pet", Function::new(ctx.clone(), move |json: String| host.pet(&plugin, &json))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("copy", Function::new(ctx.clone(), move |text: String| host.copy(&plugin, &text))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "copy",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::Clipboard, "ui.copy")?;
+                host.copy(&plugin, &text);
+                Ok(())
+            })?,
+        )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("open", Function::new(ctx.clone(), move |url: String| host.open(&plugin, &url))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "open",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::Open, "ui.open")?;
+                host.open(&plugin, &url);
+                Ok(())
+            })?,
+        )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("sound", Function::new(ctx.clone(), move |url: String, volume: f64| host.play_sound(&plugin, &url, volume))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "sound",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String, volume: f64| -> rquickjs::Result<bool> {
+                check(&ctx, &allowed, Permission::Net, "ui.playSound")?;
+                Ok(host.play_sound(&plugin, &url, volume))
+            })?,
+        )?;
 
         let host = self.host.clone();
         native.set("currentChannel", Function::new(ctx.clone(), move || host.current_channel())?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("fetch", Function::new(ctx.clone(), move |request: u32, json: String| host.fetch(&plugin, request, &json))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "fetch",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, request: u32, json: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::Net, "net.fetch")?;
+                host.fetch(&plugin, request, &json);
+                Ok(())
+            })?,
+        )?;
         // Numbers unique across every plugin and every load, so an answer to a request made before a reload never
         // resolves one made after it
         native.set("fetchId", Function::new(ctx.clone(), || NEXT_FETCH.fetch_add(1, Ordering::Relaxed))?)?;
 
-        let (host, plugin, deadline) = (self.host.clone(), id.to_owned(), self.deadline.clone());
+        let (host, plugin, deadline, allowed) = (self.host.clone(), id.to_owned(), deadline.clone(), granted.clone());
         native.set(
             "fetchNow",
-            Function::new(ctx.clone(), move |json: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<String> {
+                check(&ctx, &allowed, Permission::Net, "net.fetchSync")?;
                 // Waiting for the answer doesn't count against the plugin's budget
                 let asked = Instant::now();
                 let answer = host.fetch_now(&plugin, &json);
                 if let Some(until) = deadline.get() {
                     deadline.set(Some(until + asked.elapsed()));
                 }
-                answer
+                Ok(answer)
             })?,
         )?;
 
@@ -713,14 +840,26 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| host.block_key(&plugin, &key, on))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("override", Function::new(ctx.clone(), move |user: String, fields: String| host.override_user(&plugin, &user, &fields))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "override",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, user: String, fields: String| -> rquickjs::Result<u32> {
+                check(&ctx, &allowed, Permission::Users, "ui.overrideUser")?;
+                Ok(host.override_user(&plugin, &user, &fields))
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("unoverride", Function::new(ctx.clone(), move |handle: u32| host.unoverride(&plugin, handle))?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("image", Function::new(ctx.clone(), move |url: String| host.image(&plugin, &url))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted);
+        native.set(
+            "image",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String| -> rquickjs::Result<Option<String>> {
+                check(&ctx, &allowed, Permission::Users, "ui.image")?;
+                Ok(host.image(&plugin, &url))
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("unimage", Function::new(ctx.clone(), move || host.unimage(&plugin))?)?;
@@ -731,4 +870,12 @@ impl Engine {
         ctx.globals().set("__native", native)?;
         Ok(())
     }
+}
+
+/// Throws unless the plugin declared `permission`
+fn check(ctx: &Ctx<'_>, granted: &[Permission], permission: Permission, api: &str) -> rquickjs::Result<()> {
+    if granted.contains(&permission) {
+        return Ok(());
+    }
+    Err(Exception::throw_message(ctx, &format!("{api} needs \"{}\" in the plugin's permissions", permission.name())))
 }

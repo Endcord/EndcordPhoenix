@@ -16,6 +16,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["popular", "Emotes", "Customization"],
+    permissions: ["gateway", "requests", "users"],
     // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
     warning: "Faking Nitro and sending emojis as links go against Discord's terms",

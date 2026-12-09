@@ -7,6 +7,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Appearance", "Chat"],
+    permissions: ["requests"],
     settings: {
         name: { type: "string", default: "a chronic discord user", description: "Text added under your messages" },
         textHeader: { type: "string", default: ">", description: "Text before the signature" },

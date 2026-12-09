@@ -25,6 +25,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
+    permissions: ["requests"],
     start(ctx) {
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
             const content = request.body?.content;

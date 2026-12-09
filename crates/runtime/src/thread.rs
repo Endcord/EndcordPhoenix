@@ -21,7 +21,8 @@ pub struct EngineThread {
 impl EngineThread {
     pub fn spawn(host: Arc<dyn Host>, options: Options) -> Result<Self, Error> {
         let wait = options.budget * 8;
-        let start_wait = options.start_budget * 2;
+        // A start makes the runtime and evaluates the module, then calls start(), each with the start budget
+        let start_wait = options.start_budget * 3;
         let (jobs, queue) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::channel();
         thread::Builder::new()
@@ -36,10 +37,12 @@ impl EngineThread {
                     }
                 };
                 _ = ready.send(Ok(engine.wants()));
-                // Jobs as they come, and the plugins' timers when they are due
+                // Jobs as they come, the plugins' timers when they are due, and a turn of their left-over promise jobs
                 loop {
-                    let job = match engine.next_timer() {
-                        Some(due) => match queue.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    let wait =
+                        if engine.jobs_pending() { Some(Duration::ZERO) } else { engine.next_timer().map(|due| due.saturating_duration_since(Instant::now())) };
+                    let job = match wait {
+                        Some(wait) => match queue.recv_timeout(wait) {
                             Ok(job) => Some(job),
                             Err(RecvTimeoutError::Timeout) => None,
                             Err(RecvTimeoutError::Disconnected) => break,
@@ -49,13 +52,13 @@ impl EngineThread {
                             Err(_) => break,
                         },
                     };
-                    match job {
-                        Some(job) => job(&mut engine),
-                        None => engine.run_timers(),
+                    if let Some(job) = job {
+                        job(&mut engine);
                     }
                     if engine.next_timer().is_some_and(|due| due <= Instant::now()) {
                         engine.run_timers();
                     }
+                    engine.run_jobs();
                 }
             })
             .map_err(|error| Error::Engine(error.to_string()))?;

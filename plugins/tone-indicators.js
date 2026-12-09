@@ -25,6 +25,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
+    permissions: ["gateway"],
     settings: {
         prefix: { type: "string", default: "/", description: "What tone indicators start with" },
         customIndicators: { type: "string", default: "", description: "Your own tone indicators, like jk=Joking; srs=Serious" }

@@ -8,6 +8,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Fun"],
+    permissions: ["gateway", "requests"],
     start(ctx) {
         // channel -> guild, guild -> member ids seen, DM channel -> recipient ids
         const channelGuild = new Map();
