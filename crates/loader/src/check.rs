@@ -1,5 +1,6 @@
-//! Everything the loader looks for in a Discord build, run against a Discord.exe on disk: what a new build still has,
-//! what it broke, and what that turns off. `endcord-check` prints it.
+//! Everything the loader looks for in a Discord build, run against its executable on disk: what a new build still has,
+//! what it broke, and what that turns off. `endcord-check` prints it. Built for Linux or macOS it skips the sites only
+//! the Windows loader hooks.
 
 use std::time::Instant;
 
@@ -7,7 +8,9 @@ use endcord_sigscan::{Function, Image, Manifest};
 use serde::Serialize;
 
 use crate::scan::{LazyIndex, MANIFEST};
-use crate::{actions, member_since, native_map, serde_hooks, settings_map, typing};
+#[cfg(windows)]
+use crate::{actions, member_since, serde_hooks, typing};
+use crate::{native_map, settings_map};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
@@ -84,7 +87,15 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
         if missing.is_empty() { Ok(format!("all {} found", numbers.len())) } else { Err(format!("gone: {}", missing.join(", "))) }
     }));
 
-    let sites = serde_hooks::derive(&index);
+    #[cfg(windows)]
+    hooked_sites(image, &index, &mut checks);
+    checks
+}
+
+/// What only the Windows loader hooks, beyond the manifest
+#[cfg(windows)]
+fn hooked_sites(image: &Image<'_>, index: &LazyIndex<'_, '_>, checks: &mut Vec<Check>) {
+    let sites = serde_hooks::derive(index);
     for (name, feature, site) in [
         ("message body", "plugins changing messages you send", sites.message),
         ("voice state", "plugins changing your voice state", sites.voice),
@@ -99,17 +110,16 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
         checks.push(Check { name: name.into(), feature, result, millis: 0 });
     }
 
-    checks.push(timed("typing", "hiding your typing", || typing::derive(&index).and_then(|function| hookable(image, function))));
+    checks.push(timed("typing", "hiding your typing", || typing::derive(index).and_then(|function| hookable(image, function))));
     checks.push(timed("member since", "CustomProfile's Member Since date", || member_since::derive(image).and_then(|function| hookable(image, function))));
     checks.push(timed("your actions", "notices about your own friend, group and server actions", || {
-        let found = actions::derive(&index);
+        let found = actions::derive(index);
         let kinds = [0, 1, 2].map(|kind| found.iter().filter(|(k, _)| *k == kind).count());
         match kinds {
             [0, ..] | [_, 0, _] | [.., 0] => Err(format!("found {kinds:?} of relationships, group DMs and leaving a server")),
             _ => Ok(format!("{} functions", found.len())),
         }
     }));
-    checks
 }
 
 #[cfg(test)]

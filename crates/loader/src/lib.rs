@@ -2,6 +2,7 @@
 //! If every manifest function resolves it starts the plugin engine and hooks them. Otherwise it hooks nothing, writes
 //! why to `status.json`, and Discord starts unmodified. Every entry point is wrapped so a failure leaves Discord alone.
 
+pub mod check;
 pub mod gateway;
 pub mod guard;
 pub mod host;
@@ -22,8 +23,6 @@ mod gate;
 
 #[cfg(windows)]
 pub mod actions;
-#[cfg(windows)]
-pub mod check;
 #[cfg(windows)]
 pub mod cached;
 pub mod gif;

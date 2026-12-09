@@ -66,6 +66,17 @@ pub fn fingerprint(image: &[u8]) -> Option<String> {
     Some(format!("{stamp:08x}-{size:08x}-{checksum:08x}"))
 }
 
+/// [`fingerprint`] for a PE file. ELF and Mach-O have no link time and checksum to read, so they get the start of the
+/// file's SHA-256 instead.
+pub fn file_fingerprint(file: &[u8]) -> String {
+    if file.starts_with(b"MZ")
+        && let Some(fingerprint) = fingerprint(file)
+    {
+        return fingerprint;
+    }
+    endcord_common::sha256::hex(file)[..24].to_owned()
+}
+
 fn read_cache(path: &Path, manifest_hash: &str, image: &Image<'_>) -> Option<(NamedFunctions, NamedFunctions)> {
     let cached: Cached = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     if cached.manifest != manifest_hash {
@@ -229,5 +240,8 @@ mod tests {
         image[0x80 + 24 + 64..0x80 + 24 + 68].copy_from_slice(&0xabcdu32.to_le_bytes());
         assert_eq!(fingerprint(&image).as_deref(), Some("11223344-00001000-0000abcd"));
         assert_eq!(fingerprint(&[0u8; 8]), None);
+        image[..2].copy_from_slice(b"MZ");
+        assert_eq!(file_fingerprint(&image), "11223344-00001000-0000abcd");
+        assert_eq!(file_fingerprint(b"\x7fELF"), &endcord_common::sha256::hex(b"\x7fELF")[..24]);
     }
 }
