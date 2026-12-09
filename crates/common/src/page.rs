@@ -276,6 +276,8 @@ pub enum Action {
     RollBack,
     /// Copy what a bug report needs to the clipboard
     CopyDiagnostics,
+    /// Download the plugins installed from links again
+    UpdateLinked,
     /// Save the plugins that are on now as a new profile
     SaveProfile,
     /// Turn on exactly the plugins of this profile
@@ -359,6 +361,8 @@ pub enum Effect {
     RollBack,
     /// Put this text on the clipboard
     Copy(String),
+    /// Download the plugins installed from links again, refusing any that asks for more permissions
+    UpdateLinked,
     /// A plugin's unsaved changes were written. Once it has them, send it `then` (one of its buttons) or `saved`.
     Saved {
         plugin: String,
@@ -1554,6 +1558,14 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         "Copy the https link to its .js file first. It arrives turned off.",
         button("Install", Action::InstallFromLink),
     );
+    let linked = tab::linked_plugins(paths).len();
+    if linked > 0 {
+        general.button(
+            "Update plugins from their links",
+            format!("{}. One that asks for more permissions waits until you install it again.", plural(linked, "plugin", "plugins")),
+            button("Update", Action::UpdateLinked),
+        );
+    }
 
     let mut developer = Section::new("Developer");
     developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
@@ -2070,6 +2082,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
         Action::RollBack if on => Ok(Some(Effect::RollBack)),
         Action::CopyDiagnostics if on => Ok(Some(Effect::Copy(diagnostics(paths)))),
+        Action::UpdateLinked if on => Ok(Some(Effect::UpdateLinked)),
         Action::UseProfile(name) if on => {
             _ = crate::snapshot::take(paths, "profile", now_millis());
             let mut config = Config::load(paths);
@@ -2197,6 +2210,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::RestoreSnapshot(_)
         | Action::RollBack
         | Action::CopyDiagnostics
+        | Action::UpdateLinked
         | Action::SaveProfile
         | Action::UseProfile(_)
         | Action::ForgetProfile(_)

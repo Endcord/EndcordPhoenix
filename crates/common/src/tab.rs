@@ -77,10 +77,23 @@ pub fn install_plugin(paths: &Paths, link: &str, source: &[u8]) -> Result<(Strin
     let replaced = file.exists();
     std::fs::create_dir_all(paths.plugins()).map_err(|error| error.to_string())?;
     crate::write_atomic(&file, source).map_err(|error| error.to_string())?;
+    let mut config = Config::load(paths);
     if !replaced {
-        set_plugin(paths, &id, false).map_err(|error| error.to_string())?;
+        config.plugins.insert(id.clone(), false);
     }
+    config.plugin_links.insert(id.clone(), link.trim().to_owned());
+    config.save(paths).map_err(|error| error.to_string())?;
     Ok((id, replaced))
+}
+
+/// Plugins installed from a link that are still in the plugins folder, with their link
+pub fn linked_plugins(paths: &Paths) -> Vec<(String, String)> {
+    Config::load(paths).plugin_links.into_iter().filter(|(id, _)| valid_plugin_id(id) && paths.plugins().join(format!("{id}.js")).is_file()).collect()
+}
+
+/// The permissions in `new` that `old` didn't have. An update asking for any is refused until it is installed again.
+pub fn more_permissions(old: &[String], new: &[String]) -> Vec<String> {
+    new.iter().filter(|permission| !old.contains(permission)).cloned().collect()
 }
 
 #[cfg(test)]
@@ -99,6 +112,10 @@ mod tests {
         assert!(install_plugin(&paths, "https://example.com/my-plugin.js", source).unwrap().1, "again, it replaces");
         assert!(install_plugin(&paths, "https://example.com/page.js", b"<html>sign in</html>").is_err());
         assert!(install_plugin(&paths, "https://example.com/translate.js", source).is_err(), "a built-in's name");
+        assert_eq!(linked_plugins(&paths), [("my-plugin".to_owned(), "https://example.com/my-plugin.js".to_owned())]);
+        let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(more_permissions(&names(&["gateway"]), &names(&["gateway", "net"])), ["net"]);
+        assert!(more_permissions(&names(&["gateway", "net"]), &names(&["net"])).is_empty());
         _ = std::fs::remove_dir_all(root);
     }
 

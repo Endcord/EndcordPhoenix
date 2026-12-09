@@ -223,6 +223,8 @@ pub struct Config {
     pub plugin_profiles: BTreeMap<String, Vec<String>>,
     /// A version gone back from, never offered again (a newer one is)
     pub skip_version: Option<String>,
+    /// Plugins installed from a link, by id, to update from it
+    pub plugin_links: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -240,6 +242,7 @@ impl Default for Config {
             crash_probe: false,
             plugin_profiles: BTreeMap::new(),
             skip_version: None,
+            plugin_links: BTreeMap::new(),
         }
     }
 }

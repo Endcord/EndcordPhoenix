@@ -1947,6 +1947,7 @@ fn run(control: usize, on: bool, app: usize) {
             }
         }
         Ok(Some((_, Ok(Some(Effect::InstallFromLink))))) => install_from_link(),
+        Ok(Some((_, Ok(Some(Effect::UpdateLinked))))) => update_linked(),
         Ok(Some((_, Ok(Some(Effect::RollBack))))) => crate::settings::roll_back(),
         Ok(Some((_, Ok(Some(Effect::Copy(text)))))) => {
             if crate::host::copy_to_clipboard(&text) {
@@ -2306,6 +2307,63 @@ fn install_from_link() {
                 crate::notify::show("Endcord", &format!("Couldn't install the plugin: {problem}"));
             }
         }
+    });
+}
+
+/// Downloads every plugin installed from a link again, on its own thread. A copy asking for permissions the installed
+/// one didn't have is left out: installing it from its link again accepts them.
+fn update_linked() {
+    let Some(paths) = PATHS.get().cloned() else { return };
+    _ = std::thread::Builder::new().name("endcord-update-plugins".into()).spawn(move || {
+        let Some(loader) = crate::running::loader() else { return };
+        let catalog = crate::running::plugin_catalog().unwrap_or_default();
+        let (mut updated, mut refused, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, link) in endcord_common::tab::linked_plugins(&paths) {
+            let fetched = crate::net::get_bytes(&link)
+                .and_then(|(status, bytes)| if (200..300).contains(&status) { Ok(bytes) } else { Err(format!("the link answered {status}")) });
+            let bytes = match fetched {
+                Ok(bytes) => bytes,
+                Err(problem) => {
+                    failed.push(format!("{id} ({problem})"));
+                    continue;
+                }
+            };
+            if std::fs::read(paths.plugins().join(format!("{id}.js"))).is_ok_and(|current| current == bytes) {
+                continue;
+            }
+            // Read the new copy's definition in a runtime of its own, never started
+            let probe = format!("{id}-update-check");
+            let source = String::from_utf8_lossy(&bytes).into_owned();
+            let info = loader.engine.load(probe.clone(), source);
+            _ = loader.engine.unload(probe);
+            let wanted: Vec<String> = match info {
+                Ok(info) => info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
+                Err(error) => {
+                    failed.push(format!("{id} ({error})"));
+                    continue;
+                }
+            };
+            let had = catalog.get(&id).map(|meta| meta.permissions.clone()).unwrap_or_default();
+            let more = endcord_common::tab::more_permissions(&had, &wanted);
+            if !more.is_empty() {
+                refused.push(format!("{id} (now asks for {})", more.join(", ")));
+                continue;
+            }
+            match endcord_common::tab::install_plugin(&paths, &link, &bytes) {
+                Ok(_) => updated.push(id),
+                Err(problem) => failed.push(format!("{id} ({problem})")),
+            }
+        }
+        let mut lines = Vec::new();
+        lines.push(if updated.is_empty() { "No plugin had an update.".to_owned() } else { format!("Updated {}.", updated.join(", ")) });
+        if !refused.is_empty() {
+            lines.push(format!("Not updated, install again from the link to allow it: {}.", refused.join(", ")));
+        }
+        if !failed.is_empty() {
+            lines.push(format!("Couldn't update {}.", failed.join(", ")));
+        }
+        log_info(&format!("settings page: plugin updates: {}", lines.join(" ")));
+        crate::notify::show("Endcord", &lines.join(" "));
     });
 }
 
