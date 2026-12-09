@@ -114,6 +114,24 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_download_is_refused_not_a_panic() {
+        let dll = image(FILE_EXECUTABLE | FILE_DLL);
+        for width in [2usize, 4, 8] {
+            for at in (0..dll.len() - width + 1).step_by(width) {
+                for edge in [u64::MAX, 0x8000_0000_0000_0000, 0xffff_ffff, 0x7fff_ffff, 0] {
+                    let mut damaged = dll.clone();
+                    damaged[at..at + width].copy_from_slice(&edge.to_le_bytes()[..width]);
+                    let checked = std::panic::catch_unwind(|| check(&damaged, Kind::Dll));
+                    assert!(checked.is_ok(), "{edge:#x} in the {width} bytes at {at:#x} made the check panic");
+                }
+            }
+        }
+        for length in 0..dll.len() {
+            assert!(check(&dll[..length], Kind::Dll).is_err(), "cut off at {length:#x}");
+        }
+    }
+
+    #[test]
     fn the_real_binaries_pass() {
         let exe = std::env::current_exe().unwrap();
         let bytes = std::fs::read(&exe).unwrap();
