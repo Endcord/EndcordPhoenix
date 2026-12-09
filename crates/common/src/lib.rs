@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 pub mod boot;
 pub mod guard;
 pub mod page;
+pub mod p256;
 pub mod pe;
 pub mod sha256;
 pub mod snapshot;
