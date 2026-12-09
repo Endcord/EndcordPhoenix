@@ -39,7 +39,22 @@ extern "C" fn constructor() {
         if taken_from_preload() {
             _ = ENVIRONMENT.set(std::env::vars_os().collect());
             let paths = Paths::discover();
+            _ = STARTING.set(paths.starting());
+            // SAFETY: `normal_exit` takes nothing, never unwinds, and stays loaded: a preloaded library isn't unloaded.
+            unsafe { atexit(normal_exit) };
             _ = std::thread::Builder::new().name("endcord-start".into()).spawn(move || _ = catch_unwind(|| start(paths)));
+        }
+    });
+}
+
+/// `starting.json`, removed at a normal exit: see `endcord_common::boot`
+static STARTING: OnceLock<PathBuf> = OnceLock::new();
+
+/// Runs at `exit()`, never after a crash, an abort or a kill, so the start didn't end early
+extern "C" fn normal_exit() {
+    _ = catch_unwind(|| {
+        if let Some(path) = STARTING.get() {
+            _ = std::fs::remove_file(path);
         }
     });
 }
@@ -55,6 +70,7 @@ struct DlInfo {
 #[cfg_attr(target_os = "linux", link(name = "dl"))]
 unsafe extern "C" {
     fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
+    fn atexit(function: extern "C" fn()) -> c_int;
 }
 
 /// This library's file name as the dynamic loader opened it, which the launcher's `--dll` may have changed

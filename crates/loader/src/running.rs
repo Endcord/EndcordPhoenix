@@ -69,15 +69,11 @@ pub(crate) fn start_engine(paths: &Paths, log: &Arc<Log>, status: &mut Status) -
     let host = Arc::new(PhoenixHost::new(paths.clone(), log.clone()));
     let engine = EngineThread::spawn(host.clone(), Options::default()).map_err(|error| error.to_string())?;
     let mut folder = PluginFolder::new(paths.clone());
-    // Only Windows tells a normal exit apart, so only there can a start be counted as ending early
-    #[cfg(windows)]
     let start = endcord_common::boot::begin(paths);
-    #[cfg(windows)]
     if start.held {
         folder.hold_enabled();
     }
     folder.sync(&engine, log);
-    #[cfg(windows)]
     if start.held {
         let held = folder.held();
         let names = folder.names();
@@ -309,13 +305,11 @@ fn watch(chores: Chores) {
     let Some(loader) = LOADER.get() else { return };
     let mut ticks = 0u64;
     // Once Discord has stayed up this long, the start was a good one (see `endcord_common::boot`)
-    #[cfg(windows)]
     let (up, mut proved) = (std::time::Instant::now(), false);
     (chores.start)();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         ticks += 1;
-        #[cfg(windows)]
         if !proved && up.elapsed() >= endcord_common::boot::HEALTHY_AFTER {
             let held = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).held.is_some();
             let running = (!held).then(|| loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running());
