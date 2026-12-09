@@ -423,6 +423,7 @@ pub(crate) const EXACT: &[(&str, &str)] = &[
     ("The date on the Nitro badge. Leave empty to match the level.", "Nitro rozetindeki tarih. Seviyeye uysun diye boş bırak."),
     ("The message", "Mesaj"),
     ("The search query", "Aranacak şey"),
+    ("The sidebar's names follow after a relaunch", "Kenar çubuğundaki adlar yeniden başlatınca değişir"),
     ("Timestamp", "Zaman damgası"),
     ("Translate last message", "Son mesajı çevir"),
     ("Translate messages with Google Translate", "Mesajları Google Çeviri ile çevir"),

@@ -1608,7 +1608,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         .iter()
         .map(|&language| Button { label: language.name().into(), action: Action::Language(language.code().into()), primary: language == picked })
         .collect();
-    general.dropdown("Language", "", pick_one(DropdownId::Language, view, languages));
+    general.dropdown("Language", "The sidebar's names follow after a relaunch", pick_one(DropdownId::Language, view, languages));
     general.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
     general.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
     general.button(

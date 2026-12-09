@@ -448,7 +448,7 @@ unsafe extern "win64" fn selected_detour(section: u32) -> u32 {
 
 /// The page title for the content header, while our page is open
 pub fn title() -> Option<&'static str> {
-    open_entry().map(|index| ENTRIES[index].title)
+    open_entry().map(crate::settings::label)
 }
 
 /// Draws our page into the section view's output while one is open, or None to let Discord draw its own. `cx` is the

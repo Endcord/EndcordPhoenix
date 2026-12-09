@@ -34,10 +34,29 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
 const HEADING: &str = "Endcord Settings";
 
-/// One sidebar row. `title` goes in the page's header bar and `page` names a `common::page::build` page.
+/// The heading and the rows' labels in the pages' language, fixed when the rows go in: Discord keeps pointers to them
+static WORDS: OnceLock<(&'static str, [&'static str; ENTRIES.len()])> = OnceLock::new();
+
+fn heading() -> &'static str {
+    WORDS.get().map_or(HEADING, |(heading, _)| heading)
+}
+
+pub(crate) fn label(index: usize) -> &'static str {
+    WORDS.get().map_or(ENTRIES[index].label, |(_, labels)| labels[index])
+}
+
+/// Picks the words for this start. A language changed later shows in the sidebar from the next start.
+fn choose_words(paths: &Paths) {
+    let language = endcord_common::i18n::Language::from_code(Config::load(paths).language.as_deref());
+    let word = |english: &'static str| -> &'static str {
+        endcord_common::i18n::translate(language, english).map_or(english, |found| Box::leak(found.into_boxed_str()))
+    };
+    _ = WORDS.set((word(HEADING), std::array::from_fn(|index| word(ENTRIES[index].label))));
+}
+
+/// One sidebar row. `label` is also the page's title in the header bar, and `page` names a `common::page::build` page.
 pub struct Entry {
     pub label: &'static str,
-    pub title: &'static str,
     /// A Discord section id whose icon fits. Phoenix is native, so only Discord's own icon set can be shown.
     pub icon_from: u8,
     /// Number in Discord's icon set, used when the set is numbered as measured ([`ICONS_AS_MEASURED`]), else
@@ -48,13 +67,13 @@ pub struct Entry {
 
 pub const ENTRIES: [Entry; 4] = [
     // Developer `</>`
-    Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, icon: 0x0007, page: "overview" },
+    Entry { label: "Endcord", icon_from: 0x10, icon: 0x0007, page: "overview" },
     // Connected Apps, or PuzzlePiece
-    Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, icon: 0x01fa, page: "plugins" },
+    Entry { label: "Plugins", icon_from: 0x12, icon: 0x01fa, page: "plugins" },
     // Developer, or Pencil
-    Entry { label: "Custom Profile", title: "Custom Profile", icon_from: 0x10, icon: 0x01e5, page: "profile" },
+    Entry { label: "Custom Profile", icon_from: 0x10, icon: 0x01e5, page: "profile" },
     // Registered Games, or Download
-    Entry { label: "Updater", title: "Updater", icon_from: 0x13, icon: 0x00a6, page: "updates" },
+    Entry { label: "Updater", icon_from: 0x13, icon: 0x00a6, page: "updates" },
 ];
 
 /// Measured (section, icon number) pairs. The set is sorted by icon name: AngleBrackets 7, Link 0x177, Keyboard 0x170.
@@ -144,6 +163,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let image = index.image();
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
+    choose_words(paths);
     if std::env::var_os(CRASH_VARIABLE).is_some() || Config::load(paths).crash_probe {
         // SAFETY: `crash_probe` only logs. It null-checks what it is handed and always lets the search go on.
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
@@ -383,7 +403,7 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         && let Some(index) = entry_index((id & 0xff) as u8)
     {
         // SAFETY: `out` is the lookup's own return slot, not null.
-        unsafe { write_answer(out, ENTRIES[index].label) };
+        unsafe { write_answer(out, label(index)) };
         return out;
     }
     // While our page is open the selected section is 0, which no row uses, and its label becomes the page title.
@@ -698,10 +718,11 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
     let mut ours = [0u8; GROUP_STRIDE as usize];
     ours.copy_from_slice(&original[template * stride..][..stride]);
     let mut word = |offset: usize, value: usize| ours[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-    word(0x08, HEADING.as_ptr() as usize);
-    word(0x10, HEADING.len());
-    word(0x18, HEADING.as_ptr() as usize);
-    word(0x20, HEADING.len());
+    let heading = heading();
+    word(0x08, heading.as_ptr() as usize);
+    word(0x10, heading.len());
+    word(0x18, heading.as_ptr() as usize);
+    word(0x20, heading.len());
     word(0x28, 0); // a fresh hash, so no stale translation is cached
     word(0x30, run.as_ptr() as usize);
     word(0x38, run.len());
@@ -1057,7 +1078,7 @@ mod tests {
                 "0",
                 &Default::default(),
             );
-            assert!(page.header.title.starts_with(entry.title), "{} shows its own page", entry.label);
+            assert!(page.header.title.starts_with(entry.label), "{} shows its own page", entry.label);
             assert!(entry.icon_from <= 0x1d, "borrows from a real section");
         }
     }
