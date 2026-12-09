@@ -196,6 +196,38 @@ pub fn keep_unreadable(path: &Path) {
 }
 
 /// Copies a file to `<name>.unreadable`, over an older copy
+/// `T` from a JSON object, keeping every field that reads as its type and the default for the rest. A field that is an
+/// object (the plugins that are on) keeps the entries that read. None unless it's an object.
+fn field_by_field<T: Default + Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    use serde_json::{Map, Value};
+
+    let reads = |kept: &Map<String, Value>, key: &str, value: Value| {
+        let mut tried = kept.clone();
+        tried.insert(key.to_owned(), value);
+        serde_json::from_value::<T>(Value::Object(tried)).is_ok()
+    };
+    let Value::Object(read) = serde_json::from_slice(bytes).ok()? else { return None };
+    let Value::Object(mut kept) = serde_json::to_value(T::default()).ok()? else { return None };
+    for (key, value) in read {
+        if reads(&kept, &key, value.clone()) {
+            kept.insert(key, value);
+        } else if let Value::Object(entries) = value {
+            let mut good = Map::new();
+            for (name, entry) in entries {
+                let mut with = good.clone();
+                with.insert(name.clone(), entry.clone());
+                if reads(&kept, &key, Value::Object(with)) {
+                    good.insert(name, entry);
+                }
+            }
+            if reads(&kept, &key, Value::Object(good.clone())) {
+                kept.insert(key, Value::Object(good));
+            }
+        }
+    }
+    serde_json::from_value(Value::Object(kept)).ok()
+}
+
 fn keep_copy(path: &Path) {
     let mut kept = path.as_os_str().to_owned();
     kept.push(".unreadable");
@@ -321,8 +353,12 @@ impl SettingsLocation {
 
 impl Config {
     /// The config on disk, or the default when there is none or it doesn't parse
+    /// The config on disk. A field of the wrong type (a hand edit, an older Endcord's format) falls back to its default
+    /// alone, so one bad value doesn't turn every plugin off.
     pub fn load(paths: &Paths) -> Self {
-        fs::read(paths.config()).ok().and_then(|bytes| serde_json::from_slice(without_bom(&bytes)).ok()).unwrap_or_default()
+        let Ok(bytes) = fs::read(paths.config()) else { return Self::default() };
+        let bytes = without_bom(&bytes);
+        serde_json::from_slice(bytes).ok().or_else(|| field_by_field(bytes)).unwrap_or_default()
     }
 
     /// Writes the config; one on disk that doesn't parse is kept as `config.json.unreadable` first
@@ -578,6 +614,23 @@ mod tests {
         let root = std::env::temp_dir().join(format!("endcord-common-{name}-{}", std::process::id()));
         _ = fs::remove_dir_all(&root);
         Paths::at(root)
+    }
+
+    #[test]
+    fn a_config_with_a_bad_value_keeps_everything_else() {
+        let paths = scratch("lenient");
+        fs::create_dir_all(&paths.root).unwrap();
+        let text = r#"{"plugins": {"a": true, "b": "yes", "c": true}, "debug_log": "on", "start_on_login": true, "new_field": 1}"#;
+        fs::write(paths.config(), text).unwrap();
+        let config = Config::load(&paths);
+        assert!(config.enabled("a") && config.enabled("c") && !config.enabled("b"));
+        assert!(config.start_on_login);
+        assert_eq!(config.debug_log, Config::default().debug_log);
+        config.save(&paths).unwrap();
+        assert!(paths.root.join("config.json.unreadable").exists(), "the hand-edited file is kept before it's rewritten");
+        fs::write(paths.config(), "not json").unwrap();
+        assert_eq!(Config::load(&paths), Config::default());
+        _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]
