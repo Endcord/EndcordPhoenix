@@ -188,8 +188,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let noticed_at = noticed as *const () as usize;
     let stubs: Vec<Vec<u8>> = found.iter().map(|&(kind, _)| stub(kind as u32, noticed_at)).collect();
     let total: usize = stubs.iter().map(|code| code.len().next_multiple_of(16)).sum();
-    // SAFETY: only allocates.
-    let Some(block) = (unsafe { alloc_near(base, total.next_multiple_of(0x1000)) }) else {
+    let Some(block) = alloc_near(base, total.next_multiple_of(0x1000)) else {
         log.warn("actions: no room near the image for the stubs");
         statuses.push(HookStatus { name: "client.actions".into(), active: false, problem: Some("no room for the stubs".into()) });
         return;

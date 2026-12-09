@@ -279,8 +279,7 @@ unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
         log.warn("settings: the flag table runs past the image, icons left as they are");
         return;
     };
-    // SAFETY: only allocates.
-    let Some(new_table) = (unsafe { alloc_near(base, FLAG_COUNT * 2) }) else {
+    let Some(new_table) = alloc_near(base, FLAG_COUNT * 2) else {
         log.warn("settings: couldn't allocate the flag table near the image, icons left as they are");
         return;
     };
@@ -669,8 +668,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
     let Some(template) = original.chunks_exact(stride).position(|entry| {
         let disc = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         let (ptr, len) = (word_at(entry, 0x08), word_at(entry, 0x10));
-        // SAFETY: `readable` only asks Windows about the range, it never reads it.
-        disc == 0 && (1..=64).contains(&len) && unsafe { readable(ptr, len) }
+        disc == 0 && (1..=64).contains(&len) && readable(ptr, len)
     }) else {
         log.warn("settings: no sidebar group has a visible heading to use as a template, group not added");
         return false;
@@ -693,8 +691,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
     word(0x38, run.len());
 
     // A table of one more group, near the image so the rip-relative loads can still reach it.
-    // SAFETY: only allocates.
-    let Some(new_table) = (unsafe { alloc_near(base, (groups + 1) * stride) }) else {
+    let Some(new_table) = alloc_near(base, (groups + 1) * stride) else {
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
@@ -929,11 +926,8 @@ pub(crate) fn apply_login() {
     }
 }
 
-/// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down.
-///
-/// # Safety
-/// Only allocates, writes nothing. Nothing is required of the caller.
-pub(crate) unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
+/// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down. Only allocates.
+pub(crate) fn alloc_near(base: usize, size: usize) -> Option<usize> {
     const GRANULARITY: usize = 0x1_0000;
     let aligned = |at: usize| (at + GRANULARITY - 1) & !(GRANULARITY - 1);
     let high = base.saturating_add(REACH);
@@ -982,16 +976,12 @@ pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
     if landed { Ok(()) } else { Err(()) }
 }
 
-/// Whether `length` bytes at `address` are committed and readable
-///
-/// # Safety
-/// Only queries memory, never reads `address`.
-pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
+/// Whether `length` bytes at `address` are committed and readable. Only asks Windows, never reads `address`.
+pub(crate) fn readable(address: usize, length: usize) -> bool {
     if !(0x1_0000..=0x7fff_ffff_ffff).contains(&address) {
         return false;
     }
-    // SAFETY: all zeroes is a valid MEMORY_BASIC_INFORMATION.
-    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut info = MEMORY_BASIC_INFORMATION::default();
     // SAFETY: VirtualQuery takes any address and writes only `info`, at most the size given.
     if unsafe { VirtualQuery(address as *const c_void, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return false;

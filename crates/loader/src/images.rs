@@ -95,14 +95,12 @@ pub fn target(url: &[u8]) -> Option<String> {
 /// # Safety
 /// `field` is a `String` owned by Discord's media loader and not used elsewhere during the call.
 pub unsafe fn rewrite_in_place(field: usize) -> bool {
-    // SAFETY: `readable` only queries memory.
-    if !unsafe { crate::settings::readable(field, 24) } {
+    if !crate::settings::readable(field, 24) {
         return false;
     }
     // SAFETY: the three words were just found readable.
     let [capacity, pointer, length] = unsafe { std::ptr::read_unaligned(field as *const [usize; 3]) };
-    // SAFETY: as above.
-    if pointer == 0 || length == 0 || length > capacity || capacity > 1 << 20 || !unsafe { crate::settings::readable(pointer, capacity) } {
+    if pointer == 0 || length == 0 || length > capacity || capacity > 1 << 20 || !crate::settings::readable(pointer, capacity) {
         return false;
     }
     // SAFETY: the whole capacity was found readable, and `length` is within it.
