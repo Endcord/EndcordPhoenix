@@ -6,10 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use endcord_common::{HookStatus, Paths, write_atomic};
+use endcord_common::{HookStatus, Paths};
 use endcord_hook::Hook;
 use endcord_sigscan::{Function, Image};
-use serde::{Deserialize, Serialize};
 
 use crate::guard::{self, Feature};
 use crate::log::Log;
@@ -18,8 +17,6 @@ use crate::scan::LazyIndex;
 /// The panic locations that name the two sides
 const OPS_FILE: &str = r"client/src\ops\typing.rs";
 const COMMAND_FILE: &str = r"commands/src\tables\typing.rs";
-/// Bytes kept in the cache to check against memory
-const HEAD: usize = 24;
 /// The composer calls on every keystroke, so a channel's answer is reused this long
 const ANSWER_FOR: Duration = Duration::from_secs(2);
 
@@ -28,17 +25,6 @@ type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// (channel, asked at, blocked)
 static ANSWER: Mutex<Option<(u64, Instant, bool)>> = Mutex::new(None);
-
-#[derive(Serialize, Deserialize)]
-struct Cached {
-    begin: u32,
-    end: u32,
-    head: String,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 /// The function the `typing` command calls in `ops\typing.rs`, if exactly one
 pub fn derive(index: &LazyIndex<'_, '_>) -> Result<Function, String> {
@@ -59,20 +45,7 @@ pub fn derive(index: &LazyIndex<'_, '_>) -> Result<Function, String> {
 
 /// The function from the cache when its bytes still match, else derived and cached
 fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Result<Function, String> {
-    let image = index.image();
-    let cache = paths.cache().join(format!("typing-{fingerprint}.json"));
-    if let Some(cached) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<Cached>(&bytes).ok())
-        && image.read(cached.begin, HEAD).is_some_and(|bytes| hex(bytes) == cached.head)
-        && let Some(function) = image.function_containing(cached.begin).filter(|function| function.begin == cached.begin && function.end == cached.end)
-    {
-        return Ok(function);
-    }
-    let function = derive(index)?;
-    let head = image.read(function.begin, HEAD).map(hex).ok_or("the typing function isn't readable")?;
-    if let Ok(json) = serde_json::to_vec(&Cached { begin: function.begin, end: function.end, head }) {
-        _ = write_atomic(&cache, &json);
-    }
-    Ok(function)
+    crate::cached::function(index.image(), paths, "typing", fingerprint, || derive(index))
 }
 
 /// A miss is logged and listed in the status, never fatal. A build without it just keeps sending typing.

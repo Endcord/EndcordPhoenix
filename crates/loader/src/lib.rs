@@ -22,6 +22,8 @@ mod gate;
 pub mod actions;
 #[cfg(windows)]
 pub mod check;
+#[cfg(windows)]
+pub mod cached;
 pub mod gif;
 #[cfg(windows)]
 mod native_page;

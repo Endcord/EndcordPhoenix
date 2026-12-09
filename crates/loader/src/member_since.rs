@@ -6,10 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use endcord_common::{HookStatus, Paths, write_atomic};
+use endcord_common::{HookStatus, Paths};
 use endcord_hook::Hook;
 use endcord_sigscan::{Function, Image, Pattern};
-use serde::{Deserialize, Serialize};
 
 use crate::guard::{self, Feature};
 use crate::log::Log;
@@ -26,17 +25,6 @@ const HEAD: usize = 16;
 type Format = unsafe extern "C-unwind" fn(usize, usize, i64) -> usize;
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Serialize, Deserialize)]
-struct Cached {
-    begin: u32,
-    end: u32,
-    head: String,
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 /// The date helper the Member Since call site uses, if the site is found exactly once
 pub fn derive(image: &Image<'_>) -> Result<Function, String> {
@@ -61,19 +49,7 @@ pub fn derive(image: &Image<'_>) -> Result<Function, String> {
 }
 
 fn locate(image: &Image<'_>, fingerprint: &str, paths: &Paths) -> Result<Function, String> {
-    let cache = paths.cache().join(format!("member-since-{fingerprint}.json"));
-    if let Some(cached) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<Cached>(&bytes).ok())
-        && image.read(cached.begin, HEAD).is_some_and(|bytes| hex(bytes) == cached.head)
-        && let Some(function) = image.function_containing(cached.begin).filter(|function| function.begin == cached.begin && function.end == cached.end)
-    {
-        return Ok(function);
-    }
-    let function = derive(image)?;
-    let head = image.read(function.begin, HEAD).map(hex).ok_or("the date helper isn't readable")?;
-    if let Ok(json) = serde_json::to_vec(&Cached { begin: function.begin, end: function.end, head }) {
-        _ = write_atomic(&cache, &json);
-    }
-    Ok(function)
+    crate::cached::function(image, paths, "member-since", fingerprint, || derive(image))
 }
 
 /// # Safety

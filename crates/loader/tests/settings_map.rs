@@ -155,6 +155,26 @@ fn the_typing_function_is_found_by_its_shape() {
 
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
+fn a_found_function_comes_from_the_cache_next_time() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let folder = std::env::temp_dir().join(format!("endcord-cached-{}", std::process::id()));
+    let paths = endcord_common::Paths::at(folder.clone());
+    let first = endcord::cached::function(&image, &paths, "member-since", "test", || endcord::member_since::derive(&image)).unwrap();
+    let again = endcord::cached::function(&image, &paths, "member-since", "test", || panic!("searched again")).unwrap();
+    assert_eq!(first, again);
+    // A cache whose bytes no longer match is searched past
+    let cache = paths.cache().join("member-since-test.json");
+    let text = std::fs::read_to_string(&cache).unwrap().replace(&format!("\"begin\":{}", first.begin), &format!("\"begin\":{}", first.begin + 1));
+    std::fs::write(&cache, text).unwrap();
+    let searched = endcord::cached::function(&image, &paths, "member-since", "test", || Ok(first)).unwrap();
+    assert_eq!(searched, first);
+    _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
 fn the_member_since_date_helper_is_found_from_its_call_site() {
     let path = installed_exe();
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
