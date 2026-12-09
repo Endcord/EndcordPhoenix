@@ -83,7 +83,7 @@ settings: a header card with the page's buttons, then sections of cards.
 | Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for what a crash turned off and for plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders, installing a plugin from a copied link. Developer: debug logging, the crash probe, the log, reload plugins, clear cache. Troubleshooting: safe mode and settings snapshots to restore. About: the Endcord server, the source code, and whether this Discord build was tested |
 | Plugins | Counts that filter the list, a search, Show and tag filters, then a card per plugin, two to a row, with its POPULAR or NEW tag, a settings gear and its switch. The gear opens the plugin's settings in a panel over the cards. Profiles under the cards save and switch sets of plugins. Your own plugins go in the Plugins folder |
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
-| Updater | Check for updates, Update automatically, Include pre-releases, the last check, and What's new |
+| Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, and Go back to the version before the last update |
 
 Every control writes a file under `%APPDATA%\EndcordPhoenix` and the loader applies it within a second, so editing
 those files by hand works the same.
@@ -108,3 +108,6 @@ is a whole x86-64 binary of the right kind. With updates on (the default), it lo
 hour, before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
 `endcord.exe` and `WebView2Loader.dll` an older release left behind. A build from source (`target\debug`,
 `target\release`) never updates itself.
+
+The files an update replaced are kept. "Go back" on the Updater page (or `endcord-launch --rollback`) puts them back
+and restarts Discord, and the version gone back from isn't offered again.
