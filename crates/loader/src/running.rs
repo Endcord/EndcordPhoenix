@@ -327,8 +327,8 @@ fn watch(chores: Chores) {
     let mut ticks = 0u64;
     // Once Discord has stayed up this long, the start was a good one (see `endcord_common::boot`)
     let (up, mut proved) = (std::time::Instant::now(), false);
-    // Each running plugin's runtime memory, in KiB, as last sampled
-    let mut memory: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    // Each running plugin's runtime memory in KiB and running time in milliseconds, as last sampled
+    let mut memory: std::collections::HashMap<String, (u32, u32)> = std::collections::HashMap::new();
     (chores.start)();
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -378,10 +378,16 @@ fn watch(chores: Chores) {
             if sampled {
                 let ids: Vec<String> = statuses.iter().filter(|plugin| plugin.running).map(|plugin| plugin.id.clone()).collect();
                 let sizes = loader.engine.call(Duration::from_millis(200), move |engine| {
-                    ids.into_iter().map(|id| (engine.memory(&id).map_or(0, |bytes| u32::try_from(bytes / 1024).unwrap_or(u32::MAX)), id)).collect::<Vec<_>>()
+                    ids.into_iter()
+                        .map(|id| {
+                            let kb = engine.memory(&id).map_or(0, |bytes| u32::try_from(bytes / 1024).unwrap_or(u32::MAX));
+                            let ms = engine.busy(&id).map_or(0, |busy| u32::try_from(busy.as_millis()).unwrap_or(u32::MAX));
+                            (id, (kb, ms))
+                        })
+                        .collect::<Vec<_>>()
                 });
                 if let Some(sizes) = sizes {
-                    memory = sizes.into_iter().map(|(kb, id)| (id, kb)).collect();
+                    memory = sizes.into_iter().collect();
                 }
             }
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -390,7 +396,7 @@ fn watch(chores: Chores) {
             let mut statuses = statuses;
             for plugin in &mut statuses {
                 plugin.errors = loader.host.errors(&plugin.id);
-                plugin.memory_kb = memory.get(&plugin.id).copied().unwrap_or(0);
+                (plugin.memory_kb, plugin.busy_ms) = memory.get(&plugin.id).copied().unwrap_or((0, 0));
             }
             let errors_changed = statuses.iter().zip(&status.plugins).any(|(now, was)| now.errors != was.errors);
             if changed || sampled || (ticks.is_multiple_of(5) && (counters_changed || errors_changed)) {

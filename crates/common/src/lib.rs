@@ -488,6 +488,8 @@ pub struct PluginStatus {
     pub millis: u32,
     /// What its JavaScript runtime holds, in KiB, sampled every half minute
     pub memory_kb: u32,
+    /// How long its code has run since it started, in milliseconds, sampled with `memory_kb`
+    pub busy_ms: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

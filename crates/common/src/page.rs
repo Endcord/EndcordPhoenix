@@ -992,6 +992,12 @@ pub fn diagnostics(paths: &Paths) -> String {
                 let listed: Vec<String> = heavy.iter().take(5).map(|plugin| format!("{} {} KiB", plugin.id, plugin.memory_kb)).collect();
                 line(format!("Most memory: {}", listed.join(", ")));
             }
+            let mut busy: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.busy_ms > 0).collect();
+            busy.sort_by_key(|plugin| std::cmp::Reverse(plugin.busy_ms));
+            if !busy.is_empty() {
+                let listed: Vec<String> = busy.iter().take(5).map(|plugin| format!("{} {} ms", plugin.id, plugin.busy_ms)).collect();
+                line(format!("Most time running: {}", listed.join(", ")));
+            }
             for plugin in status.plugins.iter().filter(|plugin| plugin.error.is_some() || plugin.errors > 0) {
                 let error = plugin.error.as_deref().map(|error| format!(", {error}")).unwrap_or_default();
                 line(format!("  plugin {}: {} errors{error}", plugin.id, plugin.errors));
@@ -3188,6 +3194,7 @@ mod tests {
                 errors: 3,
                 millis: 120,
                 memory_kb: 900,
+                busy_ms: 45,
             }],
             ..Status::default()
         };
@@ -3198,7 +3205,11 @@ mod tests {
         let text = diagnostics(&paths);
         assert!(text.contains("Endcord 0.1.0") && text.contains(", tested") && text.contains("hook client.typing on"));
         assert!(text.contains("plugin translate: 3 errors"));
-        assert!(text.contains("Slowest plugin starts: translate 120 ms") && text.contains("Most memory: translate 900 KiB"));
+        assert!(
+            text.contains("Slowest plugin starts: translate 120 ms")
+                && text.contains("Most memory: translate 900 KiB")
+                && text.contains("Most time running: translate 45 ms")
+        );
         let developer = build(&paths, "overview", &Catalog::new(), "0.1.0", &View::default());
         let notes: Vec<&str> = developer.notes().collect();
         assert!(notes.iter().any(|note| note.starts_with("This start: Discord's code found in") && note.ends_with("1 plugin started in 120 ms")), "{notes:?}");
@@ -3240,6 +3251,7 @@ mod tests {
             errors,
             millis: 0,
             memory_kb: 0,
+            busy_ms: 0,
         };
         let warnings = |paths: &Paths| -> Vec<(String, String)> {
             let page = build(paths, "overview", &Catalog::new(), "0.1.0", &View::default());

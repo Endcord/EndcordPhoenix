@@ -316,6 +316,7 @@ impl Plugins {
                 errors: 0,
                 millis: known.millis,
                 memory_kb: 0,
+                busy_ms: 0,
             })
             .collect()
     }

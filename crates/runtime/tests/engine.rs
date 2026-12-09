@@ -107,6 +107,16 @@ fn a_secret_in_a_thrown_error_never_reaches_the_log_either() {
 }
 
 #[test]
+fn time_spent_in_a_plugin_is_counted() {
+    let (mut engine, _host) = engine();
+    running(&mut engine, "slow", r#"ctx.gateway.on("X", () => { const until = Date.now() + 20; while (Date.now() < until) {} });"#);
+    let before = engine.busy("slow").unwrap();
+    engine.gateway("X", "{}");
+    assert!(engine.busy("slow").unwrap() >= before + std::time::Duration::from_millis(15));
+    assert_eq!(engine.busy("nobody"), None);
+}
+
+#[test]
 fn a_plugin_reads_the_language_each_time() {
     let (mut engine, host) = engine();
     running(&mut engine, "p", "ctx.gateway.on(\"X\", () => ctx.ui.toast(ctx.language));");

@@ -275,6 +275,8 @@ struct Vm {
     deadline: Rc<Cell<Option<Instant>>>,
     /// Since when its jobs have filled every turn
     busy_since: Cell<Option<Instant>>,
+    /// Time spent running its code since it started
+    busy: Cell<Duration>,
 }
 
 impl Vm {
@@ -286,7 +288,7 @@ impl Vm {
         let watch = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
         let context = Context::full(&runtime)?;
-        Ok(Self { runtime, context, deadline, busy_since: Cell::new(None) })
+        Ok(Self { runtime, context, deadline, busy_since: Cell::new(None), busy: Cell::new(Duration::ZERO) })
     }
 }
 
@@ -394,6 +396,11 @@ impl Engine {
             self.host.toast(&id, &format!("{name} was stopped: it kept working in the background without end. Turn it off and on to try again."));
             _ = self.stop(&id);
         }
+    }
+
+    /// How long the plugin's code has run since it started, or None when it isn't running
+    pub fn busy(&self, id: &str) -> Option<Duration> {
+        Some(self.plugins.iter().find(|plugin| plugin.info.id == id)?.vm.as_ref()?.busy.get())
     }
 
     /// Bytes the plugin's runtime has allocated, or None when it has none because it isn't running
@@ -745,7 +752,8 @@ impl Engine {
     /// Runs `f` with the plugin's interrupt armed for `budget`, then its promise jobs until then. Jobs still waiting at
     /// the deadline wait for its next call or the next turn.
     fn timed<R>(&self, id: &str, vm: &Vm, budget: Duration, f: impl FnOnce(&Context) -> R) -> R {
-        let deadline = Instant::now() + budget;
+        let started = Instant::now();
+        let deadline = started + budget;
         vm.deadline.set(Some(deadline));
         let out = f(&vm.context);
         while vm.runtime.is_job_pending() && Instant::now() <= deadline {
@@ -759,6 +767,7 @@ impl Engine {
             }
         }
         vm.deadline.set(None);
+        vm.busy.set(vm.busy.get() + started.elapsed());
         out
     }
 
