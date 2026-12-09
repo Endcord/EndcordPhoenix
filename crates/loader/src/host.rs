@@ -101,8 +101,8 @@ impl Host for PhoenixHost {
         {
             let id = plugin.to_owned();
             match serde_json::from_str::<crate::net::Request>(json) {
-                Ok(parsed) => crate::net::fetch(parsed, move |answer| crate::windows::fetched(id, request, answer)),
-                Err(error) => crate::windows::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
+                Ok(parsed) => crate::net::fetch(parsed, move |answer| crate::running::fetched(id, request, answer)),
+                Err(error) => crate::running::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
             }
         }
         #[cfg(not(windows))]

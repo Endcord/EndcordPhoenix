@@ -158,7 +158,7 @@ extern "win64" fn noticed(kind: u32) {
         if now.saturating_sub(last) < QUIET || slot.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             return;
         }
-        crate::windows::tell_plugins(EVENT, serde_json::json!({ "kind": KINDS[kind as usize], "at": now }).to_string());
+        crate::running::tell_plugins(EVENT, serde_json::json!({ "kind": KINDS[kind as usize], "at": now }).to_string());
     });
 }
 

@@ -10,6 +10,7 @@ pub mod native_map;
 mod net;
 pub mod overrides;
 pub mod plugins;
+mod running;
 pub mod scan;
 pub mod settings_map;
 pub mod shape;
