@@ -109,6 +109,9 @@ pub struct PluginInfo {
     pub conflicts: Vec<String>,
 }
 
+/// The most a plugin's storage or settings file may hold, so a runaway plugin can't fill the disk
+const MAX_STORED: usize = 4 << 20;
+
 /// This Endcord, which the runtime ships with
 pub const ENDCORD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -761,10 +764,14 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set(
             "write",
-            Function::new(ctx.clone(), move |area: String, json: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'_>, area: String, json: String| -> rquickjs::Result<()> {
+                if json.len() > MAX_STORED {
+                    return Err(Exception::throw_range(&ctx, &format!("a plugin keeps at most {} MB in its storage and settings", MAX_STORED >> 20)));
+                }
                 if let Some(area) = Area::parse(&area) {
                     host.write(&plugin, area, &json);
                 }
+                Ok(())
             })?,
         )?;
 

@@ -82,6 +82,18 @@ fn a_secret_setting_never_reaches_the_log() {
 }
 
 #[test]
+fn storage_has_a_ceiling() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "p",
+        r#"try { ctx.storage.set("big", "x".repeat(5 << 20)); } catch (error) { ctx.ui.toast(String(error.message)); } ctx.storage.set("small", 1);"#,
+    );
+    assert!(host.toasts().last().unwrap().1.contains("at most 4 MB"), "{:?}", host.toasts());
+    assert!(host.stored("p", Area::Data).is_none_or(|json| json.len() < 1 << 20), "the big value never reached the disk");
+}
+
+#[test]
 fn reads_the_definition() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({

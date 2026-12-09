@@ -135,8 +135,18 @@
             storage: Object.freeze({
                 get: key => store()[key],
                 set: (key, value) => {
-                    store()[key] = JSON.parse(JSON.stringify(value) ?? "null");
-                    save();
+                    const data = store();
+                    const had = Object.hasOwn(data, key);
+                    const before = data[key];
+                    data[key] = JSON.parse(JSON.stringify(value) ?? "null");
+                    try {
+                        save();
+                    } catch (error) {
+                        // Refused (too big): what the plugin reads stays what's on disk
+                        if (had) data[key] = before;
+                        else delete data[key];
+                        throw error;
+                    }
                 },
                 delete: key => {
                     delete store()[key];
