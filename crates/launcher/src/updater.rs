@@ -42,7 +42,7 @@ pub fn check(paths: &Paths) -> Check {
         Ok(release) => {
             let mut check = update::compare(current, &release, now_millis());
             let latest = check.latest.as_deref().map(|tag| tag.trim_start_matches('v'));
-            if check.available && latest.is_some() && config.skip_version.as_deref().map(|skip| skip.trim_start_matches('v')) == latest {
+            if check.available && latest.is_some_and(|latest| update::is_skipped(&config, latest)) {
                 check.available = false;
                 check.problem = None;
                 check.skipped = check.latest.clone();
@@ -76,6 +76,9 @@ pub fn download(paths: &Paths) -> Result<Staged, String> {
     }
     if let Some(problem) = &check.problem {
         return Err(problem.clone());
+    }
+    if check.latest.as_deref().is_some_and(|latest| update::is_skipped(&Config::load(paths), latest)) {
+        return Err("that's the version you went back from".into());
     }
     let sums_asset = check.sums.as_ref().ok_or("the release has no SHA256SUMS")?;
     let sums = http::get(&sums_asset.url, None, SUMS_LIMIT, API_TIMEOUT)?;

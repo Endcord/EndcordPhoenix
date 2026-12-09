@@ -1925,8 +1925,9 @@ fn updater(paths: &Paths, version: &str) -> Page {
     if let Some(staged) = update::staged(paths).filter(|staged| update::is_newer(&staged.version, version)) {
         updates.note(format!("v{} installs when Discord restarts", staged.version));
     }
-    if let Some(skipped) = update::load_check(paths).and_then(|check| check.skipped) {
-        updates.note(format!("{skipped} is skipped since you went back from it. A newer release installs as usual."));
+    if let Some(skipped) = &config.skip_version {
+        updates
+            .note(format!("v{} is skipped since you went back from it. Newer releases install as usual once updates are on.", skipped.trim_start_matches('v')));
     }
     if let Some(previous) = update::previous(paths) {
         updates.button(

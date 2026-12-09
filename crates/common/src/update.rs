@@ -367,6 +367,10 @@ fn put_in_place(from: &Path, install: &Path, files: &[String]) -> io::Result<()>
 
 /// Saves the installed copies of what an update is about to replace, as `current`
 fn keep_previous(paths: &Paths, install: &Path, current: &str, files: &[String]) -> io::Result<()> {
+    // An apply that failed partway is being retried: what's installed is half new, and the copy already kept is right
+    if previous(paths).is_some_and(|kept| kept.version == current) {
+        return Ok(());
+    }
     let keep = paths.previous();
     _ = fs::remove_dir_all(&keep);
     fs::create_dir_all(&keep)?;
@@ -394,7 +398,17 @@ pub fn roll_back(paths: &Paths, install: &Path) -> io::Result<Option<String>> {
     put_in_place(&paths.previous(), install, &previous.files)?;
     _ = fs::remove_dir_all(paths.previous());
     _ = fs::remove_dir_all(paths.staged());
+    // The last check offered the version gone back from; the next start checks afresh
+    _ = fs::remove_file(paths.update_check());
     Ok(Some(previous.version))
+}
+
+/// Whether `version` is the one the user went back from, so it's never installed again
+pub fn is_skipped(config: &Config, version: &str) -> bool {
+    match (config.skip_version.as_deref().and_then(Version::parse), Version::parse(version)) {
+        (Some(skipped), Some(version)) => skipped == version,
+        _ => false,
+    }
 }
 
 /// Whether `candidate` is newer than `current`, `v` optional. False when either isn't a version.
@@ -557,12 +571,34 @@ mod tests {
         apply_staged(&paths, &install, "0.1.0").unwrap();
         assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.2.0 dll");
         assert_eq!(previous(&paths).unwrap().version, "0.1.0");
+        fs::write(paths.update_check(), b"{}").unwrap();
         assert_eq!(roll_back(&paths, &install).unwrap().as_deref(), Some("0.1.0"));
         assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.1.0 dll");
         assert_eq!(fs::read(install.join("endcord-launch.exe")).unwrap(), b"0.1.0 launcher");
         assert!(previous(&paths).is_none(), "once");
         assert_eq!(roll_back(&paths, &install).unwrap(), None);
+        assert!(!paths.update_check().exists(), "the check that offered it is gone");
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_retried_update_keeps_the_copy_it_kept_first() {
+        let paths = scratch("retry");
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join("endcord.dll"), b"0.1.0").unwrap();
+        keep_previous(&paths, &install, "0.1.0", &["endcord.dll".into()]).unwrap();
+        fs::write(install.join("endcord.dll"), b"half of 0.2.0").unwrap();
+        keep_previous(&paths, &install, "0.1.0", &["endcord.dll".into()]).unwrap();
+        assert_eq!(fs::read(paths.previous().join("endcord.dll")).unwrap(), b"0.1.0");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_version_gone_back_from_is_skipped_however_it_is_written() {
+        let config = Config { skip_version: Some("0.2.0".into()), ..Config::default() };
+        assert!(is_skipped(&config, "v0.2.0") && is_skipped(&config, "0.2") && !is_skipped(&config, "0.2.1"));
+        assert!(!is_skipped(&Config::default(), "0.2.0"));
     }
 
     #[test]

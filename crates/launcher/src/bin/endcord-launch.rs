@@ -115,8 +115,10 @@ fn main() -> ExitCode {
                 Ok(Some(version)) => {
                     let mut config = Config::load(&paths);
                     config.skip_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+                    // An older updater doesn't know about skipping, so it would install this version again
+                    config.auto_update = false;
                     _ = config.save(&paths);
-                    println!("went back to Endcord {version}; {} won't be installed again", env!("CARGO_PKG_VERSION"));
+                    println!("went back to Endcord {version}; {} won't be installed again, and automatic updates are off", env!("CARGO_PKG_VERSION"));
                 }
                 Ok(None) => println!("there's no earlier version to go back to"),
                 Err(error) => eprintln!("couldn't go back: {error}"),
@@ -317,7 +319,7 @@ fn look_for_update(paths: &endcord_common::Paths) {
         return;
     }
     let latest = check.latest.clone().unwrap_or_default();
-    if update::staged(paths).is_some_and(|staged| staged.version == latest.trim_start_matches('v')) {
+    if update::is_skipped(&Config::load(paths), &latest) || update::staged(paths).is_some_and(|staged| staged.version == latest.trim_start_matches('v')) {
         return;
     }
     println!("downloading Endcord {latest}");
