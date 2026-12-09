@@ -8,11 +8,11 @@ or with other Phoenix projects.
 
 | Crate | Role | Needs the client |
 |---|---|---|
-| `runtime` | QuickJS plugin engine and the `endcord` API. Talks to the client only through the `Host` trait | no |
+| `runtime` | QuickJS plugin engine, a runtime per plugin with its own limits and permissions, and the `endcord` API. Talks to the client only through the `Host` trait | no |
 | `sigscan` | Finds code in a client build (PE, ELF or Mach-O, x86-64 or AArch64) by strings, call shape and panic paths, never by fixed offsets. A one-pass `XrefIndex`, locators as a JSON manifest, and a `report` tool that checks a build | no |
 | `hook` | Inline hooks: x86-64 on Windows, Linux and macOS, AArch64 on Linux and macOS. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. The planners are pure and tested anywhere | no |
 | `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, updates, and the content of Endcord's pages (`page`) | no |
-| `loader` | `endcord.dll`, loaded into Discord. Finds the manifest's main functions in the live image and refuses the build if any is missing, hooks the gateway, runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
+| `loader` | `endcord.dll`, loaded into Discord. Finds the manifest's main functions in the live image, hooks what it finds (and stays out only if nothing can be hooked), runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
 | `launcher` | Installs a newer release if there is one, starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, and resumes it. Ships the `endcord-launch` CLI | barely |
 
 `runtime` ships `StandIn`, a fake client, so plugins, the API and the tests run without Discord. The built-in plugins
