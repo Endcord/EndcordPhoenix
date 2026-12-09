@@ -20,6 +20,8 @@ mod gate;
 
 #[cfg(windows)]
 pub mod actions;
+#[cfg(windows)]
+pub mod check;
 pub mod gif;
 #[cfg(windows)]
 mod native_page;
