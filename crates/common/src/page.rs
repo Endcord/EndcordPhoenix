@@ -850,6 +850,18 @@ pub struct PluginMeta {
     pub restart: bool,
     /// The permissions it declared, by name: `gateway`, `requests`, `net`, `users`, `clipboard`, `open`
     pub permissions: Vec<String>,
+    /// Plugin ids it doesn't combine with
+    pub conflicts: Vec<String>,
+}
+
+/// The plugins `id` doesn't combine with, whichever of the two declared it
+pub fn conflicts_of(catalog: &Catalog, id: &str) -> Vec<String> {
+    let mut found: Vec<String> = catalog.get(id).map(|meta| meta.conflicts.clone()).unwrap_or_default();
+    found.extend(catalog.iter().filter(|(other, meta)| *other != id && meta.conflicts.iter().any(|named| named == id)).map(|(other, _)| other.clone()));
+    found.sort();
+    found.dedup();
+    found.retain(|other| other != id);
+    found
 }
 
 /// Every loaded plugin's [`PluginMeta`], by id. Plugins missing from it get a name made from their id and no options.
@@ -1558,6 +1570,11 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             for permission in &meta.permissions {
                 options.note(permission_label(permission));
             }
+            let conflicts: Vec<String> =
+                conflicts_of(catalog, &row.id).iter().map(|other| catalog.get(other).map_or_else(|| prettify(other), |meta| meta.name.clone())).collect();
+            if !conflicts.is_empty() {
+                options.note(format!("Doesn't combine with {}. Turning it on turns that off.", conflicts.join(", ")));
+            }
             popup =
                 Some(Popup { card: index, title: name.clone(), description: meta.description.clone(), close: Action::Settings(None), items: options.items });
         }
@@ -1724,6 +1741,24 @@ pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: 
 /// Any control but the search box stops typing into it, and any but a drop-down's own controls closes the open
 /// drop-down. An action inside [`Action::Draft`] is held unsaved in `view` instead of written.
 pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
+    act_in(paths, &Catalog::new(), action, on, view)
+}
+
+/// [`act`] with what the loaded plugins declared, so turning one on turns off those it conflicts with
+pub fn act_in(paths: &Paths, catalog: &Catalog, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
+    if let Action::Plugin(id) = action
+        && on
+    {
+        let config = Config::load(paths);
+        for other in conflicts_of(catalog, id).into_iter().filter(|other| config.enabled(other)) {
+            note_change(view, &other, None);
+            tab::set_plugin(paths, &other, false)?;
+        }
+    }
+    act_inner(paths, action, on, view)
+}
+
+fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
     let (action, draft) = match action {
         Action::Draft(inner) => (inner.as_ref(), true),
         other => (other, false),
@@ -2225,6 +2260,7 @@ mod tests {
                 actions: json!({ "share": { "label": "Copy", "description": "Copy what to share" } }),
                 restart: false,
                 permissions: Vec::new(),
+                conflicts: Vec::new(),
             },
         );
         catalog
@@ -2232,6 +2268,31 @@ mod tests {
 
     fn grid(page: &Page) -> &Grid {
         page.blocks.iter().find_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None }).expect("a grid of plugins")
+    }
+
+    #[test]
+    fn turning_a_plugin_on_turns_off_what_it_conflicts_with() {
+        let paths = scratch("conflicts");
+        let mut catalog = Catalog::new();
+        let meta = |name: &str, conflicts: &[&str]| PluginMeta {
+            name: name.into(),
+            conflicts: conflicts.iter().map(|id| (*id).to_owned()).collect(),
+            ..PluginMeta::default()
+        };
+        catalog.insert("strip".into(), meta("Strip Themes", &[]));
+        catalog.insert("fake".into(), meta("Fake Themes", &["strip"]));
+        catalog.insert("other".into(), meta("Other", &[]));
+        assert_eq!(conflicts_of(&catalog, "strip"), ["fake"], "either side declaring it is enough");
+        tab::set_plugin(&paths, "fake", true).unwrap();
+        tab::set_plugin(&paths, "other", true).unwrap();
+        let mut view = View::default();
+        act_in(&paths, &catalog, &Action::Plugin("strip".into()), true, &mut view).unwrap();
+        let config = Config::load(&paths);
+        assert!(config.enabled("strip") && !config.enabled("fake") && config.enabled("other"));
+        // Turning one off leaves the others alone
+        act_in(&paths, &catalog, &Action::Plugin("strip".into()), false, &mut view).unwrap();
+        assert!(!Config::load(&paths).enabled("fake"));
+        _ = std::fs::remove_dir_all(&paths.root);
     }
 
     #[test]
@@ -2676,6 +2737,7 @@ mod tests {
                 }),
                 restart: true,
                 permissions: Vec::new(),
+                conflicts: Vec::new(),
             },
         );
         catalog

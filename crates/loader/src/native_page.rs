@@ -1922,7 +1922,8 @@ fn run(control: usize, on: bool, app: usize) {
         let paths = PATHS.get()?;
         let action = control_action(control)?;
         let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let outcome = page::act(paths, &action, on, &mut view);
+        let catalog = crate::windows::plugin_catalog().unwrap_or_default();
+        let outcome = page::act_in(paths, &catalog, &action, on, &mut view);
         SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         // Any control but the eyedropper puts it away
         DROPPING.store(view.picker.as_ref().is_some_and(|picker| picker.dropping), Ordering::Relaxed);

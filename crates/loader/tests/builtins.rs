@@ -247,6 +247,7 @@ fn every_builtins_options_show_in_its_settings() {
                 actions: info.actions,
                 restart: info.restart_needed,
                 permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
+                conflicts: info.conflicts,
             },
         );
         tab::set_plugin(&paths, builtin.id, true).unwrap();

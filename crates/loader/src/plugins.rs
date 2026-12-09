@@ -25,6 +25,7 @@ struct Known {
     restart: bool,
     /// What it declared it reaches, by name
     permissions: Vec<String>,
+    conflicts: Vec<String>,
     loaded: bool,
     running: bool,
     error: Option<String>,
@@ -126,6 +127,7 @@ impl Plugins {
                         tags: info.tags,
                         restart: info.restart_needed,
                         permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
+                        conflicts: info.conflicts.clone(),
                         loaded: true,
                         running: false,
                         error: None,
@@ -143,6 +145,7 @@ impl Plugins {
                             tags: Vec::new(),
                             restart: false,
                             permissions: Vec::new(),
+                            conflicts: Vec::new(),
                             loaded: false,
                             running: false,
                             error: Some(error.to_string()),
@@ -238,6 +241,7 @@ impl Plugins {
                     actions: known.actions.clone(),
                     restart: known.restart,
                     permissions: known.permissions.clone(),
+                    conflicts: known.conflicts.clone(),
                 };
                 (id.clone(), meta)
             })
