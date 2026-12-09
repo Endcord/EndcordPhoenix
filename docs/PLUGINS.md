@@ -187,12 +187,12 @@ Phoenix and the Electron build.
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small
   card under the message, so the text Discord puts in the edit box stays yours. Endcord's red overlay has no
   counterpart.
-- NoDMWhileStreaming makes DMs arrive silent while you stream, and a notification counts them afterwards. Phoenix's DM
-  list isn't changed.
-- NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
 - MoreCommands keeps the commands that make text to send. /wordcount, /countdown, /ping and /echo answer only you,
   and /nekos, /anime-boys, /randomanimal, /gifroulette, /friendcloud and /imgtogif fetch or draw pictures, which a text
   command on Phoenix can't do in time. /transform and the setting that uwuifies all of Discord's text are left out too.
+- NoDMWhileStreaming makes DMs arrive silent while you stream, and a notification counts them afterwards. Phoenix's DM
+  list isn't changed.
+- NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
 - RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.
