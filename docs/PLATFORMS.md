@@ -2,8 +2,9 @@
 
 ## Loader and launcher
 
-Only Windows has been run. The Linux and macOS code builds (`cargo check` for `x86_64-unknown-linux-gnu`,
-`x86_64-apple-darwin` and `aarch64-apple-darwin`) but nobody has started Phoenix with it yet.
+Only Windows has been run. The Linux and macOS code builds and CI runs its tests there, but nobody has started Phoenix
+with it yet. A release tag also builds Linux x64 and macOS ARM64 previews (`libendcord.so` or `libendcord.dylib`,
+`endcord-launch`, `endcord-check`), attached to the workflow run rather than the release.
 
 ### Windows
 

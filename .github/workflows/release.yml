@@ -57,3 +57,34 @@ jobs:
             SHA256SUMS
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Linux and macOS builds run in report-only mode (docs/PLATFORMS.md). They're attached to the workflow run, not the
+  # release, so the updater and SHA256SUMS stay Windows-only until hooks are measured there.
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x64
+            library: libendcord.so
+          - os: macos-latest
+            name: macos-arm64
+            library: libendcord.dylib
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p endcord-loader -p endcord-launcher
+      - name: Package
+        run: |
+          out="endcord-phoenix-${{ matrix.name }}-preview"
+          mkdir -p "$out"
+          cp "target/release/${{ matrix.library }}" target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
+          tar -czf "$out.tar.gz" "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: endcord-phoenix-${{ matrix.name }}-preview
+          path: endcord-phoenix-${{ matrix.name }}-preview.tar.gz
