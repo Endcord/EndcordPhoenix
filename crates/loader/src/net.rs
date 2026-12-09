@@ -265,7 +265,7 @@ mod winhttp {
 
 #[cfg(not(windows))]
 mod curl {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
     use super::{MOST, Request, TIMEOUT, sendable};
@@ -278,7 +278,20 @@ mod curl {
         let body = request.body.clone().unwrap_or_default().into_bytes();
         let mut command = Command::new("curl");
         // --disable must come first: it keeps ~/.curlrc from adding cookies, credentials or plain http
-        command.args(["--disable", "--silent", "--show-error", "--location", "--max-redirs", "10", "--proto", "=https", "--proto-redir", "=https"]);
+        // --globoff: `[1-9]` and `{a,b}` in a link would otherwise make one request into many, past the request limits
+        command.args([
+            "--disable",
+            "--globoff",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-redirs",
+            "10",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+        ]);
         command.args(["--user-agent", "EndcordPhoenix", "--max-time"]).arg(TIMEOUT.as_secs().to_string()).arg("--max-filesize").arg(MOST.to_string());
         for (name, value) in &request.headers {
             // curl reads a header that starts with @ from a file
@@ -302,22 +315,46 @@ mod curl {
             // On its own thread, so a server answering before the upload ends can't stall both pipes
             std::thread::spawn(move || _ = stdin.write_all(&body));
         }
-        let output = child.wait_with_output().map_err(|error| format!("curl: {error}"))?;
-        if output.status.code() == Some(TOO_BIG) {
+        let errors = child.stderr.take().map(|mut stderr| {
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                _ = (&mut stderr).take(4096).read_to_end(&mut text);
+                text
+            })
+        });
+        // Read as it comes, so an answer without a length that runs on is cut off at the cap instead of kept whole.
+        // Older curl doesn't apply --max-filesize to those.
+        let mut bytes = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let mut chunk = [0u8; 64 << 10];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                }
+                if bytes.len() > MOST + 16 {
+                    _ = child.kill();
+                    _ = child.wait();
+                    return Err("the answer is too big".into());
+                }
+            }
+        }
+        let status = child.wait().map_err(|error| format!("curl: {error}"))?;
+        let stderr = errors.and_then(|thread| thread.join().ok()).unwrap_or_default();
+        if status.code() == Some(TOO_BIG) {
             return Err("the answer is too big".into());
         }
-        if !output.status.success() {
-            let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if error.is_empty() { format!("curl ended with {}", output.status) } else { error });
+        if !status.success() {
+            let error = String::from_utf8_lossy(&stderr).trim().to_owned();
+            return Err(if error.is_empty() { format!("curl ended with {status}") } else { error });
         }
-        let mut bytes = output.stdout;
         let split = bytes.iter().rposition(|&byte| byte == b'\n').ok_or("curl gave no status")?;
-        let status = std::str::from_utf8(&bytes[split + 1..]).ok().and_then(|code| code.trim().parse().ok()).ok_or("curl gave no status")?;
+        let code = std::str::from_utf8(&bytes[split + 1..]).ok().and_then(|code| code.trim().parse().ok()).ok_or("curl gave no status")?;
         bytes.truncate(split);
         if bytes.len() > MOST {
             return Err("the answer is too big".into());
         }
-        Ok((status, bytes))
+        Ok((code, bytes))
     }
 }
 
