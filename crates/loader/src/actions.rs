@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
 
+use crate::guard::{self, Feature};
 use crate::log::{Log, unix_millis};
 use crate::scan::LazyIndex;
 use crate::settings::alloc_near;
@@ -149,6 +150,7 @@ pub fn stub(kind: u32, noticed: usize) -> Vec<u8> {
 
 /// Runs on whatever thread Discord calls the function from. At most once per `QUIET` ms per kind.
 extern "win64" fn noticed(kind: u32) {
+    let _scope = guard::enter(Feature::Actions);
     _ = std::panic::catch_unwind(|| {
         let Some(slot) = LAST_TOLD.get(kind as usize) else { return };
         let now = unix_millis(std::time::SystemTime::now());
@@ -165,6 +167,9 @@ extern "win64" fn noticed(kind: u32) {
 /// # Safety
 /// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
 pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    if guard::held_back(Feature::Actions, "client.actions", statuses) {
+        return;
+    }
     let image: &Image<'_> = index.image();
     let started = Instant::now();
     let found = locate(index, fingerprint, paths);

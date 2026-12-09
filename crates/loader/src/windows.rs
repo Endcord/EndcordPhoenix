@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, P
 #[cfg(gate)]
 use crate::gate;
 use crate::gateway::{self, Plugins, Stats};
+use crate::guard::{self, Feature};
 use crate::host::PhoenixHost;
 use crate::log::{Log, unix_millis};
 use crate::plugins::Plugins as PluginFolder;
@@ -243,6 +244,18 @@ impl Plugins for EngineThread {
     }
 }
 
+/// At a normal exit, drops the crash note a handled fault left. Nothing else runs under the loader lock.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn DllMain(_module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
+    const DLL_PROCESS_DETACH: u32 = 0;
+    // A null `reserved` is FreeLibrary, never an exit
+    if reason == DLL_PROCESS_DETACH && !reserved.is_null() {
+        guard::clean_exit();
+    }
+    1
+}
+
 /// Called by the launcher on its own thread while Discord's main thread is suspended. Returns 0 when running, 1 when
 /// it refused the build or couldn't start, 2 on an unexpected failure. Nothing is hooked unless it returns 0.
 #[unsafe(no_mangle)]
@@ -287,6 +300,7 @@ fn init() -> Result<(), ()> {
     let fingerprint = scan::fingerprint(bytes).unwrap_or_default();
     status.discord =
         DiscordBuild { path: std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default(), fingerprint: fingerprint.clone() };
+    status.tripped = guard::start(&paths, &fingerprint, &log);
     let image = match Image::parse(bytes, Layout::Mapped) {
         Ok(image) => image,
         Err(error) => {
@@ -344,6 +358,9 @@ fn init() -> Result<(), ()> {
             "gateway.frame" => on_frame as *const () as usize,
             _ => continue,
         };
+        if guard::held_back(Feature::Gateway, name, &mut status.hooks) {
+            continue;
+        }
         let before = describe_region(code.as_ptr() as usize);
         match unsafe { Hook::install(code, detour) } {
             Ok(hook) => {
@@ -514,6 +531,7 @@ unsafe fn frame_bytes<'a>(data: *const FrameBytes) -> Option<&'a [u8]> {
 
 /// Detour for Phoenix's gateway frame handler `(out, session, frame bytes, …)`, the last three passed through
 unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const FrameBytes, a4: usize, a5: usize, a6: usize) -> usize {
+    let _scope = guard::enter(Feature::Gateway);
     let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
     let entered = FRAME_ENTERED.fetch_add(1, Ordering::Relaxed) + 1;
     if entered.is_power_of_two()
@@ -555,10 +573,10 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     .ok()
     .flatten();
     match replacement {
-        None => unsafe { original(out, session, data, a4, a5, a6) },
+        None => guard::discord(|| unsafe { original(out, session, data, a4, a5, a6) }),
         Some(bytes) => {
             let view = FrameBytes { first: bytes.as_ptr() as usize, second: bytes.len() };
-            let result = unsafe { original(out, session, &view, a4, a5, a6) };
+            let result = guard::discord(|| unsafe { original(out, session, &view, a4, a5, a6) });
             drop(bytes);
             result
         }

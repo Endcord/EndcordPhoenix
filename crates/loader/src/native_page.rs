@@ -16,6 +16,7 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE, SetWindowsHookExW, WH_GETMESSAGE};
 
+use crate::guard::{self, Feature};
 use crate::log::Log;
 use crate::native_map::{
     self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK,
@@ -228,21 +229,57 @@ struct Builders {
     interactivity_of: StyleOf,
 }
 
+/// A value a builder writes, with room to spare past its measured size so a mismeasured size can't run over the heap
 #[repr(C, align(16))]
-struct Buf<const N: usize>([u8; N]);
+struct Buf<const N: usize> {
+    bytes: [u8; N],
+    _spare: [u8; SPARE],
+}
+
+const SPARE: usize = 0x100;
 
 impl<const N: usize> Buf<N> {
     fn new() -> Box<Self> {
-        Box::new(Self([0; N]))
+        Box::new(Self { bytes: [0; N], _spare: [0; SPARE] })
     }
 
     fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr()
+        self.bytes.as_mut_ptr()
     }
 }
 
 /// A finished element, ready to be a child
 type Element = Box<Buf<ANY_SIZE>>;
+
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Located {
+    builders: Vec<u32>,
+    layouts: Vec<u32>,
+    hitbox: Option<u32>,
+}
+
+/// The builders on this build, and the code that shows the layouts they're used with are as measured: where they were
+/// last found when they still check out, else searched for and cached
+fn locate_builders(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Log) -> Result<Vec<u32>, String> {
+    let cache = paths.cache().join(format!("native-{fingerprint}.json"));
+    let known: Located = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let builders = native_map::resolve(image, native_map::BUILDERS, &known.builders)
+        .map_err(|problem| format!("the page's builders don't match this build: {problem}"))?;
+    let layouts =
+        native_map::resolve(image, native_map::LAYOUTS, &known.layouts).map_err(|problem| format!("a layout the page writes into changed: {problem}"))?;
+    let accessor =
+        native_map::BUILDERS.iter().position(|builder| builder.name == "interactivity_of").map(|index| builders[index]).ok_or("no interactivity_of")?;
+    let hitbox = Some(native_map::hitbox_site(image, accessor, known.hitbox)?);
+    let now = Located { builders, layouts, hitbox };
+    if now != known {
+        log.info(&format!("native page: found its builders and layouts in {} ms", started.elapsed().as_millis()));
+        if let Ok(json) = serde_json::to_vec(&now) {
+            _ = endcord_common::write_atomic(&cache, &json);
+        }
+    }
+    Ok(now.builders)
+}
 
 /// Checks the builders and redirects the sidebar's highlight. Err says what is off.
 ///
@@ -250,10 +287,16 @@ type Element = Box<Buf<ANY_SIZE>>;
 /// `image` must be Discord's live module, in init, before Discord's main thread runs.
 pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, first_id: u8, paths: &Paths, log: &Arc<Log>) -> Result<(), String> {
     READY.store(false, Ordering::Relaxed);
-    if fingerprint != native_map::MEASURED_BUILD {
-        return Err(format!("the page's builders were measured on build {}, this is {fingerprint}", native_map::MEASURED_BUILD));
+    let rvas = locate_builders(image, fingerprint, paths, log)?;
+    match native_map::icon_numbers(image) {
+        Ok(numbers) => native_map::set_icon_numbers(numbers),
+        Err(problem) if fingerprint == native_map::MEASURED_BUILD => {
+            log.warn(&format!("native page: {problem}, so the measured icon numbers are used"));
+            native_map::set_icon_numbers(native_map::measured_icon_numbers());
+        }
+        // Better no icons than ones that may point past the end of Discord's set
+        Err(problem) => log.warn(&format!("native page: {problem}, so it draws no icons")),
     }
-    let rvas = native_map::verify(image)?;
     let (call_site, mapper) = map.selected_call.ok_or("the sidebar's selection call wasn't found on this build")?;
     let base = image.image_base as usize;
     let at = |index: usize| base + rvas[index] as usize;
@@ -374,6 +417,7 @@ fn stop_search(clear: bool) {
 
 /// The sidebar's selected-section mapping: our row while our page is open, Discord's answer otherwise
 unsafe extern "win64" fn selected_detour(section: u32) -> u32 {
+    let _scope = guard::enter(Feature::SettingsPage);
     if let Some(index) = open_entry() {
         return FIRST_ID.load(Ordering::Relaxed) as u32 + index as u32;
     }
@@ -392,6 +436,7 @@ pub fn title() -> Option<&'static str> {
 /// # Safety
 /// `out` must be the section view's output slot, on Discord's UI thread inside its render.
 pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
+    let _scope = guard::enter(Feature::SettingsPage);
     // A panic must not unwind into Discord: Discord's own (empty) section draws instead
     std::panic::catch_unwind(|| unsafe { draw_page(out, cx) }).ok().flatten()
 }
@@ -1243,6 +1288,7 @@ impl Ui<'_> {
 
     /// One of Discord's icons, in the theme's icon colour
     unsafe fn icon(&self, icon_id: u16) -> Element {
+        let Some(icon_id) = native_map::icon_number(icon_id) else { return unsafe { self.empty() } };
         // Discord's light grey (`#b5bac1`) when the theme can't be read
         let color = unsafe { self.icon_color() }.unwrap_or(0xb5ba_c1ff);
         unsafe {
@@ -1861,6 +1907,9 @@ fn estimated_height(popup: &Popup) -> f32 {
 /// Installs the message hook on Discord's UI thread once. It takes keys for the search box while that is in use, and
 /// F8 for Hide Endcord. Any thread of the process may install it.
 pub(crate) fn install_key_hook_on(thread: u32) {
+    if guard::tripped(Feature::Keys) {
+        return;
+    }
     // 1 while installing, so two callers can't both install
     if KEY_HOOK.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed).is_err() {
         return;
@@ -1880,6 +1929,7 @@ pub(crate) fn install_key_hook_on(thread: u32) {
 /// of Discord, and any mouse click ends that (a click on the box starts it again). Otherwise a bare F8 toggles
 /// Endcord's group while Hide Endcord is on, unseen by Discord.
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let _scope = guard::enter(Feature::Keys);
     if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let message = unsafe { &mut *(lparam as *mut MSG) };
         let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2138,6 +2188,7 @@ fn redraw_outside_a_frame() {
 
 /// A switch on our page changed: `data` is our box's value (the control), `on` the new state, `app` Discord's `&mut App`
 unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, app: usize) {
+    let _scope = guard::enter(Feature::SettingsPage);
     if let Some(control) = unsafe { data.as_ref() }.copied() {
         run(control, on != 0, app);
     }
@@ -2146,6 +2197,7 @@ unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, a
 /// A button on our page was clicked: `data` is our box's value (the control), then the click event, the window and
 /// Discord's `&mut App`
 unsafe extern "win64" fn on_button(data: *const usize, _event: usize, _window: usize, app: usize) {
+    let _scope = guard::enter(Feature::SettingsPage);
     if let Some(control) = unsafe { data.as_ref() }.copied() {
         run(control, true, app);
     }

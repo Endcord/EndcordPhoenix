@@ -11,6 +11,7 @@ use endcord_hook::Hook;
 use endcord_sigscan::{Function, Image};
 use serde::{Deserialize, Serialize};
 
+use crate::guard::{self, Feature};
 use crate::log::Log;
 use crate::scan::LazyIndex;
 
@@ -79,6 +80,9 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Result
 /// # Safety
 /// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
 pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    if guard::held_back(Feature::Typing, "client.typing", statuses) {
+        return;
+    }
     let image: &Image<'_> = index.image();
     let started = Instant::now();
     let function = match locate(index, fingerprint, paths) {
@@ -128,11 +132,12 @@ fn blocked(channel: u64) -> bool {
 
 /// Detour for `(client, channel_id, text ptr, text len, restored_draft)`, which returns nothing. The caller drops the text.
 unsafe extern "C-unwind" fn typing_detour(client: usize, channel: usize, text: usize, length: usize, restored: usize, f: usize) -> usize {
+    let _scope = guard::enter(Feature::Typing);
     crate::serde_hooks::typed_in(channel as u64);
     let skip = std::panic::catch_unwind(|| blocked(channel as u64)).unwrap_or(false);
     if skip {
         return 0;
     }
     let original: Call = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
-    unsafe { original(client, channel, text, length, restored, f) }
+    guard::discord(|| unsafe { original(client, channel, text, length, restored, f) })
 }

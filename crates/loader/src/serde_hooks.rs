@@ -13,6 +13,7 @@ use endcord_sigscan::{Function, Image};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::{Deserialize, Serialize};
 
+use crate::guard::{self, Feature};
 use crate::log::Log;
 use crate::scan::LazyIndex;
 
@@ -298,16 +299,19 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let image = index.image();
     let started = Instant::now();
     let sites = locate(index, fingerprint, paths);
-    // (status name, site, detour, where the trampoline goes, where the offset goes)
-    type Plan<'a> = (&'a str, Option<Site>, usize, &'a AtomicUsize, Option<&'a AtomicU32>);
+    // (status name, feature, site, detour, where the trampoline goes, where the offset goes)
+    type Plan<'a> = (&'a str, Feature, Option<Site>, usize, &'a AtomicUsize, Option<&'a AtomicU32>);
     let plan: [Plan<'_>; 5] = [
-        ("client.send_message", sites.message, message_detour as *const () as usize, &MESSAGE_ORIGINAL, Some(&CONTENT_OFFSET)),
-        ("gateway.voice_state", sites.voice, voice_detour as *const () as usize, &VOICE_ORIGINAL, Some(&SELF_MUTE_OFFSET)),
-        ("http.user_profile", sites.profile, profile_detour as *const () as usize, &PROFILE_ORIGINAL, None),
-        ("client.send_attachment", sites.attachment, attachment_detour as *const () as usize, &ATTACHMENT_ORIGINAL, Some(&FILENAME_OFFSET)),
-        ("media.load", sites.media, media_detour as *const () as usize, &MEDIA_ORIGINAL, Some(&URL_OFFSET)),
+        ("client.send_message", Feature::Messages, sites.message, message_detour as *const () as usize, &MESSAGE_ORIGINAL, Some(&CONTENT_OFFSET)),
+        ("gateway.voice_state", Feature::Voice, sites.voice, voice_detour as *const () as usize, &VOICE_ORIGINAL, Some(&SELF_MUTE_OFFSET)),
+        ("http.user_profile", Feature::Profiles, sites.profile, profile_detour as *const () as usize, &PROFILE_ORIGINAL, None),
+        ("client.send_attachment", Feature::Messages, sites.attachment, attachment_detour as *const () as usize, &ATTACHMENT_ORIGINAL, Some(&FILENAME_OFFSET)),
+        ("media.load", Feature::Pictures, sites.media, media_detour as *const () as usize, &MEDIA_ORIGINAL, Some(&URL_OFFSET)),
     ];
-    for (name, site, detour, original, offset) in plan {
+    for (name, feature, site, detour, original, offset) in plan {
+        if guard::held_back(feature, name, statuses) {
+            continue;
+        }
         let Some(site) = site else {
             log.warn(&format!("{name}: not found on this build"));
             statuses.push(HookStatus { name: name.into(), active: false, problem: Some("not found on this build".into()) });
@@ -382,18 +386,19 @@ fn rewrite_content(original: &str) -> Option<String> {
 /// Detour for the create-message body's serializer `(body, serializer)`. The new text is lent to the body for this call
 /// and Discord's put back, so its allocation is never touched.
 unsafe extern "C-unwind" fn message_detour(body: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    let _scope = guard::enter(Feature::Messages);
     let original: Call = unsafe { std::mem::transmute(MESSAGE_ORIGINAL.load(Ordering::Relaxed)) };
     let field = body + CONTENT_OFFSET.load(Ordering::Relaxed) as usize;
     let replacement = std::panic::catch_unwind(|| unsafe { read_string(field) }.and_then(rewrite_content)).ok().flatten();
     let Some(text) = replacement else {
-        return unsafe { original(body, serializer, a, b, c, d) };
+        return guard::discord(|| unsafe { original(body, serializer, a, b, c, d) });
     };
     let saved = unsafe { [std::ptr::read_unaligned((field + 8) as *const usize), std::ptr::read_unaligned((field + 16) as *const usize)] };
     unsafe {
         std::ptr::write_unaligned((field + 8) as *mut usize, text.as_ptr() as usize);
         std::ptr::write_unaligned((field + 16) as *mut usize, text.len());
     }
-    let result = unsafe { original(body, serializer, a, b, c, d) };
+    let result = guard::discord(|| unsafe { original(body, serializer, a, b, c, d) });
     unsafe {
         std::ptr::write_unaligned((field + 8) as *mut usize, saved[0]);
         std::ptr::write_unaligned((field + 16) as *mut usize, saved[1]);
@@ -404,6 +409,7 @@ unsafe extern "C-unwind" fn message_detour(body: usize, serializer: usize, a: us
 
 /// Detour for `VoiceStateUpdate`'s serializer `(out, state)`. A changed `self_mute` applies to this call only.
 unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    let _scope = guard::enter(Feature::Voice);
     let original: Call = unsafe { std::mem::transmute(VOICE_ORIGINAL.load(Ordering::Relaxed)) };
     let mute_at = state + SELF_MUTE_OFFSET.load(Ordering::Relaxed) as usize;
     let wanted = std::panic::catch_unwind(|| {
@@ -426,10 +432,10 @@ unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: 
     .ok()
     .flatten();
     let Some((was, now)) = wanted else {
-        return unsafe { original(out, state, a, b, c, d) };
+        return guard::discord(|| unsafe { original(out, state, a, b, c, d) });
     };
     unsafe { std::ptr::write(mute_at as *mut u8, now) };
-    let result = unsafe { original(out, state, a, b, c, d) };
+    let result = guard::discord(|| unsafe { original(out, state, a, b, c, d) });
     unsafe { std::ptr::write(mute_at as *mut u8, was) };
     result
 }
@@ -459,6 +465,7 @@ fn rewrite_profile_by_plugins(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Detour for the profile parser `(out, bytes, length)`. Plugins see the body through `http.onResponse`.
 unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
+    let _scope = guard::enter(Feature::Profiles);
     let original: Call = unsafe { std::mem::transmute(PROFILE_ORIGINAL.load(Ordering::Relaxed)) };
     let replacement = std::panic::catch_unwind(|| {
         if bytes == 0 || length == 0 || length > MOST || !unsafe { crate::settings::readable(bytes, length) } {
@@ -474,7 +481,7 @@ unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usi
             drop(body);
             result
         }
-        None => unsafe { original(out, bytes, length, a, b, c) },
+        None => guard::discord(|| unsafe { original(out, bytes, length, a, b, c) }),
     }
 }
 
@@ -495,6 +502,7 @@ fn rename_attachment(filename: &str, uploaded: Option<&str>) -> Option<String> {
 
 /// Detour for an attachment's serializer `(attachment, serializer)`. The new name is lent for this call.
 unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+    let _scope = guard::enter(Feature::Messages);
     let original: Call = unsafe { std::mem::transmute(ATTACHMENT_ORIGINAL.load(Ordering::Relaxed)) };
     let field = attachment + FILENAME_OFFSET.load(Ordering::Relaxed) as usize;
     let replacement = std::panic::catch_unwind(|| {
@@ -504,14 +512,14 @@ unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usi
     .ok()
     .flatten();
     let Some(name) = replacement else {
-        return unsafe { original(attachment, serializer, a, b, c, d) };
+        return guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) });
     };
     let saved = unsafe { [std::ptr::read_unaligned((field + 8) as *const usize), std::ptr::read_unaligned((field + 16) as *const usize)] };
     unsafe {
         std::ptr::write_unaligned((field + 8) as *mut usize, name.as_ptr() as usize);
         std::ptr::write_unaligned((field + 16) as *mut usize, name.len());
     }
-    let result = unsafe { original(attachment, serializer, a, b, c, d) };
+    let result = guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) });
     unsafe {
         std::ptr::write_unaligned((field + 8) as *mut usize, saved[0]);
         std::ptr::write_unaligned((field + 16) as *mut usize, saved[1]);
@@ -523,11 +531,12 @@ unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usi
 /// Detour for the media loader's entry `(out, loader, request, flag)`. Swaps in a plugin's picture URL before the loader
 /// looks it up or fetches it.
 unsafe extern "C-unwind" fn media_detour(out: usize, loader: usize, request: usize, flag: usize, a: usize, b: usize) -> usize {
+    let _scope = guard::enter(Feature::Pictures);
     let original: Call = unsafe { std::mem::transmute(MEDIA_ORIGINAL.load(Ordering::Relaxed)) };
     if crate::images::any() && request != 0 {
         let field = request + URL_OFFSET.load(Ordering::Relaxed) as usize;
         // SAFETY: the loader owns the request for this call, and the URL is checked before it is touched
         _ = std::panic::catch_unwind(|| unsafe { crate::images::rewrite_in_place(field) });
     }
-    unsafe { original(out, loader, request, flag, a, b) }
+    guard::discord(|| unsafe { original(out, loader, request, flag, a, b) })
 }

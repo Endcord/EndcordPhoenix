@@ -11,7 +11,7 @@ dividers, buttons and the plugin grid have been seen working. Newer pieces wait 
 | Piece | Where | State |
 |---|---|---|
 | "Endcord Settings" group in the sidebar: Endcord, Plugins, Custom Profile (while CustomProfile is on) and Updater, with Discord's own icons | `crates/loader/src/settings.rs` | On by default, seen live. Mapped by shape, which reproduces the hand-measured addresses exactly. `ENDCORD_SIDEBAR=0` turns it off |
-| The pages, drawn with Discord's own components | `crates/loader/src/native_page.rs`, `native_map.rs`, `common::page` | On by default on the measured build, seen live. `ENDCORD_NATIVE_PAGE=0` turns it off |
+| The pages, drawn with Discord's own components | `crates/loader/src/native_page.rs`, `native_map.rs`, `shape.rs`, `common::page` | On by default on any build whose builders are unchanged, seen live on the measured one. `ENDCORD_NATIVE_PAGE=0` turns it off |
 | Fallback: a click opens Endcord's folder in Explorer | `settings.rs` | On a build the page builders weren't measured on |
 
 None of this touches Discord's access checks.
@@ -158,7 +158,8 @@ settings panel open, the panel got dropped to stay under it.
 
 ### The builders
 
-All measured on this build (`native_map.rs`). Each is checked against the exception table before use.
+Measured on build `407236a9-1e8a2000-1e866d4d` (`native_map.rs`). On any build each is found by its code and used only
+when its masked body hashes to what was measured (see Other builds below). The addresses here are the measured ones.
 
 | Builder | Call |
 |---|---|
@@ -323,8 +324,9 @@ ones the quad shader's own reflection gives, checked by `settings_map`'s real-bu
 next left click on Discord's UI thread, which the key hook sees first. The click doesn't reach Discord, and the screen's
 pixel under it (`GetPixel` on the screen's DC) becomes the colour. Escape or a right click puts it away.
 
-A setting's `icon` names one of Discord's icons. `native_map::ICON_NAMES` gives each name's number on the measured
-build, checked against the icon-name table by `settings_map`'s real-build test.
+A setting's `icon` names one of Discord's icons. The page reads each name's number from Discord's icon-name table at
+start (`native_map::icon_numbers`). `ICON_NAMES` keeps the measured numbers, used only on the measured build if the
+table can't be read. Elsewhere the page then draws no icons rather than guess.
 
 ### Restart required
 
@@ -361,9 +363,16 @@ The loader uses the network once, for oneko's cat: its sprite sheet, from a pinn
 
 ### Other builds
 
-The page builders are monomorphised generics with no strings of their own, so unlike the sidebar they aren't found by
-shape yet. On another build the pages stay off and the rows open Endcord's folder. To measure them again, start from
-the anchors above and the ones noted in `native_map.rs`:
+Each builder is found from a unique prefix of its own code. Eight have identical copies elsewhere (`push_child` has
+518), so they are found from a unique call instead. `card_push`'s two copies differ only in what they call, so its
+check includes the code it calls. A match is used only if its whole body, call targets and rip-relative addresses
+masked, hashes to what was measured. Two layouts are pinned the same way: `StyleRefinement`'s Debug impl, and a
+floating layer setting the hitbox flag right after a call to `interactivity_of`. On the measured build the full search
+takes about half a second, and its result is cached per build.
+
+If anything changed, the pages stay off and the rows open Endcord's folder. To measure again, run the `native_shapes`
+example on a build where the addresses are known. To find them on a new one, start from the anchors above and the
+ones noted in `native_map.rs`:
 
 - the type-name strings inside each "into element" function
 - `div()` being the most-called 0x88-byte builder

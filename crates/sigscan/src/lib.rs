@@ -50,6 +50,22 @@ impl Pattern {
         self.0.is_empty()
     }
 
+    fn matches_at(&self, haystack: &[u8], start: usize) -> bool {
+        haystack.len() >= start + self.0.len() && self.0.iter().zip(&haystack[start..]).all(|(want, got)| want.is_none_or(|want| want == *got))
+    }
+
+    /// The two fixed bytes in a row least likely to be common in code, and where they are
+    fn anchor(&self) -> Option<(usize, u16)> {
+        const COMMON: [u8; 12] = [0x00, 0xff, 0x48, 0x89, 0x8b, 0x24, 0xcc, 0x0f, 0x4c, 0x8d, 0x44, 0x85];
+        let score = |byte: u8| usize::from(COMMON.contains(&byte));
+        self.0
+            .windows(2)
+            .enumerate()
+            .filter_map(|(at, pair)| Some((at, pair[0]?, pair[1]?)))
+            .min_by_key(|&(_, a, b)| score(a) + score(b))
+            .map(|(at, a, b)| (at, u16::from_be_bytes([a, b])))
+    }
+
     /// Offsets in `haystack` where the pattern matches
     pub fn find_in(&self, haystack: &[u8]) -> Vec<usize> {
         let (anchor, first) = self.0.iter().enumerate().find_map(|(at, byte)| byte.map(|b| (at, b))).expect("parse keeps a fixed byte");
@@ -97,6 +113,31 @@ impl<'a> Image<'a> {
     /// RVAs of `pattern` in code
     pub fn find_code(&self, pattern: &Pattern) -> Vec<u32> {
         self.code_sections().flat_map(|section| pattern.find_in(section.data).into_iter().map(move |at| section.rva + at as u32)).collect()
+    }
+
+    /// RVAs of each pattern in code, found in one pass over it. A pattern needs two fixed bytes in a row; one without
+    /// them is searched for on its own.
+    pub fn find_code_all(&self, patterns: &[Pattern]) -> Vec<Vec<u32>> {
+        let mut out = vec![Vec::new(); patterns.len()];
+        let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); 1 << 16];
+        for (index, pattern) in patterns.iter().enumerate() {
+            match pattern.anchor() {
+                Some((at, pair)) => buckets[usize::from(pair)].push((index, at)),
+                None => out[index] = self.find_code(pattern),
+            }
+        }
+        for section in self.code_sections() {
+            let data = section.data;
+            for at in 0..data.len().saturating_sub(1) {
+                let bucket = &buckets[usize::from(u16::from_be_bytes([data[at], data[at + 1]]))];
+                for &(index, anchor) in bucket {
+                    if at >= anchor && patterns[index].matches_at(data, at - anchor) {
+                        out[index].push(section.rva + (at - anchor) as u32);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// RVAs where `text` sits in read-only data

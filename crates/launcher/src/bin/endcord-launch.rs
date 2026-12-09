@@ -1,7 +1,8 @@
 //! Starts Discord Phoenix with Endcord, putting a newer release in place first. `--restart` closes a running Phoenix,
 //! `--plain` starts it without Endcord, `--no-update` skips the update check, `--minimized` is for Start with Windows,
 //! `--dry-run` loads Endcord into a Discord that never runs, and `--exe`, `--dll` and `--home` take paths.
-//! `--check-update` only downloads a newer release, for the Updater page's button.
+//! `--check-update` only downloads a newer release, for the Updater page's button. `--reset-guard` turns back on what
+//! the crash guard turned off, on every Discord build.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -14,6 +15,7 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args().skip(1);
     let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only, mut minimized) = (false, false, false, false, false, false);
+    let mut reset_guard = false;
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -23,6 +25,7 @@ fn main() -> ExitCode {
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
             "--minimized" => minimized = true,
+            "--reset-guard" => reset_guard = true,
             // Absolute, since Discord runs from its own folder
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
@@ -37,6 +40,22 @@ fn main() -> ExitCode {
     if check_only {
         check_now(&paths);
         return ExitCode::SUCCESS;
+    }
+    if reset_guard {
+        return match endcord_common::guard::turn_back_on(&paths, None) {
+            Ok(true) => {
+                println!("turned back on what crashes turned off; it applies the next time Discord starts");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("nothing was turned off after a crash");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("couldn't clear {}: {error}", paths.guard().display());
+                ExitCode::from(1)
+            }
+        };
     }
     let Some(exe) = exe.or_else(phoenix_exe) else {
         eprintln!("Discord Phoenix isn't installed where its installer puts it; pass --exe");
@@ -53,6 +72,8 @@ fn main() -> ExitCode {
             eprintln!("couldn't close {left:?}");
             return ExitCode::from(1);
         }
+        // It was running, so a fault it noted didn't crash it
+        endcord_common::guard::forget_crash_of(&paths, &others);
         std::thread::sleep(Duration::from_millis(500));
     }
     if plain {
@@ -116,6 +137,10 @@ fn main() -> ExitCode {
         }
         for hook in status.hooks {
             println!("hook {}: {}", hook.name, if hook.active { "active".to_owned() } else { hook.problem.unwrap_or_default() });
+        }
+        if !status.tripped.is_empty() {
+            let names: Vec<&str> = status.tripped.iter().map(|tripped| tripped.name.as_str()).collect();
+            println!("turned off after a crash: {} (--reset-guard turns them back on)", names.join(", "));
         }
     }
     if launched.init == Init::Running { ExitCode::SUCCESS } else { ExitCode::from(3) }

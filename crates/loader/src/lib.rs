@@ -3,6 +3,7 @@
 //! why to `status.json`, and Discord starts unmodified. Every entry point is wrapped so a failure leaves Discord alone.
 
 pub mod gateway;
+pub mod guard;
 pub mod host;
 pub mod log;
 pub mod native_map;
@@ -10,6 +11,7 @@ pub mod overrides;
 pub mod plugins;
 pub mod scan;
 pub mod settings_map;
+pub mod shape;
 
 // The gate is optional: `mod gate` only exists when its `src/gate` folder is present, which `build.rs` turns into
 // `cfg(gate)`. Delete the folder and the loader builds and runs without the gate.

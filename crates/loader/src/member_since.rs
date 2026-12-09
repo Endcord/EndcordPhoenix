@@ -11,6 +11,7 @@ use endcord_hook::Hook;
 use endcord_sigscan::{Function, Image, Pattern};
 use serde::{Deserialize, Serialize};
 
+use crate::guard::{self, Feature};
 use crate::log::Log;
 
 /// `(id >> 22) + 1420070400000`, divided by 1000, then the date helper's call
@@ -78,6 +79,9 @@ fn locate(image: &Image<'_>, fingerprint: &str, paths: &Paths) -> Result<Functio
 /// # Safety
 /// `image` is Discord's live module, and this runs in init, before Discord's main thread does.
 pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    if guard::held_back(Feature::MemberSince, "profile.member_since", statuses) {
+        return;
+    }
     let started = Instant::now();
     let function = match locate(image, fingerprint, paths) {
         Ok(function) => function,
@@ -106,7 +110,8 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
 /// `(out, cx, unix seconds) -> out`. A few other dates go through the same helper; they never equal a user's
 /// creation second, so they pass through as they are.
 unsafe extern "C-unwind" fn format_detour(out: usize, cx: usize, seconds: i64) -> usize {
+    let _scope = guard::enter(Feature::MemberSince);
     let seconds = std::panic::catch_unwind(|| crate::overrides::member_since(seconds, crate::windows::me_id().as_deref())).ok().flatten().unwrap_or(seconds);
     let original: Format = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
-    unsafe { original(out, cx, seconds) }
+    guard::discord(|| unsafe { original(out, cx, seconds) })
 }

@@ -76,15 +76,66 @@ fn the_borrowed_icons_are_the_ones_measured() {
 
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
-fn the_native_page_builders_are_where_they_were_measured() {
+fn the_native_page_builders_are_found_where_they_were_measured_and_by_search() {
+    use endcord::native_map::{self, BUILDERS};
     let path = installed_exe();
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let measured: Vec<u32> = BUILDERS.iter().map(|builder| builder.rva).collect();
+    let started = std::time::Instant::now();
+    // What a new build goes through: nothing known, every builder found from its code alone
+    let searched = native_map::search(&image, BUILDERS).unwrap_or_else(|error| panic!("{error}"));
+    println!("searched in {} ms", started.elapsed().as_millis());
+    if endcord::scan::fingerprint(&bytes).as_deref() != Some(native_map::MEASURED_BUILD) {
+        return; // another build: finding them all is the check
+    }
+    assert_eq!(searched, measured);
+    assert_eq!(native_map::resolve(&image, BUILDERS, &[]).unwrap(), measured);
+    let layouts: Vec<u32> = native_map::LAYOUTS.iter().map(|layout| layout.rva).collect();
+    assert_eq!(native_map::search(&image, native_map::LAYOUTS).unwrap(), layouts);
+    let accessor = BUILDERS.iter().find(|builder| builder.name == "interactivity_of").unwrap().rva;
+    let site = native_map::hitbox_site(&image, accessor, None).unwrap();
+    assert_eq!(native_map::hitbox_site(&image, accessor, Some(site)).unwrap(), site);
+    assert!(native_map::hitbox_site(&image, accessor + 1, None).is_err(), "only a call to the accessor counts");
+    // A cached address that no longer holds the builder is passed over
+    let wrong: Vec<u32> = measured.iter().map(|rva| rva + 0x10).collect();
+    assert_eq!(native_map::resolve(&image, BUILDERS, &wrong).unwrap(), measured);
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn icon_numbers_are_read_from_discords_own_table() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let started = std::time::Instant::now();
+    let numbers = endcord::native_map::icon_numbers(&image).unwrap_or_else(|error| panic!("{error}"));
+    println!("icon table read in {} ms", started.elapsed().as_millis());
+    if endcord::scan::fingerprint(&bytes).as_deref() == Some(endcord::native_map::MEASURED_BUILD) {
+        assert_eq!(numbers, endcord::native_map::measured_icon_numbers());
+    }
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn a_builder_whose_code_changed_is_refused() {
+    use endcord::native_map::{BUILDERS, holds};
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
     if endcord::scan::fingerprint(&bytes).as_deref() != Some(endcord::native_map::MEASURED_BUILD) {
-        println!("not the measured build; the native page stays off there");
         return;
     }
-    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
-    endcord::native_map::verify(&image).unwrap_or_else(|error| panic!("{error}"));
+    for builder in BUILDERS {
+        assert!(holds(&image, builder, builder.rva), "{}", builder.name);
+        let mut changed = *builder;
+        changed.hash ^= 1;
+        assert!(!holds(&image, &changed, builder.rva), "{}", builder.name);
+    }
+    // The switch's label and description setters share their code; each is still told from the other
+    let label = BUILDERS.iter().find(|builder| builder.name == "switch_label").unwrap();
+    let description = BUILDERS.iter().find(|builder| builder.name == "switch_description").unwrap();
+    assert_ne!(label.rva, description.rva);
 }
 
 #[test]
@@ -217,7 +268,7 @@ fn discord_lets_the_scroll_wheel_through_its_own_floating_layers() {
         return;
     }
     let image = Image::parse(&bytes, Layout::File).expect("the build parses");
-    let accessor = endcord::native_map::FUNCTIONS.iter().find(|(name, ..)| *name == "interactivity_of").unwrap().1;
+    let accessor = endcord::native_map::BUILDERS.iter().find(|builder| builder.name == "interactivity_of").unwrap().rva;
     let mut found = 0;
     for site in [0x04e8_3edd_u32, 0x07cf_8024] {
         let code = image.read(site, 13).expect("readable");

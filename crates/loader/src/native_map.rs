@@ -1,75 +1,105 @@
-//! Discord functions and layouts the in-Discord page draws with, measured by reading one Phoenix build's code (see
-//! docs/SETTINGS-PAGE.md). They are monomorphised gpui and mana-kit builders that can't be re-found by shape yet, so the
-//! page only turns on for that build, and every entry is checked against its code before use.
+//! Discord functions and layouts the in-Discord page draws with, measured on one Phoenix build (see
+//! docs/SETTINGS-PAGE.md). On any build each function is found by the shape of its code or of a call to it, and only
+//! used if its whole body, addresses aside, is the code that was measured. A builder whose code changed in any way
+//! turns the page off rather than being called with a layout it no longer has.
 
-use endcord_sigscan::Image;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
-/// The build these were measured on (`scan::fingerprint`)
+use endcord_sigscan::{Image, Pattern};
+
+use crate::shape;
+
+/// The build everything here was measured on (`scan::fingerprint`)
 pub const MEASURED_BUILD: &str = "407236a9-1e8a2000-1e866d4d";
 
-/// How an entry is checked before it is trusted
+/// How a builder is found on a build where it moved
 #[derive(Debug, Clone, Copy)]
-pub enum Check {
-    /// The exception table has a function starting exactly here
-    Starts,
-    /// The code starts with these bytes (a leaf or thunk the exception table doesn't list)
-    Bytes(&'static [u8]),
+pub enum Find {
+    /// A masked prefix of its own code that is unique in the measured build
+    Start(&'static str),
+    /// A unique masked run of code ending in a call to it, the call this many bytes in
+    CallIn(&'static str, usize),
 }
 
-/// (name, rva, check)
-pub const FUNCTIONS: &[(&str, u32, Check)] = &[
+/// A builder as measured: where, how long and what its masked body hashes to
+#[derive(Debug, Clone, Copy)]
+pub struct Builder {
+    pub name: &'static str,
+    pub rva: u32,
+    pub len: usize,
+    pub hash: u64,
+    /// When non-zero, [`shape::deep_hash`] must match too: copies of one generic that differ only in what they call
+    pub deep: u64,
+    pub find: Find,
+}
+
+#[rustfmt::skip]
+pub const BUILDERS: &[Builder] = &[
     // gpui Div: `div(out[0x88], &Location)`, `flex`/`flex_col(out, self)`, `gap(out, self, f32 px)`
-    ("div", 0x078c_c990, Check::Starts),
-    ("flex", 0x078d_3b90, Check::Starts),
-    ("flex_col", 0x078d_3f30, Check::Starts),
-    ("gap", 0x0509_9290, Check::Starts),
+    Builder { name: "div", rva: 0x078c_c990, len: 370, hash: 0x8605cbf5889b4793, deep: 0, find: Find::Start("55 56 57 48 81 EC 40 05 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B8 04 00 00 FE FF FF FF 48 89 CE 31 C9") },
+    Builder { name: "flex", rva: 0x078d_3b90, len: 109, hash: 0x26dd5835d14523a4, deep: 0, find: Find::Start("55 56 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 48 89 CE 48 8B 02 48 85 C0 74 06 80 78 10 00 74 2A 48 8B 42 08 48 8B 80 10 04 00 00 C6 80 77 02 00 00 01") },
+    Builder { name: "flex_col", rva: 0x078d_3f30, len: 109, hash: 0x3e5a70b2d5b7575b, deep: 0, find: Find::Start("55 56 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 48 89 CE 48 8B 02 48 85 C0 74 06 80 78 10 00 74 2A 48 8B 42 08 48 8B 80 10 04 00 00 C6 80 78 02 00 00 01") },
+    Builder { name: "gap", rva: 0x0509_9290, len: 97, hash: 0x371f9dfb25fc4f06, deep: 0, find: Find::CallIn("48 8D 75 30 48 89 F2 66 0F 6F D0 E8 ?? ?? ?? ??", 11) },
     // `push child (&mut Div, &AnyElement moved)`: `add rcx, 40h; jmp …`
-    ("push_child", 0x078b_6c20, Check::Bytes(&[0x48, 0x83, 0xC1, 0x40, 0xE9])),
+    Builder { name: "push_child", rva: 0x078b_6c20, len: 9, hash: 0x7af47ceaefe3531e, deep: 0, find: Find::CallIn("0F 28 D3 48 89 55 F8 48 89 CB 48 8D 4D D8 4C 89 C2 E8 ?? ?? ?? ?? 90 0F 10 45 D8 0F 10 4D E8 48 8D 55 B0 0F 29 4A 10 0F 29 02 48 8B 4D F8 E8 ?? ?? ?? ??", 46) },
     // Div into AnyElement `(out[0x20], &Div moved)`
-    ("div_into_any", 0x078d_40f0, Check::Starts),
+    Builder { name: "div_into_any", rva: 0x078d_40f0, len: 55, hash: 0x5ed44188f5acd137, deep: 0, find: Find::CallIn("90 48 8D 95 98 05 00 00 48 89 D9 E8 ?? ?? ?? ??", 11) },
     // SharedString from text `(out[0x18], ptr, len)`
-    ("shared_string", 0x0703_515d, Check::Starts),
+    Builder { name: "shared_string", rva: 0x0703_515d, len: 113, hash: 0xf7c8bdf0ec7569f4, deep: 0, find: Find::Start("41 57 41 56 56 57 53 48 83 EC 40 4C 89 C7 48 89 D3 48 89 CE 4C 8D 74 24 28") },
     // mana Text `(out[0x310], u16 variant, &SharedString moved, &Location)` and into AnyElement `(out, &Text, &Location)`
-    ("text_new", 0x050f_ae30, Check::Starts),
-    ("text_into_any", 0x0517_0650, Check::Starts),
+    Builder { name: "text_new", rva: 0x050f_ae30, len: 344, hash: 0x192085bca174474e, deep: 0, find: Find::Start("55 41 56 56 57 53 48 81 EC F0 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 68 02 00 00 FE FF FF FF 4C 89 CE 4D 89 C6") },
+    Builder { name: "text_into_any", rva: 0x0517_0650, len: 139, hash: 0x575a29f0de7a0472, deep: 0, find: Find::Start("56 48 81 EC 80 06 00 00 48 89 CE 48 8D 4C 24 38") },
     // mana_html::hosted::Switch `(out[0x258], id ptr, id len, checked)`, `.label/.description(out, self, &SharedString)`,
     // into AnyElement `(out, &Switch, &Location)`
-    ("switch_new", 0x04a4_94ff, Check::Starts),
-    ("switch_label", 0x0009_d692, Check::Starts),
-    ("switch_description", 0x0009_d5c0, Check::Starts),
-    ("switch_into_any", 0x04fb_f130, Check::Starts),
+    Builder { name: "switch_new", rva: 0x04a4_94ff, len: 223, hash: 0x9e5082e3ebe04c88, deep: 0, find: Find::Start("55 56 57 53 48 81 EC 28 04 00 00 48 8D AC 24 80 00 00 00 48 C7 85 A0 03 00 00 FE FF FF FF 44 88 CE") },
+    Builder { name: "switch_label", rva: 0x0009_d692, len: 122, hash: 0xfbb5162b367306f0, deep: 0, find: Find::CallIn("48 8D B5 88 02 00 00 4C 8D 85 E0 04 00 00 48 89 F2 E8 ?? ?? ?? ??", 17) },
+    Builder { name: "switch_description", rva: 0x0009_d5c0, len: 122, hash: 0xfbb5162b367306f0, deep: 0, find: Find::CallIn("48 8D 8D 88 02 00 00 48 8D 55 A8 4C 8D 85 E0 04 00 00 E8 ?? ?? ?? ??", 18) },
+    Builder { name: "switch_into_any", rva: 0x04fb_f130, len: 139, hash: 0x56f7884d2451dba2, deep: 0, find: Find::Start("56 48 81 EC C0 05 00 00 48 89 CE 48 8D 4C 24 30") },
     // `App::notify(&mut App, entity index, entity version)`
-    ("app_notify", 0x0798_a040, Check::Starts),
+    Builder { name: "app_notify", rva: 0x0798_a040, len: 1041, hash: 0x7068a90b5761dcb9, deep: 0, find: Find::Start("55 41 57 41 56 56 57 53 48 81 EC E8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 60 FE FF FF FF 45 89 C1") },
     // A Div's `StyleRefinement` `(&Div) -> *mut StyleRefinement` (the arena access every gpui style setter starts with)
-    ("style_of", 0x078c_f330, Check::Starts),
+    Builder { name: "style_of", rva: 0x078c_f330, len: 60, hash: 0x422eabdaa7c45321, deep: 0, find: Find::Start("48 83 EC 28 48 8B 01 48 85 C0 74 06 80 78 10 00 74 10") },
     // mana_html::hosted::display::Card: `new(out[0x2a0])`, push child `(&mut Card, &AnyElement moved)` (`add rcx,280h`),
     // into AnyElement `(out, &Card)`
-    ("card_new", 0x04fa_0c50, Check::Starts),
-    ("card_push", 0x00e4_d5cd, Check::Starts),
-    ("card_into_any", 0x04fc_0690, Check::Starts),
+    Builder { name: "card_new", rva: 0x04fa_0c50, len: 149, hash: 0xa97314a1cfd90e61, deep: 0, find: Find::Start("55 56 48 81 EC C8 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 40 02 00 00 FE FF FF FF 48 89 CE 48 C7 85 28 02 00 00 00 00 00 00") },
+    // Two other copies have the same code but call a different push (several children at once)
+    Builder { name: "card_push", rva: 0x00e4_d5cd, len: 41, hash: 0x9f940cc8859dbb09, deep: 0xb5caadc66b07fa67, find: Find::Start("48 83 EC 48 48 81 C1 80 02 00 00 0F 10 02 0F 10 4A 10") },
+    Builder { name: "card_into_any", rva: 0x04fc_0690, len: 139, hash: 0x28a7ad8c66203eab, deep: 0, find: Find::Start("56 48 81 EC 10 06 00 00 48 89 CE 48 8D 4C 24 38 41 B8 A0 02 00 00 E8 ?? ?? ?? ?? C7 84 24 F8 05 00 00 00 00 00 00 48 C7 84 24 D8 02 00 00 02 00 00 00 48 C7 84 24 00 06 00 00 00 00 00 00 48 C7 44 24 28 00 00 00 00 C6 84 24 08 06 00 00 00 C6 84 24 E1 05 00 00 FF 48 8D 05 ?? ?? ?? ?? 48 89 84 24 E8 05 00 00 48 C7 84 24 F0 05 00 00 20 00 00 00") },
     // mana_html::hosted::display::Divider: `new(out[0x290])`, into AnyElement `(out, &Divider)`
-    ("divider_new", 0x04fa_1cb0, Check::Starts),
-    ("divider_into_any", 0x04fc_16e0, Check::Starts),
+    Builder { name: "divider_new", rva: 0x04fa_1cb0, len: 48, hash: 0xcf69e7a3736aa86d, deep: 0, find: Find::Start("56 48 83 EC 20 48 89 CE E8 ?? ?? ?? ?? C6 86 8A 02 00 00 03") },
+    Builder { name: "divider_into_any", rva: 0x04fc_16e0, len: 139, hash: 0xe6609b6c13c5d630, deep: 0, find: Find::Start("56 48 81 EC 00 06 00 00 48 89 CE 48 8D 4C 24 38 41 B8 90 02 00 00 E8 ?? ?? ?? ?? C7 84 24 E8 05 00 00 00 00 00 00 48 C7 84 24 C8 02 00 00 02 00 00 00 48 C7 84 24 F0 05 00 00 00 00 00 00 48 C7 44 24 28 00 00 00 00 C6 84 24 F8 05 00 00 00 C6 84 24 D1 05 00 00 FF 48 8D 05 ?? ?? ?? ?? 48 89 84 24 D8 05 00 00 48 C7 84 24 E0 05 00 00 23 00 00 00") },
     // mana_html::hosted::Button: `new(out[0x288], id ptr, id len, &SharedString moved)` (the login screens' per-crate
     // copy), the prepare step every caller runs on its inner element before setting the click callback
     // `(out[0x228], &Button)`, and into AnyElement `(out, &Button)`
-    ("button_new", 0x02fa_e9ae, Check::Starts),
-    ("button_prepare", 0x07a2_8870, Check::Starts),
-    ("button_into_any", 0x04fb_e9e0, Check::Starts),
+    Builder { name: "button_new", rva: 0x02fa_e9ae, len: 246, hash: 0xf112568c3036bedb, deep: 0, find: Find::CallIn("6A 16 41 58 4C 8D 8D 50 01 00 00 E8 ?? ?? ?? ??", 11) },
+    Builder { name: "button_prepare", rva: 0x07a2_8870, len: 200, hash: 0x87371499e7d074d2, deep: 0, find: Find::Start("55 56 48 81 EC 58 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 01 00 00 FE FF FF FF 48 89 CE 48 8D 4D A0") },
+    Builder { name: "button_into_any", rva: 0x04fb_e9e0, len: 139, hash: 0x11a7e82d34be8802, deep: 0, find: Find::Start("56 48 81 EC F0 05 00 00 48 89 CE 48 8D 4C 24 30") },
     // mana_gpui::components::clickable::Clickable: `new(out[0x290], id ptr, id len, &SharedString label)` (its Div at
     // +0x188 holds the children, its click callback is at +0x220), into AnyElement `(out, &Clickable)`
-    ("clickable_new", 0x07e6_e9b5, Check::Starts),
-    ("clickable_into_any", 0x0794_1e50, Check::Starts),
+    Builder { name: "clickable_new", rva: 0x07e6_e9b5, len: 409, hash: 0xb4ec996cea975923, deep: 0, find: Find::Start("55 56 57 53 48 81 EC 98 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 10 01 00 00 FE FF FF FF 4C 89 8D 00 01 00 00 48 89 CB C6 85 E0 00 00 00 18") },
+    Builder { name: "clickable_into_any", rva: 0x0794_1e50, len: 139, hash: 0xe249b16c733d0478, deep: 0, find: Find::Start("56 48 81 EC 00 06 00 00 48 89 CE 48 8D 8C 24 B8 02 00 00") },
     // mana_html::hosted::icon::Icon, a plain 0x40-byte value, into AnyElement `(out, &Icon)`
-    ("icon_into_any", 0x073c_8980, Check::Starts),
+    Builder { name: "icon_into_any", rva: 0x073c_8980, len: 164, hash: 0x92c36c974aae975a, deep: 0, find: Find::Start("56 48 81 EC B0 03 00 00 48 89 CE 0F 10 02 0F 10 4A 10 0F 10 52 20 0F 10 5A 30 0F 11 9C 24 E8 02 00 00 0F 11 94 24 D8 02 00 00 0F 11 8C 24 C8 02 00 00 0F 11 84 24 B8 02 00 00 C7 84 24 98 03 00 00 00 00 00 00 48 C7 44 24 38 02 00 00 00 48 C7 84 24 A0 03 00 00 00 00 00 00 48 C7 44 24 28 00 00 00 00 C6 84 24 A8 03 00 00 00 C6 84 24 81 03 00 00 FF 48 8D 05 ?? ?? ?? ?? 48 89 84 24 88 03 00 00 48 C7 84 24 90 03 00 00 1D 00 00 00") },
     // The theme in use `(&App) -> &ThemeRef` (mana_gpui/src/theme.rs), as Card's render and Party Mode read it
-    ("theme_of", 0x0790_c520, Check::Starts),
+    Builder { name: "theme_of", rva: 0x0790_c520, len: 367, hash: 0x9e1ec205b57bd754, deep: 0, find: Find::Start("56 57 53 48 81 EC 80 00 00 00 48 89 CE E8 ?? ?? ?? ?? 48 85 C0 74 24") },
     // A Div's Interactivity `(&Div) -> *mut Interactivity`, the arena access next to `style_of`
-    ("interactivity_of", 0x078c_f370, Check::Starts),
+    Builder { name: "interactivity_of", rva: 0x078c_f370, len: 53, hash: 0x114c0d7450c62e7f, deep: 0, find: Find::Start("48 83 EC 28 48 8B 01 48 85 C0 74 06 80 78 10 00 74 09") },
     // gpui::elements::Deferred (`{child: AnyElement, priority}`, drawn after everything else) into AnyElement
     // `(out, &Deferred)`, as the workspace's drag-and-drop help bar makes one
-    ("deferred_into_any", 0x051c_a910, Check::Starts),
+    Builder { name: "deferred_into_any", rva: 0x051c_a910, len: 53, hash: 0xee28a9a0d6772305, deep: 0, find: Find::CallIn("4C 89 72 20 C6 85 87 04 00 00 00 E8 ?? ?? ?? ??", 11) },
 ];
+
+/// Functions never called, whose code pins a layout the page writes into: found and checked like a builder
+#[rustfmt::skip]
+pub const LAYOUTS: &[Builder] = &[
+    // StyleRefinement's Debug impl reads every field, so any change to its layout changes this code
+    Builder { name: "style_layout", rva: 0x07fe_3cc0, len: 2921, hash: 0x05906878515f9da7, deep: 0, find: Find::Start("56 57 48 83 EC 38 48 89 CE 4C 8D 05 ?? ?? ?? ?? 48 8D 4C 24 28 41 B9 0F 00 00 00 E8 ?? ?? ?? ?? 80 BE 77 02 00 00 FF") },
+];
+
+/// Discord's floating layers set an Interactivity's hitbox behaviour right after asking `interactivity_of` for it:
+/// the call, then `mov byte [rax+0x4df], 2`
+pub const HITBOX_SITE: &str = "E8 ?? ?? ?? ?? 90 C6 80 DF 04 00 00 02";
 
 /// mana Text variants, indexes into its typography table (`heading-xs/medium`, `heading-xs/semibold`, …
 /// `body-md/normal`, …) as named by the strings stored with it
@@ -132,7 +162,8 @@ pub const ICON_PENCIL: u16 = 0x01e5;
 pub const ICON_EYEDROPPER: u16 = 0x0119;
 pub const ICON_ARROWS_UP_DOWN: u16 = 0x0023;
 
-/// Icons a plugin setting may name (`icon` in its schema), with their number on this build
+/// Every icon the page draws or a plugin setting may name (`icon` in its schema), with its number on the measured build.
+/// Numbers shift when Discord adds icons, so the page draws the number [`icon_numbers`] reads from the build.
 pub const ICON_NAMES: &[(&str, u16)] = &[
     ("ArrowsUpDown", 0x0023),
     ("Badge", 0x002a),
@@ -142,6 +173,9 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("BoostTier3", 0x0044),
     ("Bug", 0x004b),
     ("Calendar", 0x004d),
+    ("CheckmarkSmall", 0x006f),
+    ("ChevronSmallDown", 0x0075),
+    ("ChevronSmallUp", 0x0078),
     ("CircleInformation", 0x007b),
     ("Clock", 0x0088),
     ("Crown", 0x009c),
@@ -153,6 +187,7 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("Letters", 0x0175),
     ("Link", 0x0177),
     ("MagicWand", 0x0183),
+    ("MagnifyingGlass", 0x0184),
     ("NitroWheel", 0x01ab),
     ("Orbs", 0x01ad),
     ("PaintPalette", 0x01ae),
@@ -162,6 +197,7 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("Quests", 0x01ff),
     ("Save", 0x0217),
     ("Server", 0x0221),
+    ("Settings", 0x0223),
     ("Shield", 0x0229),
     ("ShieldUser", 0x022c),
     ("Sparkles", 0x023e),
@@ -169,10 +205,79 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("Star", 0x0250),
     ("StarShooting", 0x0252),
     ("Warning", 0x02a9),
+    ("XSmall", 0x02bb),
 ];
 
 pub fn icon_named(name: &str) -> Option<u16> {
     ICON_NAMES.iter().find(|(known, _)| *known == name).map(|&(_, id)| id)
+}
+
+/// The numbers [`ICON_NAMES`] have on this build, in its order
+static NUMBERS: OnceLock<Vec<Option<u16>>> = OnceLock::new();
+
+/// The number an icon measured as `measured` has on this build. None before [`set_icon_numbers`] or when this build has
+/// no icon by that name.
+pub fn icon_number(measured: u16) -> Option<u16> {
+    let index = ICON_NAMES.iter().position(|&(_, id)| id == measured)?;
+    *NUMBERS.get()?.get(index)?
+}
+
+pub fn set_icon_numbers(numbers: Vec<Option<u16>>) {
+    _ = NUMBERS.set(numbers);
+}
+
+/// The measured numbers, for the build they were measured on when its table can't be read
+pub fn measured_icon_numbers() -> Vec<Option<u16>> {
+    ICON_NAMES.iter().map(|&(_, id)| Some(id)).collect()
+}
+
+/// A real icon table has a few hundred names; a shorter run of name pointers is something else
+const MIN_ICONS: usize = 400;
+
+/// Each [`ICON_NAMES`] entry's number on this build, read from Discord's table of icon names: a run of pointers, one per
+/// name, the names sorted and stored back to back so one ends where the next begins
+pub fn icon_numbers(image: &Image<'_>) -> Result<Vec<Option<u16>>, String> {
+    let base = image.image_base;
+    let data: Vec<_> = image.sections.iter().filter(|section| section.is_constant_data()).collect();
+    let names_at = |value: u64| {
+        let rva = u32::try_from(value.checked_sub(base)?).ok()?;
+        data.iter().any(|section| section.contains(rva)).then_some(rva).filter(|&rva| image.read(rva, 1).is_some_and(|b| b[0].is_ascii_uppercase()))
+    };
+    for section in &data {
+        let words: Vec<u64> = section.data.as_chunks::<8>().0.iter().map(|word| u64::from_le_bytes(*word)).collect();
+        let mut from = 0;
+        for at in 0..=words.len() {
+            if at < words.len() && names_at(words[at]).is_some() {
+                continue;
+            }
+            if at - from >= MIN_ICONS
+                && let Some(numbers) = read_icon_table(image, &words[from..at])
+            {
+                return Ok(numbers);
+            }
+            from = at + 1;
+        }
+    }
+    Err("Discord's table of icon names wasn't found".into())
+}
+
+fn read_icon_table(image: &Image<'_>, pointers: &[u64]) -> Option<Vec<Option<u16>>> {
+    let starts: HashSet<u64> = pointers.iter().copied().collect();
+    let names: Vec<String> = pointers
+        .iter()
+        .map(|&pointer| {
+            let text = image.read(u32::try_from(pointer.checked_sub(image.image_base)?).ok()?, 64)?;
+            let length = (1..text.len()).find(|&at| starts.contains(&(pointer + at as u64)) || !text[at].is_ascii_alphanumeric()).unwrap_or(text.len());
+            Some(String::from_utf8_lossy(&text[..length]).into_owned())
+        })
+        .collect::<Option<_>>()?;
+    if !names.windows(2).all(|pair| pair[0] < pair[1]) {
+        return None;
+    }
+    let numbers: Vec<Option<u16>> =
+        ICON_NAMES.iter().map(|(name, _)| names.iter().position(|known| known == name).and_then(|at| u16::try_from(at).ok())).collect();
+    // Discord's icon table, if most of the page's icons are in it; one it dropped is left out of the page
+    numbers.iter().filter(|number| number.is_some()).count().ge(&(ICON_NAMES.len() / 2)).then_some(numbers)
 }
 
 /// Interactivity's hitbox behaviour. Discord's floating layers set 1 (BlockMouse) so nothing under them gets clicks.
@@ -237,16 +342,91 @@ pub mod style {
     pub const BORDER_COLOR: usize = 0x250;
 }
 
-/// Every entry's RVA, in `FUNCTIONS` order, once each checks out on `image`
-pub fn verify(image: &Image<'_>) -> Result<Vec<u32>, String> {
-    FUNCTIONS
+/// Whether `rva` holds `builder`'s code as measured
+pub fn holds(image: &Image<'_>, builder: &Builder, rva: u32) -> bool {
+    if let Some(function) = image.function_containing(rva).filter(|function| !function.guessed)
+        && (function.begin != rva || (function.end - function.begin) as usize != builder.len)
+    {
+        return false;
+    }
+    image.read(rva, builder.len).and_then(|code| shape::mask(code, rva)).is_some_and(|body| shape::hash(&body) == builder.hash)
+        && (builder.deep == 0 || shape::deep_hash(image, rva, builder.len) == Some(builder.deep))
+}
+
+/// Every builder's RVA, in `BUILDERS` order. `known` is where they were last found on this build, tried first with
+/// the measured addresses; the rest are searched for in one pass over the code.
+pub fn resolve(image: &Image<'_>, table: &[Builder], known: &[u32]) -> Result<Vec<u32>, String> {
+    let mut found: Vec<Option<u32>> = table
         .iter()
-        .map(|&(name, rva, check)| {
-            let ok = match check {
-                Check::Starts => image.function_containing(rva).is_some_and(|function| function.begin == rva && !function.guessed),
-                Check::Bytes(prefix) => image.read(rva, prefix.len()).is_some_and(|bytes| bytes == prefix),
-            };
-            if ok { Ok(rva) } else { Err(format!("{name} at {rva:#x} isn't what was measured")) }
-        })
-        .collect()
+        .enumerate()
+        .map(|(index, builder)| known.get(index).copied().into_iter().chain([builder.rva]).find(|&rva| holds(image, builder, rva)))
+        .collect();
+    let missing: Vec<usize> = (0..table.len()).filter(|&index| found[index].is_none()).collect();
+    search_into(image, table, &missing, &mut found)
+}
+
+/// Every builder searched for, wherever it was measured: what a new build goes through
+pub fn search(image: &Image<'_>, table: &[Builder]) -> Result<Vec<u32>, String> {
+    let mut found = vec![None; table.len()];
+    search_into(image, table, &(0..table.len()).collect::<Vec<_>>(), &mut found)
+}
+
+fn search_into(image: &Image<'_>, table: &[Builder], missing: &[usize], found: &mut [Option<u32>]) -> Result<Vec<u32>, String> {
+    if !missing.is_empty() {
+        let patterns: Vec<Pattern> = missing
+            .iter()
+            .map(|&index| match table[index].find {
+                Find::Start(text) | Find::CallIn(text, _) => Pattern::parse(text).map_err(|error| format!("{}: {error}", table[index].name)),
+            })
+            .collect::<Result<_, _>>()?;
+        let hits = image.find_code_all(&patterns);
+        let mut problems = Vec::new();
+        for (&index, sites) in missing.iter().zip(&hits) {
+            let builder = &table[index];
+            let mut targets: Vec<u32> = sites.iter().filter_map(|&site| target(image, builder.find, site)).collect();
+            targets.sort_unstable();
+            targets.dedup();
+            targets.retain(|&rva| holds(image, builder, rva));
+            match targets.as_slice() {
+                [] if sites.is_empty() => problems.push(format!("{} isn't in this build", builder.name)),
+                [] => problems.push(format!("{} changed", builder.name)),
+                // Copies of one generic, compiled once per crate, are as good as each other
+                [first, rest @ ..] if rest.iter().all(|&copy| shape::equivalent(image, *first, copy, COPY_DEPTH)) => found[index] = Some(*first),
+                _ => problems.push(format!("{} matched {} different functions", builder.name, targets.len())),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems.join(", "));
+        }
+    }
+    Ok(found.iter().flatten().copied().collect())
+}
+
+/// Where Discord itself sets a hitbox behaviour through `interactivity_of` (at `accessor`), so the field is still where
+/// the page writes it. `known` is the site found last time on this build.
+pub fn hitbox_site(image: &Image<'_>, accessor: u32, known: Option<u32>) -> Result<u32, String> {
+    let pattern = Pattern::parse(HITBOX_SITE).map_err(|error| error.to_string())?;
+    let calls_accessor = |site: u32| {
+        image.read(site, pattern.len()).is_some_and(|bytes| pattern.find_in(bytes) == [0]) && target(image, Find::CallIn("", 0), site) == Some(accessor)
+    };
+    if let Some(site) = known.filter(|&site| calls_accessor(site)) {
+        return Ok(site);
+    }
+    let sites = image.find_code_all(std::slice::from_ref(&pattern)).remove(0);
+    sites.into_iter().find(|&site| calls_accessor(site)).ok_or_else(|| "nothing sets a hitbox behaviour where the page does any more".to_owned())
+}
+
+/// How many calls down copies must match to count as the same function
+const COPY_DEPTH: u32 = 3;
+
+/// The function a match points at: the match itself, or the call in it
+fn target(image: &Image<'_>, find: Find, site: u32) -> Option<u32> {
+    match find {
+        Find::Start(_) => Some(site),
+        Find::CallIn(_, at) => {
+            let call = site.checked_add(u32::try_from(at).ok()?)?;
+            let rel = image.read(call + 1, 4)?;
+            (call + 5).checked_add_signed(i32::from_le_bytes([rel[0], rel[1], rel[2], rel[3]]))
+        }
+    }
 }

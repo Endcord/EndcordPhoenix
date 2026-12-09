@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::{Config, NAME, Paths, SettingsLocation, Status, tab, update, valid_plugin_id, write_atomic};
+use crate::{Config, NAME, Paths, SettingsLocation, Status, guard, tab, update, valid_plugin_id, write_atomic};
 
 /// Something a button opens: a folder or file in Explorer, or a page in the browser
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +247,8 @@ pub enum Action {
     CrashProbe,
     /// Delete the locator cache so the next start scans Discord again
     ClearCache,
+    /// Forget this build's crashes, so what they turned off comes back at the next start
+    TurnBackOn,
     /// Put these settings of a plugin back to their defaults
     Reset { plugin: String, keys: Vec<String> },
     /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates`
@@ -1286,7 +1288,9 @@ fn problem(status: Option<&Status>) -> Option<Line> {
     if status.state != "running" {
         return Some(line(status.problem.clone().unwrap_or_else(|| format!("Endcord is {}", status.state)), Tone::Bad));
     }
-    let off: Vec<&str> = status.hooks.iter().filter(|hook| !hook.active).map(|hook| hook.name.as_str()).collect();
+    // The crash guard's card explains the hooks it held back
+    let off: Vec<&str> =
+        status.hooks.iter().filter(|hook| !hook.active && hook.problem.as_deref() != Some(guard::TURNED_OFF)).map(|hook| hook.name.as_str()).collect();
     let failed = status.plugins.iter().filter(|plugin| plugin.error.is_some()).count();
     match (off.len(), failed) {
         (0, 0) => None,
@@ -1319,12 +1323,57 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Drop
     Dropdown { id, text, placeholder: false, open, options: found, searchable: true, search: Some((search, Action::Find(id))), more }
 }
 
+/// "A", "A and B", "A, B and C"
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The crash guard's card: what it keeps off on this build, what comes back after a relaunch, or a crash in Endcord's
+/// own code
+fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
+    let status = status?;
+    let fingerprint = &status.discord.fingerprint;
+    let saved = guard::Guard::load(paths);
+    let item = if !status.tripped.is_empty() {
+        if status.tripped.iter().any(|tripped| saved.strikes(fingerprint, &tripped.id) > 0) {
+            let names: Vec<&str> = status.tripped.iter().map(|tripped| tripped.name.as_str()).collect();
+            Item::Warning {
+                title: "Turned off after a crash".into(),
+                text: format!("{} crashed Discord on this build", listed(&names)),
+                button: Button { label: "Turn back on".into(), action: Action::TurnBackOn, primary: true },
+            }
+        } else {
+            Item::Warning {
+                title: "Turned back on".into(),
+                text: "Takes effect after a relaunch".into(),
+                button: Button { label: "Relaunch".into(), action: Action::Relaunch { plain: false }, primary: true },
+            }
+        }
+    } else if saved.strikes(fingerprint, guard::ENDCORD) > 0 {
+        Item::Warning {
+            title: "Crash in Endcord".into(),
+            text: "Discord crashed in Endcord's own code on this build. Nothing was turned off".into(),
+            button: button("Dismiss", Action::TurnBackOn),
+        }
+    } else {
+        return None;
+    };
+    let mut section = Section::new("");
+    section.items.push(item);
+    Some(Block::Section(section))
+}
+
 fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let config = Config::load(paths);
+    let status = Status::load(paths);
     let header = Header {
         title: NAME.into(),
         subtitle: format!("v{version}"),
-        status: problem(Status::load(paths).as_ref()),
+        status: problem(status.as_ref()),
         buttons: vec![button("Relaunch Discord", Action::Relaunch { plain: false })],
         filters: Vec::new(),
     };
@@ -1354,7 +1403,9 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     about.button("Endcord server", "Help, news and CustomProfile sharing", Button { label: "Join".into(), action: Action::Open(Place::Server), primary: true });
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
 
-    Page { header, blocks: vec![Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)] }
+    let mut blocks: Vec<Block> = guard_block(paths, status.as_ref()).into_iter().collect();
+    blocks.extend([Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)]);
+    Page { header, blocks }
 }
 
 /// The first letters of a name's words, lowercase: "Message Logger" is "ml"
@@ -1755,6 +1806,10 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(None),
         },
+        Action::TurnBackOn if on => {
+            let fingerprint = Status::load(paths).map(|status| status.discord.fingerprint).filter(|fingerprint| !fingerprint.is_empty());
+            guard::turn_back_on(paths, fingerprint.as_deref()).map(|_| None)
+        }
         Action::Open(place) if on => place.target(paths).map(|target| Some(Effect::Open(target))),
         Action::Relaunch { plain } if on => Ok(Some(Effect::Relaunch { plain: *plain })),
         Action::Reload if on => Ok(Some(Effect::Reload)),
@@ -1858,6 +1913,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         Action::Choice { .. }
         | Action::Location(_)
         | Action::ClearCache
+        | Action::TurnBackOn
         | Action::Open(_)
         | Action::Relaunch { .. }
         | Action::Reload
@@ -2124,7 +2180,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::BUILTIN;
+    use crate::{BUILTIN, DiscordBuild, HookStatus};
 
     fn scratch(name: &str) -> Paths {
         let root = std::env::temp_dir().join(format!("endcord-page-{name}-{}", std::process::id()));
@@ -2411,6 +2467,58 @@ mod tests {
         status.save(&paths).unwrap();
         let page = build(&paths, "overview", &silent_typing(), "0.1.0", &View::default());
         assert_eq!(page.header.status, Some(line("unknown build", Tone::Bad)));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_crash_card_names_what_is_off_and_turns_it_back_on() {
+        let paths = scratch("guard");
+        let tripped = |id: &str, name: &str| guard::Tripped { id: id.into(), name: name.into() };
+        let status = Status {
+            state: "running".into(),
+            discord: DiscordBuild { fingerprint: "build-a".into(), ..DiscordBuild::default() },
+            hooks: vec![HookStatus { name: "client.send_message".into(), active: false, problem: Some(guard::TURNED_OFF.into()) }],
+            tripped: vec![tripped("settings-page", "Settings page"), tripped("messages", "Message hooks")],
+            ..Status::default()
+        };
+        status.save(&paths).unwrap();
+        let crash = |feature: &str, fingerprint: &str| guard::Crash { feature: feature.into(), fingerprint: fingerprint.into(), ..guard::Crash::default() };
+        let mut saved = guard::Guard::default();
+        saved.fold(crash("settings-page", "build-a"));
+        saved.fold(crash("messages", "build-a"));
+        saved.fold(crash("typing", "build-b"));
+        saved.save(&paths).unwrap();
+        let card = |paths: &Paths| {
+            let page = build(paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+            match page.blocks.first() {
+                Some(Block::Section(section)) if section.title.is_empty() => Some((page.header.status.clone(), section.items[0].clone())),
+                _ => None,
+            }
+        };
+
+        let (header, Item::Warning { title, text, button }) = card(&paths).expect("a card on top") else { panic!("a warning card") };
+        assert_eq!(header, None, "the card explains the hooks it held back");
+        assert_eq!(title, "Turned off after a crash");
+        assert_eq!(text, "Settings page and Message hooks crashed Discord on this build");
+        assert_eq!((button.label.as_str(), button.action), ("Turn back on", Action::TurnBackOn));
+
+        assert_eq!(act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap(), None);
+        let left = guard::Guard::load(&paths);
+        assert!(left.tripped("build-a").is_empty());
+        assert_eq!(left.tripped("build-b"), ["typing"], "only this build's crashes are forgotten");
+        let (_, Item::Warning { title, text, button }) = card(&paths).unwrap() else { panic!() };
+        assert_eq!((title.as_str(), text.as_str()), ("Turned back on", "Takes effect after a relaunch"));
+        assert_eq!(button.action, Action::Relaunch { plain: false });
+
+        // Endcord's own code crashed: shown, though nothing went off
+        Status { tripped: Vec::new(), ..status }.save(&paths).unwrap();
+        let mut saved = left;
+        saved.fold(crash(guard::ENDCORD, "build-a"));
+        saved.save(&paths).unwrap();
+        let (_, Item::Warning { title, button, .. }) = card(&paths).unwrap() else { panic!() };
+        assert_eq!((title.as_str(), button.label.as_str(), button.action), ("Crash in Endcord", "Dismiss", Action::TurnBackOn));
+        act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap();
+        assert_eq!(card(&paths), None);
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -2898,5 +3006,7 @@ mod tests {
     fn ids_read_well() {
         assert_eq!(prettify("message-logger"), "Message Logger");
         assert_eq!(prettify("show_all"), "Show All");
+        assert_eq!(listed(&["Pets"]), "Pets");
+        assert_eq!(listed(&["Pets", "Pictures", "Typing indicator"]), "Pets, Pictures and Typing indicator");
     }
 }

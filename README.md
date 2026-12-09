@@ -86,9 +86,13 @@ Every control writes a file under `%APPDATA%\EndcordPhoenix` and the loader appl
 those files by hand works the same.
 
 Where the rows go is worked out from the shape of each build's code (`crates/loader/src/settings_map.rs`) and cached,
-so a new Phoenix build is mapped again without new addresses. The pages themselves are drawn with builders measured on
-one build. On a build they don't know, a click on a row opens Endcord's folder instead. `ENDCORD_SIDEBAR=0` leaves the
-sidebar alone, and `ENDCORD_NATIVE_PAGE=0` keeps the pages out.
+so a new Phoenix build is mapped again without new addresses. The pages draw with 29 of Discord's own UI functions,
+found on each build by their code and used only if that code is still exactly what was measured, addresses aside. If
+one changed, the rows open Endcord's folder instead of drawing with it. `ENDCORD_SIDEBAR=0` leaves the sidebar alone,
+and `ENDCORD_NATIVE_PAGE=0` keeps the pages out.
+
+If Discord crashes inside one of Endcord's hooks, that hook stays off on that Discord build from the next start, and
+the Endcord page says so with a button to turn it back on. A new Endcord version tries it again.
 
 ## Releases and updates
 

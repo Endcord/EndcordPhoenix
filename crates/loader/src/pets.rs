@@ -24,6 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::gif::{self, Picture};
+use crate::guard::{self, Feature};
 use crate::settings::{log_info, log_warn};
 
 /// A pet's size in page pixels
@@ -73,6 +74,10 @@ pub fn set_cache(folder: PathBuf) {
 
 /// `spec` is the JSON given to `ui.pet`. Returns the pet's number, or 0 if it isn't a pet.
 pub fn add(spec: &str) -> u32 {
+    if guard::tripped(Feature::Pets) {
+        log_warn("pets: off on this Discord build after a crash");
+        return 0;
+    }
     let spec: Spec = match serde_json::from_str(spec) {
         Ok(spec) => spec,
         Err(error) => {
@@ -95,7 +100,10 @@ pub fn remove(number: u32) {
 fn send(command: Command) {
     let commands = COMMANDS.get_or_init(|| {
         let (sender, receiver) = channel();
-        _ = std::thread::Builder::new().name("endcord-pets".into()).spawn(move || run(receiver));
+        _ = std::thread::Builder::new().name("endcord-pets".into()).spawn(move || {
+            let _scope = guard::enter(Feature::Pets);
+            run(receiver)
+        });
         Mutex::new(sender)
     });
     if let Ok(commands) = commands.lock() {

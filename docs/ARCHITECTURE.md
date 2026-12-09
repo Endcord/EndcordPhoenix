@@ -35,6 +35,8 @@ Everything lives under `%APPDATA%\EndcordPhoenix`:
 | `settings/<id>.json` | Each plugin's options |
 | `storage/` | Data plugins keep |
 | `status.json` | What the loader found, hooked and runs |
+| `crash.json` | A fault inside one of Endcord's hooks, written as it happens and read at the next start |
+| `guard.json` | Crashes per Discord build. A hook that crashed stays off on that build until the Endcord page or `endcord-launch --reset-guard` turns it back on |
 | `logs/endcord.log` | The log |
 | `updates/` | The last update check, and a staged update that `endcord-launch` puts in place before it starts Discord |
 | `cache/` | Per-build maps of Discord's code, and oneko's sprite sheet |
@@ -147,5 +149,28 @@ Nothing in the loader may take Discord down. `endcord_init` and the frame detour
 running the original unchanged, and the watcher thread catches its own panics. If any locator in the manifest fails to
 resolve to exactly one function, the loader hooks nothing, writes why to `status.json`, and Discord runs as if Endcord
 weren't there. A build Endcord doesn't recognise gets a plain Discord, never a half-hooked one.
+
+### Surviving Discord updates
+
+Nothing is found by a fixed address. The gateway hook comes from the manifest's locators, the sidebar from
+`settings_map`, the message, voice, profile and picture hooks from `serde_hooks`, and typing and Member Since from their
+own call sites. Each result is cached per build with its first bytes and checked again on the next start.
+
+The settings pages call Discord's UI functions directly, with struct sizes and field offsets measured by hand, so they
+are held to a stricter rule (`native_map.rs`, `shape.rs`). Each function is compared with what was measured, its whole
+body with the linker's addresses masked out. Any change to an instruction, a constant or a field offset is a different
+function, and the page stays off rather than call it. A function is found on a new build from a unique prefix of its own
+code, or, for small functions Discord compiles many copies of, from a unique call to it. The layouts the page writes into
+without calling anything are pinned the same way: `StyleRefinement`'s Debug impl reads every style field, and Discord's
+own floating layers set the hitbox flag right after `interactivity_of`. Icon numbers come from Discord's table of icon
+names. `cargo run --release -p endcord-loader --example native_shapes` measures all of it again.
+
+### Crash guard
+
+Each detour runs in a scope naming its feature (`guard.rs`). A vectored exception handler notes an access violation or
+illegal instruction inside a scope, or anywhere in `endcord.dll`, to `crash.json` without allocating, and lets the crash
+go on. The next start counts it in `guard.json` and leaves that feature off on that Discord build, until the Endcord
+page's Turn back on, `endcord-launch --reset-guard`, or a newer Endcord. Calls into Discord's original functions with
+plain data (JSON, text, numbers) run outside the scope, so a crash of Discord's own doesn't turn a feature off.
 
 What's done and what comes next is in [ROADMAP.md](ROADMAP.md).

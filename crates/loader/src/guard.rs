@@ -1,0 +1,540 @@
+//! The crash guard. Every detour, and every callback Discord or Windows makes into Endcord, runs in a [`Scope`] naming
+//! its [`Feature`]. A vectored handler notes a fault inside one, or anywhere in this DLL, in `crash.json` before Windows
+//! ends the process. The next start leaves that feature off on that Discord build (`endcord_common::guard`).
+
+use std::cell::Cell;
+use std::fmt;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+use endcord_common::HookStatus;
+use endcord_common::guard::TURNED_OFF;
+
+/// What a fault turns off. Each lists the code that runs in its scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// `windows::on_frame`
+    Gateway,
+    /// `settings::{filter_detour, sections_detour, section_view_detour, section_load_detour}`
+    SettingsRows,
+    /// `native_page::{selected_detour, draw, on_switch, on_button}`
+    SettingsPage,
+    /// `native_page::key_hook`
+    Keys,
+    /// `serde_hooks::{message_detour, attachment_detour}`
+    Messages,
+    /// `serde_hooks::voice_detour`
+    Voice,
+    /// `serde_hooks::profile_detour`
+    Profiles,
+    /// `member_since::format_detour`
+    MemberSince,
+    /// `serde_hooks::media_detour`
+    Pictures,
+    /// `typing::typing_detour`
+    Typing,
+    /// `actions::noticed`, called by the stubs in front of the watched functions
+    Actions,
+    /// The pets thread
+    Pets,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 12] = [
+        Feature::Gateway,
+        Feature::SettingsRows,
+        Feature::SettingsPage,
+        Feature::Keys,
+        Feature::Messages,
+        Feature::Voice,
+        Feature::Profiles,
+        Feature::MemberSince,
+        Feature::Pictures,
+        Feature::Typing,
+        Feature::Actions,
+        Feature::Pets,
+    ];
+
+    /// `guard.json` keeps strikes by it, so it never changes
+    pub fn id(self) -> &'static str {
+        match self {
+            Feature::Gateway => "gateway",
+            Feature::SettingsRows => "settings-rows",
+            Feature::SettingsPage => "settings-page",
+            Feature::Keys => "keys",
+            Feature::Messages => "messages",
+            Feature::Voice => "voice",
+            Feature::Profiles => "profiles",
+            Feature::MemberSince => "member-since",
+            Feature::Pictures => "pictures",
+            Feature::Typing => "typing",
+            Feature::Actions => "actions",
+            Feature::Pets => "pets",
+        }
+    }
+
+    /// For the Endcord page
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Gateway => "Gateway events",
+            Feature::SettingsRows => "Settings sidebar",
+            Feature::SettingsPage => "Settings page",
+            Feature::Keys => "Keyboard shortcuts",
+            Feature::Messages => "Message hooks",
+            Feature::Voice => "Voice state",
+            Feature::Profiles => "Profile hooks",
+            Feature::MemberSince => "Member Since date",
+            Feature::Pictures => "Pictures",
+            Feature::Typing => "Typing indicator",
+            Feature::Actions => "Action notices",
+            Feature::Pets => "Pets",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|feature| feature.id() == id)
+    }
+
+    fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
+/// Features off on this build, one bit each
+static TRIPPED: AtomicU32 = AtomicU32::new(0);
+
+pub fn tripped(feature: Feature) -> bool {
+    TRIPPED.load(Ordering::Relaxed) & feature.bit() != 0
+}
+
+/// True when `feature` is off after a crash, once `hook` is listed as turned off
+pub fn held_back(feature: Feature, hook: &str, statuses: &mut Vec<HookStatus>) -> bool {
+    if !tripped(feature) {
+        return false;
+    }
+    statuses.push(HookStatus { name: hook.into(), active: false, problem: Some(TURNED_OFF.into()) });
+    true
+}
+
+/// Set on a thread once the handler noted a fault on it
+const FAULTED: u8 = 0x80;
+
+thread_local! {
+    /// The running feature's place in [`Feature::ALL`] plus one, 0 for none, with [`FAULTED`]
+    static CURRENT: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Code runs as its feature until this drops, then as whatever ran before
+#[must_use]
+pub struct Scope(u8);
+
+pub fn enter(feature: Feature) -> Scope {
+    Scope(CURRENT.replace(feature as u8 + 1))
+}
+
+/// Runs Discord's own function from inside a detour, as no feature: a fault in Discord's code handed only plain data
+/// (JSON, text, numbers) is Discord's, and shouldn't turn the feature off
+pub fn discord<T>(call: impl FnOnce() -> T) -> T {
+    let _restore = Scope(CURRENT.replace(CURRENT.get() & FAULTED));
+    call()
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        CURRENT.set(self.0);
+    }
+}
+
+/// The feature running on this thread
+pub fn running() -> Option<Feature> {
+    CURRENT.try_with(Cell::get).ok().and_then(feature_of)
+}
+
+fn feature_of(state: u8) -> Option<Feature> {
+    Feature::ALL.get(usize::from(state & !FAULTED).checked_sub(1)?).copied()
+}
+
+/// A loaded module's address range, set once
+struct Span {
+    base: AtomicUsize,
+    size: AtomicUsize,
+}
+
+impl Span {
+    const fn new() -> Self {
+        Self { base: AtomicUsize::new(0), size: AtomicUsize::new(0) }
+    }
+
+    fn set(&self, base: usize, size: usize) {
+        self.size.store(size, Ordering::Relaxed);
+        self.base.store(base, Ordering::Relaxed);
+    }
+
+    fn offset(&self, address: usize) -> Option<usize> {
+        let base = self.base.load(Ordering::Relaxed);
+        let offset = address.checked_sub(base)?;
+        (base != 0 && offset < self.size.load(Ordering::Relaxed)).then_some(offset)
+    }
+}
+
+static DISCORD: Span = Span::new();
+static OURS: Span = Span::new();
+
+/// Where an address is
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Discord(usize),
+    Endcord(usize),
+    Elsewhere(usize),
+}
+
+impl Place {
+    pub fn of(address: usize) -> Self {
+        if let Some(offset) = DISCORD.offset(address) {
+            Place::Discord(offset)
+        } else if let Some(offset) = OURS.offset(address) {
+            Place::Endcord(offset)
+        } else {
+            Place::Elsewhere(address)
+        }
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Place::Discord(offset) => write!(f, "Discord.exe+{offset:#x}"),
+            Place::Endcord(offset) => write!(f, "endcord.dll+{offset:#x}"),
+            Place::Elsewhere(address) => write!(f, "{address:#x}"),
+        }
+    }
+}
+
+/// Formats into a fixed buffer, so the exception handler never allocates
+struct Cursor<'a> {
+    out: &'a mut [u8],
+    at: usize,
+}
+
+impl fmt::Write for Cursor<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.at + text.len();
+        self.out.get_mut(self.at..end).ok_or(fmt::Error)?.copy_from_slice(text.as_bytes());
+        self.at = end;
+        Ok(())
+    }
+}
+
+/// `crash.json`'s text in `out`, or None when it doesn't fit
+fn write_note(out: &mut [u8], feature: &str, code: u32, place: Place, fingerprint: &str, time: u64, pid: u32) -> Option<usize> {
+    let mut cursor = Cursor { out, at: 0 };
+    fmt::Write::write_fmt(
+        &mut cursor,
+        format_args!(
+            r#"{{"feature":"{feature}","code":"{code:#010x}","address":"{place}","fingerprint":"{fingerprint}","version":"{}","time":{time},"pid":{pid}}}"#,
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .ok()?;
+    Some(cursor.at)
+}
+
+#[cfg(windows)]
+pub use handler::{clean_exit, start};
+
+#[cfg(windows)]
+mod handler {
+    use std::cell::{Cell, UnsafeCell};
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use endcord_common::Paths;
+    use endcord_common::guard::{ENDCORD, Tripped};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_PRIV_INSTRUCTION, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, DeleteFileW, FILE_ATTRIBUTE_NORMAL, WriteFile};
+    use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW, GetModuleHandleW,
+    };
+
+    use super::{CURRENT, DISCORD, FAULTED, Feature, OURS, Place, TRIPPED, feature_of, write_note};
+    use crate::log::Log;
+
+    /// `crash.json`, nul-terminated
+    static PATH: OnceLock<Vec<u16>> = OnceLock::new();
+    static FINGERPRINT: OnceLock<String> = OnceLock::new();
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    /// Held while a note is written, so a fault inside the handler or on another thread can't interleave
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    /// The last fault noted, so one that repeats at the same place is written once
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    /// Unix seconds of this run's last note, 0 for none
+    static NOTED_AT: AtomicU64 = AtomicU64::new(0);
+    /// A crash handler may end the process with ExitProcess too, so a note this fresh is kept at exit
+    const FRESH_SECONDS: u64 = 10;
+
+    struct Note(UnsafeCell<[u8; 512]>);
+    // SAFETY: only used while `BUSY` is held.
+    unsafe impl Sync for Note {}
+    static NOTE: Note = Note(UnsafeCell::new([0; 512]));
+
+    fn unix_seconds() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+    }
+
+    /// Folds the last run's crash into `guard.json`, keeps off what it lists for this build and arms the handler.
+    /// Returns what stays off, for the status.
+    pub fn start(paths: &Paths, fingerprint: &str, log: &Log) -> Vec<Tripped> {
+        let (mut saved, crash) = endcord_common::guard::fold_crash(paths);
+        if saved.forget_other_version(fingerprint, env!("CARGO_PKG_VERSION")) {
+            _ = saved.save(paths);
+            log.info("crash guard: this Endcord version retries what an older one turned off");
+        }
+        if let Some(crash) = crash {
+            log.error(&format!(
+                "crash guard: the last run crashed in {} at {} (exception {}, build {})",
+                crash.feature, crash.address, crash.code, crash.fingerprint
+            ));
+        }
+        let ours = saved.strikes(fingerprint, ENDCORD);
+        if ours > 0 {
+            log.warn(&format!("crash guard: Discord crashed in Endcord's own code {ours} time(s) on this build"));
+        }
+        let mut off = Vec::new();
+        for id in saved.tripped(fingerprint) {
+            let Some(feature) = Feature::from_id(&id) else { continue };
+            TRIPPED.fetch_or(feature.bit(), Ordering::Relaxed);
+            log.warn(&format!("crash guard: {id} stays off on this build after a crash, until the Endcord page turns it back on"));
+            off.push(Tripped { id, name: feature.name().into() });
+        }
+        arm(paths, fingerprint);
+        off
+    }
+
+    /// The size of the image loaded at `base`, from its PE header
+    ///
+    /// # Safety
+    /// `base` is a loaded module.
+    unsafe fn image_size(base: usize) -> usize {
+        let pe = unsafe { std::ptr::read_unaligned((base + 0x3c) as *const u32) } as usize;
+        unsafe { std::ptr::read_unaligned((base + pe + 0x50) as *const u32) as usize }
+    }
+
+    /// Notes where Discord and this DLL sit and registers the handler, once
+    fn arm(paths: &Paths, fingerprint: &str) {
+        if ARMED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let discord = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        if discord != 0 {
+            DISCORD.set(discord, unsafe { image_size(discord) });
+        }
+        let mut ours = std::ptr::null_mut();
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        if unsafe { GetModuleHandleExW(flags, arm as *const () as *const u16, &mut ours) } != 0 {
+            OURS.set(ours as usize, unsafe { image_size(ours as usize) });
+        }
+        _ = PATH.set(paths.crash().as_os_str().encode_wide().chain(Some(0)).collect());
+        // Written into the note's JSON as it is
+        _ = FINGERPRINT.set(fingerprint.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
+        unsafe { AddVectoredExceptionHandler(1, Some(on_exception)) };
+    }
+
+    /// Always on. Never handles anything.
+    unsafe extern "system" fn on_exception(pointers: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: Windows passes the exception being dispatched.
+        if let Some(record) = unsafe { pointers.as_ref().and_then(|pointers| pointers.ExceptionRecord.as_ref()) } {
+            note(record.ExceptionCode, record.ExceptionAddress as usize);
+        }
+        EXCEPTION_CONTINUE_SEARCH
+    }
+
+    /// Writes `crash.json` for a fault inside a feature or in this DLL, without allocating
+    fn note(code: i32, address: usize) {
+        if !matches!(code, EXCEPTION_ACCESS_VIOLATION | EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_PRIV_INSTRUCTION | EXCEPTION_INT_DIVIDE_BY_ZERO) {
+            return;
+        }
+        let state = CURRENT.try_with(Cell::get).unwrap_or(0);
+        let place = Place::of(address);
+        let feature = match (feature_of(state), place) {
+            (Some(feature), _) => feature.id(),
+            (None, Place::Endcord(_)) => ENDCORD,
+            _ => return,
+        };
+        let Some(path) = PATH.get() else { return };
+        if BUSY.swap(true, Ordering::Acquire) {
+            return;
+        }
+        let key = [address as u64, u64::from(code as u32), u64::from(state & !FAULTED)].into_iter().fold(0u64, |key, part| key.wrapping_mul(31) ^ part);
+        if LAST.swap(key, Ordering::Relaxed) != key {
+            let time = unix_seconds();
+            // SAFETY: `BUSY` is held.
+            let out = unsafe { &mut *NOTE.0.get() };
+            let fingerprint = FINGERPRINT.get().map_or("", String::as_str);
+            if let Some(length) = write_note(out, feature, code as u32, place, fingerprint, time, std::process::id()) {
+                write_file(path, &out[..length]);
+                NOTED_AT.store(time.max(1), Ordering::Relaxed);
+            }
+        }
+        _ = CURRENT.try_with(|current| current.set(current.get() | FAULTED));
+        BUSY.store(false, Ordering::Release);
+    }
+
+    fn write_file(path: &[u16], bytes: &[u8]) {
+        // SAFETY: `path` ends in a nul, and the handle is closed before returning.
+        unsafe {
+            let file = CreateFileW(path.as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut());
+            if file == INVALID_HANDLE_VALUE {
+                return;
+            }
+            let mut written = 0;
+            WriteFile(file, bytes.as_ptr(), bytes.len() as u32, &mut written, std::ptr::null_mut());
+            CloseHandle(file);
+        }
+    }
+
+    /// At a normal exit a noted fault was handled, so its note goes. Kept when this thread is the one that faulted or
+    /// the fault was moments ago.
+    pub fn clean_exit() {
+        let noted = NOTED_AT.load(Ordering::Relaxed);
+        let faulted = CURRENT.try_with(Cell::get).is_ok_and(|state| state & FAULTED != 0);
+        if noted == 0 || faulted || unix_seconds().saturating_sub(noted) < FRESH_SECONDS {
+            return;
+        }
+        if let Some(path) = PATH.get() {
+            unsafe { DeleteFileW(path.as_ptr()) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use endcord_common::guard::{Crash, ENDCORD};
+
+    use super::*;
+
+    /// Entry points and exception handlers, which belong to no feature
+    const OUTSIDE: [&str; 4] = ["endcord_init", "DllMain", "crash_probe", "visit"];
+
+    /// The name a line defines as an `extern "…" fn`, not a function pointer type
+    fn extern_fn(line: &str) -> Option<&str> {
+        let line = line.trim_start();
+        if line.starts_with("type ") || line.starts_with("//") {
+            return None;
+        }
+        let (_, after) = line.split_once("extern \"")?;
+        let (_, name) = after.split_once("\" fn ")?;
+        name.split(['(', '<']).next()
+    }
+
+    fn sources() -> Vec<(String, String)> {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found: Vec<(String, String)> = std::fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "rs") && path.file_name().is_some_and(|name| name != "guard.rs"))
+            .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()))
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn every_detour_and_callback_runs_in_a_feature() {
+        let mut seen = Vec::new();
+        for (file, source) in sources() {
+            let lines: Vec<&str> = source.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                let Some(name) = extern_fn(line) else { continue };
+                seen.push(name.to_owned());
+                if OUTSIDE.contains(&name) {
+                    continue;
+                }
+                let mut body = lines[at..].iter().take_while(|line| **line != "}");
+                assert!(body.any(|line| line.contains("guard::enter(Feature::")), "{file}: {name} runs outside any feature");
+            }
+        }
+        for name in ["on_frame", "section_view_detour", "selected_detour", "on_button", "key_hook", "message_detour", "format_detour", "noticed"] {
+            assert!(seen.iter().any(|seen| seen == name), "the scan finds {name}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn every_feature_has_code_in_its_scope() {
+        let all: String = sources().into_iter().map(|(_, source)| source).collect();
+        for feature in Feature::ALL {
+            assert!(all.contains(&format!("guard::enter(Feature::{feature:?})")), "nothing runs as {feature:?}");
+        }
+    }
+
+    #[test]
+    fn ids_are_distinct_and_read_back() {
+        for (index, feature) in Feature::ALL.into_iter().enumerate() {
+            assert_eq!(feature as usize, index, "ALL is in declaration order");
+            assert_eq!(Feature::from_id(feature.id()), Some(feature));
+            assert!(feature.id().bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && feature.id() != ENDCORD);
+            assert!(feature.name().starts_with(|c: char| c.is_ascii_uppercase()) && !feature.name().ends_with('.'));
+        }
+        assert_eq!(Feature::from_id(ENDCORD), None);
+    }
+
+    #[test]
+    fn scopes_nest_and_put_back_what_ran_before() {
+        assert_eq!(running(), None);
+        {
+            let _outer = enter(Feature::SettingsRows);
+            {
+                let _inner = enter(Feature::SettingsPage);
+                assert_eq!(running(), Some(Feature::SettingsPage));
+            }
+            assert_eq!(running(), Some(Feature::SettingsRows));
+        }
+        assert_eq!(running(), None);
+        assert_eq!(feature_of(FAULTED | (Feature::Pets as u8 + 1)), Some(Feature::Pets), "a noted fault keeps the feature");
+    }
+
+    #[test]
+    fn discords_own_code_runs_as_no_feature() {
+        let _scope = enter(Feature::Gateway);
+        assert_eq!(discord(running), None);
+        assert_eq!(running(), Some(Feature::Gateway), "the feature is back once Discord's function returns");
+    }
+
+    #[test]
+    fn the_note_is_the_json_the_next_start_reads() {
+        let mut out = [0u8; 512];
+        let length = write_note(&mut out, "pictures", 0xc000_0005, Place::Discord(0x1a2b), "6745b2c1-04d1e000-00000000", 1_765_300_000, 4242).unwrap();
+        let crash: Crash = serde_json::from_slice(&out[..length]).unwrap();
+        assert_eq!(
+            crash,
+            Crash {
+                feature: "pictures".into(),
+                code: "0xc0000005".into(),
+                address: "Discord.exe+0x1a2b".into(),
+                fingerprint: "6745b2c1-04d1e000-00000000".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                time: 1_765_300_000,
+                pid: 4242,
+            }
+        );
+        assert_eq!(write_note(&mut [0u8; 32], "pictures", 0, Place::Elsewhere(0), "", 0, 0), None, "too long for the buffer");
+        assert_eq!(Place::Endcord(0x10).to_string(), "endcord.dll+0x10");
+        assert_eq!(Place::Elsewhere(0x7ff6_0000_0000).to_string(), "0x7ff600000000");
+    }
+
+    #[test]
+    fn a_tripped_feature_lists_its_hook_as_turned_off() {
+        let mut statuses = Vec::new();
+        assert!(!held_back(Feature::Voice, "gateway.voice_state", &mut statuses));
+        assert!(statuses.is_empty());
+        TRIPPED.fetch_or(Feature::Voice.bit(), Ordering::Relaxed);
+        assert!(held_back(Feature::Voice, "gateway.voice_state", &mut statuses));
+        assert_eq!(statuses[0].problem.as_deref(), Some(TURNED_OFF));
+        TRIPPED.fetch_and(!Feature::Voice.bit(), Ordering::Relaxed);
+    }
+}

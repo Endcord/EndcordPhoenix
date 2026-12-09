@@ -8,6 +8,8 @@
 //!   settings\<id>.json   each plugin's settings                     (both write)
 //!   storage\<id>.json    each plugin's own data                     (loader writes)
 //!   status.json          what the loader found, hooked and runs     (loader writes, launcher prints)
+//!   crash.json           a fault inside a feature, until next start (loader writes, loader reads)
+//!   guard.json           crash strikes per Discord build            (loader writes, Endcord page and launcher clear)
 //!   logs\endcord.log     the loader's log                           (loader writes)
 //!   cache\               locator results per Discord build          (loader)
 //!   updates\             the last update check and a staged update  (launcher)
@@ -20,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod guard;
 pub mod page;
 pub mod tab;
 pub mod update;
@@ -89,6 +92,14 @@ impl Paths {
 
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
+    }
+
+    pub fn crash(&self) -> PathBuf {
+        self.root.join("crash.json")
+    }
+
+    pub fn guard(&self) -> PathBuf {
+        self.root.join("guard.json")
     }
 }
 
@@ -306,6 +317,8 @@ pub struct Status {
     pub hooks: Vec<HookStatus>,
     pub plugins: Vec<PluginStatus>,
     pub counters: Counters,
+    /// What the crash guard keeps off on this build
+    pub tripped: Vec<guard::Tripped>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

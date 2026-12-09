@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+use crate::guard::{self, Feature, Place};
 use crate::log::Log;
 use crate::scan::LazyIndex;
 use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
@@ -65,8 +66,6 @@ const PREFERRED_FIRST_ID: u8 = 0x20;
 /// The icon-flag table copy covers ids below this
 const FLAG_COUNT: usize = 0x40;
 
-/// Largest span that counts as inside the image
-const IMAGE_LIMIT: usize = 0x4000_0000;
 /// How far a near allocation may sit from the image, so a rip-relative displacement to it still fits in an i32
 const REACH: usize = 0x7000_0000;
 /// A click opens the folder at most this often, in milliseconds
@@ -75,7 +74,6 @@ const OPEN_DEBOUNCE: u64 = 800;
 /// Detours forward all six argument words to the original
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
-static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static LOG: OnceLock<Arc<Log>> = OnceLock::new();
 static PATHS: OnceLock<Paths> = OnceLock::new();
 /// Set once the group is listed, so the per-id hooks only act then
@@ -145,12 +143,11 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     let image = index.image();
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
-    IMAGE_BASE.store(image.image_base as usize, Ordering::Relaxed);
     if std::env::var_os(CRASH_VARIABLE).is_some() || Config::load(paths).crash_probe {
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
         log.info("settings: the crash probe is on");
     }
-    if std::env::var_os(SIDEBAR_VARIABLE).is_some_and(|value| value == "0") {
+    if std::env::var_os(SIDEBAR_VARIABLE).is_some_and(|value| value == "0") || guard::held_back(Feature::SettingsRows, "settings.sidebar", statuses) {
         return;
     }
 
@@ -201,7 +198,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     }
     unsafe { install_flags(image, &map, log) };
 
-    if native_requested() {
+    if native_requested() && !guard::held_back(Feature::SettingsPage, "settings.native_page", statuses) {
         let ready = unsafe { crate::native_page::prepare(image, fingerprint, &map, first, paths, log) };
         if let Err(problem) = &ready {
             log.warn(&format!("settings: the in-Discord page is off, the rows open Endcord's folder: {problem}"));
@@ -349,6 +346,7 @@ unsafe fn hook(
 /// The per-id filter decides whether the sidebar lists an id. Ours go by [`listed`], the rest get Discord's answer. The
 /// second argument points at the id byte.
 unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+    let _scope = guard::enter(Feature::SettingsRows);
     if GROUP_ON.load(Ordering::Relaxed)
         && byte != 0
         && let Some(index) = entry_index(unsafe { *(byte as *const u8) })
@@ -362,6 +360,7 @@ unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize,
 /// The section label lookup. Ours get our label in the return slot. Discord's keep their answer, whose constant tag
 /// is saved so ours can copy it.
 unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+    let _scope = guard::enter(Feature::SettingsRows);
     if GROUP_ON.load(Ordering::Relaxed)
         && out != 0
         && let Some(index) = entry_index((id & 0xff) as u8)
@@ -406,6 +405,7 @@ fn section_slot(state: usize) -> Option<*mut u8> {
 /// Draws our page while it's open, and the previous section should one of our ids ever be selected. Discord's view
 /// otherwise.
 unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+    let _scope = guard::enter(Feature::SettingsRows);
     let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
         return unsafe { original(out, state, c, d, e, f) };
@@ -433,6 +433,7 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
 /// The load path runs right after a click stores the new section. For our ids it puts the previous section back before
 /// Discord loads anything, so no code sees an id it doesn't know, then opens our page. A real section closes ours.
 unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+    let _scope = guard::enter(Feature::SettingsRows);
     let original: Call = unsafe { std::mem::transmute(SECTION_LOAD_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
         return unsafe { original(state, b, c, d, e, f) };
@@ -916,19 +917,14 @@ unsafe extern "system" fn crash_probe(pointers: *mut EXCEPTION_POINTERS) -> i32 
         && let Some(record) = unsafe { pointers.ExceptionRecord.as_ref() }
         && let Some(context) = unsafe { pointers.ContextRecord.as_ref() }
     {
-        let base = IMAGE_BASE.load(Ordering::Relaxed) as u64;
-        let inside = |address: u64| {
-            if address >= base && address - base < IMAGE_LIMIT as u64 { format!("module+{:#x}", address - base) } else { "outside".to_owned() }
-        };
         let return_address = if unsafe { readable(context.Rsp as usize, 8) } { unsafe { std::ptr::read_unaligned(context.Rsp as *const u64) } } else { 0 };
         let access = if record.NumberParameters > 1 { record.ExceptionInformation[1] as u64 } else { 0 };
         log.error(&format!(
-            "crash probe: exception {:#x} at {:#x} ({}), access {access:#x}, return {:#x} ({})",
+            "crash probe: exception {:#x} at {} in {}, access {access:#x}, return {}",
             record.ExceptionCode as u32,
-            context.Rip,
-            inside(context.Rip),
-            return_address,
-            inside(return_address),
+            Place::of(context.Rip as usize),
+            guard::running().map_or("no feature", Feature::id),
+            Place::of(return_address as usize),
         ));
     }
     0
