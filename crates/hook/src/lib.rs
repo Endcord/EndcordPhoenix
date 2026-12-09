@@ -1,8 +1,8 @@
-//! x86-64 inline hooks for Windows, Linux, Android and macOS. A hook writes `jmp [rip+0]` over a function's first
-//! instructions and moves them, re-encoded for their new address, to a trampoline within 2 GiB that jumps back.
-//! [`plan`] and [`relocate`] work anywhere. Installing needs an x86-64 process and no thread running the target's first
-//! bytes; elsewhere `Hook::install` returns `Error::Unsupported`. [`aarch64`] plans and relocates AArch64 patches, but
-//! no backend installs them yet.
+//! Inline hooks: x86-64 on Windows, Linux, Android and macOS, and AArch64 on Linux, Android and macOS. On x86-64 a hook
+//! writes `jmp [rip+0]` over a function's first instructions and moves them, re-encoded for their new address, to a
+//! trampoline within 2 GiB that jumps back; [`aarch64`] does the same with `LDR X16; BR X16`. [`plan`] and [`relocate`]
+//! work anywhere. Installing needs no thread running the target's first bytes; elsewhere (Windows on ARM, other
+//! systems) `Hook::install` returns `Error::Unsupported`.
 
 use std::fmt;
 
@@ -111,16 +111,16 @@ mod sys;
 #[cfg(windows)]
 pub use sys::Hook;
 
-#[cfg(all(unix, target_arch = "x86_64"))]
+#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod unix;
 
-#[cfg(all(unix, target_arch = "x86_64"))]
+#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub use unix::Hook;
 
-#[cfg(not(any(windows, all(unix, target_arch = "x86_64"))))]
+#[cfg(not(any(windows, all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))))]
 mod unsupported;
 
-#[cfg(not(any(windows, all(unix, target_arch = "x86_64"))))]
+#[cfg(not(any(windows, all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))))]
 pub use unsupported::Hook;
 
 #[cfg(test)]

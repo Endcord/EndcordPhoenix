@@ -1,4 +1,4 @@
-//! Where no backend exists yet (AArch64 anywhere, other systems): the same API, refusing every install.
+//! Where no backend exists yet (Windows on ARM, other systems): the same API, refusing every install.
 
 use crate::Error;
 
@@ -9,12 +9,12 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// Refuses: inline hooks are only implemented for x86-64 on Windows, Linux, Android and macOS.
+    /// Refuses: there's no backend for this target.
     ///
     /// # Safety
     /// None needed here; the signature matches the real backends.
     pub unsafe fn install(_function: &[u8], _detour: usize) -> Result<Self, Error> {
-        Err(Error::Unsupported("no backend installs hooks on this target yet; AArch64 has only a planner"))
+        Err(Error::Unsupported("no backend installs hooks on this target yet"))
     }
 
     pub fn original(&self) -> usize {

@@ -1,4 +1,4 @@
-//! AArch64 patch planning, not yet installed by any backend. A patch is `LDR X16, #8; BR X16` and the detour's
+//! AArch64 patch planning, installed by the Unix backend. A patch is `LDR X16, #8; BR X16` and the detour's
 //! address: 16 bytes, the function's first four instructions. Those move to a trampoline, where B, BL, B.cond, CBZ,
 //! CBNZ, TBZ, TBNZ, ADR, ADRP and literal loads are rewritten to reach the same addresses from anywhere, and a jump
 //! back to the fifth follows them. X16 and X17 are the scratch registers, which calls may clobber anyway.
