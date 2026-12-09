@@ -110,3 +110,25 @@ fn chained_fixups_are_decoded_in_the_file() {
         check(&Image::parse(&mapped, Layout::Mapped).unwrap());
     }
 }
+
+#[test]
+fn damaged_files_are_read_without_panicking() {
+    let mut macho = x86();
+    macho.chained = Some(2);
+    let bytes = macho.file();
+    for cut in 0..bytes.len() {
+        _ = Image::parse(&bytes[..cut], Layout::File);
+    }
+    // The load commands, then the function starts and chained fixups
+    for at in (0..0x300).chain(0x2000..bytes.len()) {
+        for value in [0x00, 0x01, 0x7f, 0x80, 0xff] {
+            let mut bad = bytes.clone();
+            bad[at] = value;
+            if let Ok(image) = Image::parse(&bad, Layout::File) {
+                image.str_table();
+                image.function_containing(MTEXT + 0x10);
+                XrefIndex::build(&image);
+            }
+        }
+    }
+}

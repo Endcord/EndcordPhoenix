@@ -143,3 +143,25 @@ fn a_pie_file_has_its_relative_relocations_applied() {
         assert_eq!(table, [StrRef { text: RODATA, length: 5, pointer: DATA }]);
     }
 }
+
+#[test]
+fn damaged_files_are_read_without_panicking() {
+    let mut elf = x86();
+    elf.relative = vec![(0, RODATA)];
+    let bytes = elf.file();
+    for cut in 0..bytes.len() {
+        _ = Image::parse(&bytes[..cut], Layout::File);
+    }
+    // Headers, relocations and unwind tables, then the section headers at the end
+    for at in (0..0x400).chain(bytes.len() - 0x300..bytes.len()) {
+        for value in [0x00, 0x01, 0x7f, 0x80, 0xff] {
+            let mut bad = bytes.clone();
+            bad[at] = value;
+            if let Ok(image) = Image::parse(&bad, Layout::File) {
+                image.str_table();
+                image.function_containing(TEXT + 0x10);
+                XrefIndex::build(&image);
+            }
+        }
+    }
+}

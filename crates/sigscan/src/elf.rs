@@ -81,7 +81,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         let headers = (phoff + phentsize * phnum).max(64);
         for (index, segment) in loads.iter().enumerate() {
             let skip = if segment.offset == 0 { headers.min(segment.filesz) } else { 0 };
-            let at = rva(segment.vaddr + skip).ok_or(Error::Malformed("a segment past 4 GiB"))?;
+            let at = segment.vaddr.checked_add(skip).and_then(rva).ok_or(Error::Malformed("a segment past 4 GiB"))?;
             let data = match layout {
                 Layout::File => range(bytes, segment.offset + skip, segment.filesz - skip),
                 Layout::Mapped => range(bytes, u64::from(at), segment.memsz.saturating_sub(skip)),
@@ -149,7 +149,10 @@ fn section_headers(bytes: &[u8], shoff: u64, base: u64) -> Result<Vec<Section<'_
     if entry_size < 64 {
         return Err(Error::Malformed("section headers under 64 bytes"));
     }
-    let header = |index: u64| range(bytes, shoff + index * entry_size, 64).ok_or(Error::Truncated("section headers"));
+    let header = |index: u64| {
+        let at = index.checked_mul(entry_size).and_then(|offset| offset.checked_add(shoff));
+        at.and_then(|at| range(bytes, at, 64)).ok_or(Error::Truncated("section headers"))
+    };
     // Past 0xff00 sections the counts move into section 0
     if count == 0 {
         count = u64_at(header(0)?, 32, "section headers")?;
@@ -260,8 +263,8 @@ impl Unwind<'_, '_> {
         let value = read_value(cursor, encoding)?;
         let rva = match encoding & 0xf0 {
             0x00 => value.wrapping_sub(self.image.image_base as i64),
-            0x10 => here + value,
-            0x30 => i64::from(datarel) + value,
+            0x10 => here.checked_add(value)?,
+            0x30 => i64::from(datarel).checked_add(value)?,
             _ => return None,
         };
         u32::try_from(rva).ok()
@@ -283,7 +286,7 @@ impl Unwind<'_, '_> {
         let encoding = encoding?;
         let begin = self.address(&mut cursor, encoding, rva, 0)?;
         let length = read_value(&mut cursor, encoding & 0x0f)?;
-        let end = u32::try_from(i64::from(begin) + length).ok()?;
+        let end = u32::try_from(i64::from(begin).checked_add(length)?).ok()?;
         (end > begin).then_some((begin, end))
     }
 }

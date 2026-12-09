@@ -189,7 +189,7 @@ fn chained_fixups(image: &Image<'_>, blob: &[u8]) -> Vec<(u32, u64)> {
             if start == DYLD_CHAINED_PTR_START_NONE || start & 0x8000 != 0 {
                 continue;
             }
-            let mut at = segment_offset + page * u64::from(page_size) + u64::from(start);
+            let mut at = segment_offset.saturating_add(page * u64::from(page_size) + u64::from(start));
             // A chain stays in its page, so it can't be longer than this
             for _ in 0..=u64::from(page_size) / stride {
                 let Some(raw) = u32::try_from(at).ok().and_then(|rva| image.read(rva, 8)) else { break };
@@ -242,7 +242,8 @@ fn functions(image: &Image<'_>, starts: &[u8]) -> Vec<RuntimeFunction> {
     let mut begins = Vec::new();
     let mut address = 0u64;
     while let Some(delta) = cursor.uleb().filter(|&delta| delta != 0) {
-        address += delta;
+        let Some(next) = address.checked_add(delta) else { break };
+        address = next;
         let Ok(begin) = u32::try_from(address) else { break };
         begins.push(begin);
     }
