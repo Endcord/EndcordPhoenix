@@ -8,6 +8,15 @@ The loader, the gateway hook, the settings pages and 60 built-in plugins work ag
 reach gateway events, the messages you send, your typing, your voice state, the names of files you send, the profiles
 you open, users' fields and the pictures Phoenix loads. A general HTTP hook is the main piece still missing.
 
+| Platform | State |
+|---|---|
+| Windows | Works: hooks, plugins and the settings pages |
+| Linux | Loads with `LD_PRELOAD`, runs plugins that need no hooks and reports what it finds. Hooks wait until they're measured on a Linux build |
+| macOS | Same as Linux where the build allows a preloaded library; Phoenix's hardened runtime doesn't, and Endcord doesn't re-sign Discord |
+| Android, iOS | The scanner reads their binaries (ELF, Mach-O, ARM64). Endcord doesn't patch or re-sign Discord's apps, so there's no installer |
+
+[PLATFORMS.md](docs/PLATFORMS.md) has the details.
+
 Endcord Phoenix is not a port of [Endcord](https://endcord.com). Phoenix is compiled Rust with no JavaScript engine and
 no CSS, so plugins that patch Discord's scripts have nothing to attach to. Features are re-implemented here one at a
 time, and Endcord keeps running on the web client.
