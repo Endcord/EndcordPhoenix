@@ -178,7 +178,7 @@ names. `cargo run --release -p endcord-loader --example native_shapes` measures 
 ### Crash guard
 
 Each detour runs in a scope naming its feature (`guard.rs`). A vectored exception handler notes an access violation or
-illegal instruction inside a scope, or anywhere in `endcord.dll`, to `crash.json` without allocating, and lets the crash
+illegal instruction inside a scope, in a hook's trampoline, or anywhere in `endcord.dll`, to `crash.json` without allocating, and lets the crash
 go on. The next start counts it in `guard.json` and leaves that feature off on that Discord build, until the Endcord
 page's Turn back on, `endcord-launch --reset-guard`, or a newer Endcord. Calls into Discord's original functions with
 plain data (JSON, text, numbers) run outside the scope, so a crash of Discord's own doesn't turn a feature off.
