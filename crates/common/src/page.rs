@@ -204,9 +204,16 @@ pub enum Action {
     /// Turn a plugin on or off
     Plugin(String),
     /// A plugin's on/off option
-    Flag { plugin: String, key: String },
+    Flag {
+        plugin: String,
+        key: String,
+    },
     /// One choice of a plugin's select option. Switching it on picks it.
-    Choice { plugin: String, key: String, value: Value },
+    Choice {
+        plugin: String,
+        key: String,
+        value: Value,
+    },
     /// Update when `endcord-launch` starts Discord
     AutoUpdate,
     /// Count pre-releases as updates
@@ -214,7 +221,9 @@ pub enum Action {
     /// Open a folder, file or page
     Open(Place),
     /// Restart Discord through `endcord-launch`. `plain` starts it without Endcord.
-    Relaunch { plain: bool },
+    Relaunch {
+        plain: bool,
+    },
     /// Load every plugin again from its file
     Reload,
     /// List only some plugins
@@ -238,9 +247,19 @@ pub enum Action {
     /// Pick or unpick a tag in the tag filter. The list stays open.
     Tag(String),
     /// Start typing into a text or number setting. A number is clamped to `min` and `max`.
-    Edit { plugin: String, key: String, number: bool, from: String, min: Option<serde_json::Number>, max: Option<serde_json::Number> },
+    Edit {
+        plugin: String,
+        key: String,
+        number: bool,
+        from: String,
+        min: Option<serde_json::Number>,
+        max: Option<serde_json::Number>,
+    },
     /// A plugin's own button (`actions` in its definition)
-    PluginAction { plugin: String, key: String },
+    PluginAction {
+        plugin: String,
+        key: String,
+    },
     /// Write every event plugins see to the log
     DebugLog,
     /// Log where Discord crashes, from the next start
@@ -249,8 +268,16 @@ pub enum Action {
     ClearCache,
     /// Forget this build's crashes, so what they turned off comes back at the next start
     TurnBackOn,
+    /// Save the plugins that are on now as a new profile
+    SaveProfile,
+    /// Turn on exactly the plugins of this profile
+    UseProfile(String),
+    ForgetProfile(String),
     /// Put these settings of a plugin back to their defaults
-    Reset { plugin: String, keys: Vec<String> },
+    Reset {
+        plugin: String,
+        keys: Vec<String>,
+    },
     /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates`
     Page(String),
     /// Holds the inner change unsaved until the page's Save. A plugin's own button inside saves first.
@@ -260,17 +287,34 @@ pub enum Action {
     /// Drop a plugin's unsaved changes
     Discard(String),
     /// Open or close a colour setting's picker
-    Picker { plugin: String, key: String },
+    Picker {
+        plugin: String,
+        key: String,
+    },
     /// A colour from the picker's square, with the hue it was picked in
-    Pick { plugin: String, key: String, hue: u16, rgb: u32 },
+    Pick {
+        plugin: String,
+        key: String,
+        hue: u16,
+        rgb: u32,
+    },
     /// A hue from the picker's bar. The colour keeps its saturation and brightness.
-    Hue { plugin: String, key: String, hue: u16 },
+    Hue {
+        plugin: String,
+        key: String,
+        hue: u16,
+    },
     /// Cycle the picker's numbers between RGB, HSL and hex
     PickerMode,
     /// The eyedropper. The next click in Discord picks the colour under the mouse.
     Dropper,
     /// Start typing into one number field of a colour picker
-    Part { plugin: String, key: String, part: Part, from: String },
+    Part {
+        plugin: String,
+        key: String,
+        part: Part,
+        from: String,
+    },
     /// Open a searchable drop-down, typing into its search
     Find(DropdownId),
 }
@@ -1626,7 +1670,29 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
     blocks.push(search);
     blocks.push(block);
+    blocks.push(Block::Section(profiles(paths)));
     Page { header, blocks }
+}
+
+/// Saved sets of plugins, and saving the current one
+fn profiles(paths: &Paths) -> Section {
+    let config = Config::load(paths);
+    let current: Vec<&String> = config.plugins.iter().filter(|(_, on)| **on).map(|(id, _)| id).collect();
+    let mut section = Section::new("Profiles");
+    for (name, ids) in &config.plugin_profiles {
+        let in_use = ids.len() == current.len() && ids.iter().all(|id| current.contains(&id));
+        let count = if ids.len() == 1 { "1 plugin".to_owned() } else { format!("{} plugins", ids.len()) };
+        section.items.push(Item::Choices {
+            label: name.clone(),
+            description: if in_use { format!("{count}, in use") } else { count },
+            choices: vec![
+                Button { label: "Switch".into(), action: Action::UseProfile(name.clone()), primary: !in_use },
+                button("Forget", Action::ForgetProfile(name.clone())),
+            ],
+        });
+    }
+    section.button("Save the plugins that are on now", "Switch back to this set later", button("Save", Action::SaveProfile));
+    section
 }
 
 /// The plugin the Custom Profile page edits
@@ -1887,6 +1953,27 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(None),
         },
+        Action::SaveProfile if on => {
+            let mut config = Config::load(paths);
+            let name = (1..).map(|n| format!("Profile {n}")).find(|name| !config.plugin_profiles.contains_key(name)).expect("a free name");
+            let on: Vec<String> = config.plugins.iter().filter(|(_, on)| **on).map(|(id, _)| id.clone()).collect();
+            config.plugin_profiles.insert(name, on);
+            config.save(paths).map(|()| None)
+        }
+        Action::UseProfile(name) if on => {
+            let mut config = Config::load(paths);
+            let Some(wanted) = config.plugin_profiles.get(name).cloned() else { return Ok(None) };
+            let ids: Vec<String> = config.plugins.keys().cloned().chain(wanted.iter().cloned()).collect();
+            for id in ids {
+                let enable = wanted.contains(&id);
+                if config.enabled(&id) != enable {
+                    note_change(view, &id, None);
+                    config.plugins.insert(id, enable);
+                }
+            }
+            config.save(paths).map(|()| None)
+        }
+        Action::ForgetProfile(name) if on => config_change(&|config| _ = config.plugin_profiles.remove(name)).map(|()| None),
         Action::TurnBackOn if on => {
             let fingerprint = Status::load(paths).map(|status| status.discord.fingerprint).filter(|fingerprint| !fingerprint.is_empty());
             guard::turn_back_on(paths, fingerprint.as_deref()).map(|_| None)
@@ -1995,6 +2082,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::Location(_)
         | Action::ClearCache
         | Action::TurnBackOn
+        | Action::SaveProfile
+        | Action::UseProfile(_)
+        | Action::ForgetProfile(_)
         | Action::Open(_)
         | Action::Relaunch { .. }
         | Action::Reload
@@ -2661,6 +2751,28 @@ mod tests {
         assert_eq!((title.as_str(), button.label.as_str(), button.action), ("Crash in Endcord", "Dismiss", Action::TurnBackOn));
         act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap();
         assert_eq!(card(&paths), None);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_profile_brings_back_exactly_its_plugins() {
+        let paths = scratch("profiles");
+        let mut view = View::default();
+        tab::set_plugin(&paths, "a", true).unwrap();
+        tab::set_plugin(&paths, "b", true).unwrap();
+        act(&paths, &Action::SaveProfile, true, &mut view).unwrap();
+        assert_eq!(Config::load(&paths).plugin_profiles["Profile 1"], ["a", "b"]);
+        tab::set_plugin(&paths, "b", false).unwrap();
+        tab::set_plugin(&paths, "c", true).unwrap();
+        act(&paths, &Action::UseProfile("Profile 1".into()), true, &mut view).unwrap();
+        let config = Config::load(&paths);
+        assert!(config.enabled("a") && config.enabled("b") && !config.enabled("c"));
+        assert!(view.changed.contains(&("b".into(), None)) && view.changed.contains(&("c".into(), None)), "what changed is noted for the restart card");
+        let page = build(&paths, "plugins", &Catalog::new(), "0.1.0", &View::default());
+        let Some(Block::Section(section)) = page.blocks.last() else { panic!("the profiles last") };
+        assert!(matches!(&section.items[0], Item::Choices { label, description, .. } if label == "Profile 1" && description == "2 plugins, in use"));
+        act(&paths, &Action::ForgetProfile("Profile 1".into()), true, &mut view).unwrap();
+        assert!(Config::load(&paths).plugin_profiles.is_empty());
         _ = fs::remove_dir_all(&paths.root);
     }
 

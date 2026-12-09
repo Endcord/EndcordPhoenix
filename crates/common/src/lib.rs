@@ -167,6 +167,8 @@ pub struct Config {
     pub debug_log: bool,
     /// Log where Discord crashes, from the next start (`ENDCORD_CRASH_PROBE` does the same)
     pub crash_probe: bool,
+    /// Saved sets of plugins to switch between: name to the plugin ids that are on in it
+    pub plugin_profiles: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Config {
@@ -182,6 +184,7 @@ impl Default for Config {
             settings_location: SettingsLocation::default(),
             debug_log: false,
             crash_probe: false,
+            plugin_profiles: BTreeMap::new(),
         }
     }
 }
