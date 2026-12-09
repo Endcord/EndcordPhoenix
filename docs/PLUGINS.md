@@ -1,6 +1,6 @@
 # Plugins
 
-The 61 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 62 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -37,6 +37,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k | Commands, Fun | none |
 | Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility | gateway |
 | MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications | gateway |
+| MoreCommands | `more-commands` | /choose, /rolldice, /flipcoin, /ask, /randomnumber, /mock, /morse, /uwuify, /freaky, /slap, /lenny and more faces | Commands, Fun | requests |
 | NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat | gateway |
 | NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications | gateway |
 | NoF1 | `no-f1` | Disables F1 help bind | Utility | none |
@@ -189,6 +190,9 @@ Phoenix and the Electron build.
 - NoDMWhileStreaming makes DMs arrive silent while you stream, and a notification counts them afterwards. Phoenix's DM
   list isn't changed.
 - NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
+- MoreCommands keeps the commands that make text to send. /wordcount, /countdown, /ping and /echo answer only you,
+  and /nekos, /anime-boys, /randomanimal, /gifroulette, /friendcloud and /imgtogif fetch or draw pictures, which a text
+  command on Phoenix can't do in time. /transform and the setting that uwuifies all of Discord's text are left out too.
 - RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.

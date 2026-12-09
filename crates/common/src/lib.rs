@@ -547,6 +547,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "leet-text",
     "message-logger",
     "message-notifier",
+    "more-commands",
     "no-blocked-messages",
     "no-dm-while-streaming",
     "no-f1",

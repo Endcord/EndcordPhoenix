@@ -144,3 +144,22 @@ fn remind_me_holds_the_command_back_and_keeps_the_reminder() {
     assert_eq!(send(&mut engine, "5", "remind me later"), None, "plain messages go as they are");
     no_errors(&host);
 }
+
+#[test]
+fn more_commands_make_text() {
+    let (mut engine, host) = with(&["more-commands"]);
+    assert_eq!(command(&mut engine, "/mock hello there").as_deref(), Some("hElLo tHeRe"));
+    assert_eq!(command(&mut engine, "/morse sos me").as_deref(), Some("... --- ... / -- ."));
+    assert_eq!(command(&mut engine, "/morse ... --- ...").as_deref(), Some("Sos"));
+    assert_eq!(command(&mut engine, "/rolldice 1").as_deref(), Some("You rolled a 1!"));
+    assert_eq!(command(&mut engine, "/randomnumber 3 3").as_deref(), Some("Random number between 3 and 3: 3"));
+    assert!(command(&mut engine, "/choose tea, coffee").is_some_and(|text| text == "I choose: tea" || text == "I choose: coffee"));
+    assert_eq!(command(&mut engine, "/smug fine").as_deref(), Some("fine ಠ_ಠ"));
+    assert_eq!(command(&mut engine, "/freaky hi").as_deref(), Some("𝓱𝓲"));
+    assert_eq!(command(&mut engine, "/slap a fish").as_deref(), Some("<@1> slaps a fish around a bit with a large trout"));
+    assert!(command(&mut engine, "/uwuify hello world").is_some_and(|text| text.starts_with("hewwo wowwd ")));
+    assert_eq!(send(&mut engine, "5", "hello"), None, "messages go as they are until uwuEveryMessage is on");
+    engine.set_setting("more-commands", "uwuEveryMessage", "true").unwrap();
+    assert!(send(&mut engine, "5", "hello").is_some_and(|text| text.starts_with("hewwo ")));
+    no_errors(&host);
+}
