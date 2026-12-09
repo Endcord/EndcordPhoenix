@@ -45,7 +45,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         sections.push(Section { name, rva, data, characteristics });
     }
 
-    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::Pe, arch: Arch::X86_64 };
+    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::Pe, arch: Arch::X86_64, pointers: Vec::new() };
     if directories > 3 {
         let exception_rva = u32_at(bytes, optional + 112 + 3 * 8, "data directories")?;
         let exception_size = u32_at(bytes, optional + 112 + 3 * 8 + 4, "data directories")? as usize;

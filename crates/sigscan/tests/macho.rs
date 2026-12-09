@@ -89,3 +89,24 @@ fn other_mach_os_are_refused() {
     let bytes = x86().file();
     assert_eq!(Image::parse(&bytes[..0x40], Layout::File).err(), Some(Error::Truncated("load commands")));
 }
+
+#[test]
+fn chained_fixups_are_decoded_in_the_file() {
+    // DYLD_CHAINED_PTR_ARM64E, _64, _64_OFFSET and _ARM64E_USERLAND24
+    for format in [1, 2, 6, 12] {
+        let mut macho = x86();
+        macho.data.extend_from_slice(&[0; 16]);
+        macho.data[24] = 3;
+        macho.binds = vec![16];
+        macho.chained = Some(format);
+        let bytes = macho.file();
+        let image = Image::parse(&bytes, Layout::File).unwrap();
+        assert_ne!(bytes[0x1000..0x1008], (VMBASE + u64::from(MCSTRING)).to_le_bytes(), "the file holds a chain entry");
+        assert_eq!(image.pointer(MCONST), Some(VMBASE + u64::from(MCSTRING)), "format {format}");
+        assert_eq!(image.pointer(MCONST + 16), Some(0), "a bind isn't an address");
+        check(&image);
+
+        let mapped = macho.mapped();
+        check(&Image::parse(&mapped, Layout::Mapped).unwrap());
+    }
+}

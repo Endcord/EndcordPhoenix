@@ -119,6 +119,9 @@ pub struct Image<'a> {
     pub(crate) functions: Vec<RuntimeFunction>,
     pub(crate) format: Format,
     pub(crate) arch: Arch,
+    /// Pointers the file holds in a form the loader rewrites (ELF relocations, Mach-O chained fixups), by RVA, as the
+    /// address each points at. Sorted. Empty for a mapped image, which the loader already rewrote.
+    pub(crate) pointers: Vec<(u32, u64)>,
 }
 
 pub(crate) fn u16_at(bytes: &[u8], at: usize, what: &'static str) -> Result<u16, Error> {
@@ -250,6 +253,15 @@ impl<'a> Image<'a> {
     pub(crate) fn tail(&self, rva: u32) -> Option<&'a [u8]> {
         let section = self.sections.iter().find(|section| section.contains(rva))?;
         Some(&section.data[(rva - section.rva) as usize..])
+    }
+
+    /// The 8-byte pointer stored at `rva`, an address that `image_base` is subtracted from to get an RVA. In a file, a
+    /// PIE ELF's RELATIVE relocations and a Mach-O's chained fixups are applied. A bound import reads as 0.
+    pub fn pointer(&self, rva: u32) -> Option<u64> {
+        match self.pointers.binary_search_by_key(&rva, |&(at, _)| at) {
+            Ok(index) => Some(self.pointers[index].1),
+            Err(_) => Some(u64::from_le_bytes(self.read(rva, 8)?.try_into().ok()?)),
+        }
     }
 
     pub fn function_count(&self) -> usize {

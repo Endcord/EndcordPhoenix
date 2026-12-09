@@ -126,3 +126,20 @@ fn other_elves_are_refused() {
     assert_eq!(Image::parse(&bad, Layout::File).err(), Some(Error::UnsupportedMachine(3)));
     assert_eq!(Image::parse(&bytes[..0x80], Layout::File).err(), Some(Error::Truncated("program headers")));
 }
+
+#[test]
+fn a_pie_file_has_its_relative_relocations_applied() {
+    let mut elf = x86();
+    elf.relative = vec![(0, RODATA)];
+    for headers in [true, false] {
+        elf.section_headers = headers;
+        let bytes = elf.file();
+        let image = Image::parse(&bytes, Layout::File).unwrap();
+        assert_eq!(&bytes[0x2000..0x2008], &[0; 8], "the file holds no address there");
+        assert_eq!(image.pointer(DATA), Some(u64::from(RODATA)));
+        assert_eq!(image.pointer(DATA + 8), Some(5), "the length isn't relocated");
+        // The relocations and the dynamic table hold addresses too, each followed by a small number
+        let table: Vec<StrRef> = image.str_table().into_iter().filter(|entry| (DATA..DATA + 16).contains(&entry.pointer)).collect();
+        assert_eq!(table, [StrRef { text: RODATA, length: 5, pointer: DATA }]);
+    }
+}

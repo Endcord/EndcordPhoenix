@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::image::{Arch, Cursor, Error, Format, Image, Layout, RuntimeFunction, Section, characteristics, range, u16_at, u32_at, u64_at};
 
 const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
 const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
@@ -16,6 +17,12 @@ const SHF_EXECINSTR: u64 = 4;
 const SHF_TLS: u64 = 0x400;
 const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
+const DT_NULL: u64 = 0;
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const DT_RELAENT: u64 = 9;
+const R_X86_64_RELATIVE: u32 = 8;
+const R_AARCH64_RELATIVE: u32 = 1027;
 const DW_EH_PE_OMIT: u8 = 0xff;
 /// `.eh_frame_hdr` table entries as signed 4-byte offsets from the header, the only form its binary search table uses
 const DW_EH_PE_DATAREL_SDATA4: u8 = 0x3b;
@@ -70,11 +77,14 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         _ => Vec::new(),
     };
     if sections.is_empty() {
+        // Without the headers, small numbers in data can't pass for pointers into them
+        let headers = (phoff + phentsize * phnum).max(64);
         for (index, segment) in loads.iter().enumerate() {
-            let at = rva(segment.vaddr).ok_or(Error::Malformed("a segment past 4 GiB"))?;
+            let skip = if segment.offset == 0 { headers.min(segment.filesz) } else { 0 };
+            let at = rva(segment.vaddr + skip).ok_or(Error::Malformed("a segment past 4 GiB"))?;
             let data = match layout {
-                Layout::File => range(bytes, segment.offset, segment.filesz),
-                Layout::Mapped => range(bytes, u64::from(at), segment.memsz),
+                Layout::File => range(bytes, segment.offset + skip, segment.filesz - skip),
+                Layout::Mapped => range(bytes, u64::from(at), segment.memsz.saturating_sub(skip)),
             };
             let data = data.ok_or(Error::Truncated("segment data"))?;
             let characteristics = characteristics(segment.flags & PF_X != 0, segment.flags & PF_W != 0);
@@ -86,11 +96,49 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         Layout::File => base,
         Layout::Mapped => bytes.as_ptr() as u64,
     };
-    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::Elf, arch };
+    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::Elf, arch, pointers: Vec::new() };
     let eh_frame_hdr = segments.iter().find(|segment| segment.kind == PT_GNU_EH_FRAME).and_then(|segment| rva(segment.vaddr));
     let eh_frame = image.sections.iter().find(|section| section.name == ".eh_frame").map(|section| section.rva);
     image.functions = Unwind { image: &image, encodings: HashMap::new() }.functions(eh_frame_hdr, eh_frame);
+    if layout == Layout::File
+        && let Some(dynamic) = segments.iter().find(|segment| segment.kind == PT_DYNAMIC)
+        && let Some(at) = rva(dynamic.vaddr)
+    {
+        image.pointers = relative_relocations(&image, at, dynamic.filesz);
+    }
     Ok(image)
+}
+
+/// The RELATIVE relocations in the dynamic table's DT_RELA: each pointer's RVA and the address it gets. Packed forms
+/// need nothing or aren't read: DT_RELR leaves the address in the file, and Android's APS2 (DT_ANDROID_RELA) is skipped.
+fn relative_relocations(image: &Image<'_>, dynamic: u32, size: u64) -> Vec<(u32, u64)> {
+    let relative = match image.arch {
+        Arch::X86_64 => R_X86_64_RELATIVE,
+        Arch::Aarch64 => R_AARCH64_RELATIVE,
+    };
+    let Some(table) = usize::try_from(size).ok().and_then(|size| image.read(dynamic, size)) else { return Vec::new() };
+    let (mut rela, mut rela_size, mut entry_size) = (None, 0, 24);
+    for entry in table.as_chunks::<16>().0 {
+        let value = u64::from_le_bytes(entry[8..].try_into().expect("8 bytes"));
+        match u64::from_le_bytes(entry[..8].try_into().expect("8 bytes")) {
+            DT_NULL => break,
+            DT_RELA => rela = Some(value),
+            DT_RELASZ => rela_size = value,
+            DT_RELAENT => entry_size = value,
+            _ => {}
+        }
+    }
+    let rva = |address: u64| address.checked_sub(image.image_base).and_then(|offset| u32::try_from(offset).ok());
+    let entries = rela.and_then(rva).and_then(|at| image.read(at, usize::try_from(rela_size).ok()?));
+    let (Some(entries), Ok(entry_size @ 24..)) = (entries, usize::try_from(entry_size)) else { return Vec::new() };
+    let mut found: Vec<(u32, u64)> = entries
+        .chunks_exact(entry_size)
+        .filter(|entry| u64_at(entry, 8, "").is_ok_and(|info| info as u32 == relative))
+        .filter_map(|entry| Some((rva(u64_at(entry, 0, "").ok()?)?, u64_at(entry, 16, "").ok()?)))
+        .collect();
+    found.sort_unstable();
+    found.dedup_by_key(|&mut (at, _)| at);
+    found
 }
 
 /// The allocated sections, named from the section name table

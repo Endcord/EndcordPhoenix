@@ -282,16 +282,33 @@ pub struct MachO {
     pub data: Vec<u8>,
     /// Offsets in `text` where functions start
     pub starts: Vec<u32>,
-    /// (offset in data, RVA): a pointer to the RVA, written as its vmaddr
+    /// (offset in data, RVA): a pointer to the RVA, written as its vmaddr unless `chained` says otherwise
     pub pointers: Vec<(u32, u32)>,
+    /// Offsets in data of imports bound at load time, which only chained fixups write
+    pub binds: Vec<u32>,
+    /// The DYLD_CHAINED_PTR format to write `pointers` and `binds` in, with LC_DYLD_CHAINED_FIXUPS
+    pub chained: Option<u16>,
+}
+
+/// A chained rebase or bind in `format`, `next` strides before the next one
+fn chained(format: u16, rva: Option<u32>, next: u64) -> u64 {
+    match (format, rva) {
+        (2 | 6, None) => (1 << 63) | (next << 51),
+        (2, Some(rva)) => (VMBASE + u64::from(rva)) | (next << 51),
+        (6, Some(rva)) => u64::from(rva) | (next << 51),
+        (_, None) => (1 << 62) | (next << 51),
+        (1, Some(rva)) => (VMBASE + u64::from(rva)) | (next << 51),
+        // Authenticated, key IA, no diversity: a 32-bit offset from the image
+        (_, Some(rva)) => (1 << 63) | u64::from(rva) | (next << 51),
+    }
 }
 
 impl MachO {
     pub fn new(cputype: u32) -> Self {
-        MachO { cputype, text: Vec::new(), cstring: Vec::new(), data: Vec::new(), starts: Vec::new(), pointers: Vec::new() }
+        MachO { cputype, text: Vec::new(), cstring: Vec::new(), data: Vec::new(), starts: Vec::new(), pointers: Vec::new(), binds: Vec::new(), chained: None }
     }
 
-    fn linkedit(&self) -> Vec<u8> {
+    fn function_starts(&self) -> Vec<u8> {
         let mut out = Vec::new();
         let mut previous = 0;
         for &start in &self.starts {
@@ -311,8 +328,55 @@ impl MachO {
         out
     }
 
+    /// LC_DYLD_CHAINED_FIXUPS' data: one chain through __DATA_CONST's first page
+    fn fixups(&self, format: u16, first: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for value in [0u32, 32, 80, 80, 0, 1, 0, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        // Four segments, only __DATA_CONST (the third) with fixups, its starts 24 bytes in
+        for value in [4u32, 0, 0, 24, 0, 0] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&24u32.to_le_bytes());
+        out.extend_from_slice(&0x1000u16.to_le_bytes());
+        out.extend_from_slice(&format.to_le_bytes());
+        out.extend_from_slice(&u64::from(MCONST).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(first as u16).to_le_bytes());
+        align(&mut out, 8);
+        out
+    }
+
+    /// __DATA_CONST,__const as it is in the file
+    fn data_in_file(&self) -> Vec<u8> {
+        let mut data = self.data.clone();
+        let Some(format) = self.chained else {
+            for &(offset, rva) in &self.pointers {
+                put(&mut data, offset as usize, &(VMBASE + u64::from(rva)).to_le_bytes());
+            }
+            return data;
+        };
+        let stride = if matches!(format, 2 | 6) { 4 } else { 8 };
+        let mut slots: Vec<(u32, Option<u32>)> = self.pointers.iter().map(|&(offset, rva)| (offset, Some(rva))).collect();
+        slots.extend(self.binds.iter().map(|&offset| (offset, None)));
+        slots.sort();
+        for (index, &(offset, rva)) in slots.iter().enumerate() {
+            let next = slots.get(index + 1).map_or(0, |&(next, _)| u64::from(next - offset) / stride);
+            put(&mut data, offset as usize, &chained(format, rva, next).to_le_bytes());
+        }
+        data
+    }
+
     pub fn file(&self) -> Vec<u8> {
-        let linkedit = self.linkedit();
+        let mut linkedit = self.function_starts();
+        let starts_size = linkedit.len();
+        let first = self.pointers.iter().map(|&(offset, _)| offset).chain(self.binds.iter().copied()).min().unwrap_or(0);
+        if let Some(format) = self.chained {
+            linkedit.extend_from_slice(&self.fixups(format, first));
+        }
+
         let mut commands = Vec::new();
         commands.extend_from_slice(&segment(b"__PAGEZERO", 0, VMBASE, 0, 0, 0, &[]));
         let text = [
@@ -323,13 +387,20 @@ impl MachO {
         let constant = [section(b"__const", b"__DATA_CONST", VMBASE + u64::from(MCONST), self.data.len(), 0x1000, 0)];
         commands.extend_from_slice(&segment(b"__DATA_CONST", VMBASE + u64::from(MCONST), 0x4000, 0x1000, 0x1000, 3, &constant));
         commands.extend_from_slice(&segment(b"__LINKEDIT", VMBASE + u64::from(LINKEDIT), 0x4000, 0x2000, linkedit.len() as u64, 1, &[]));
-        for value in [0x26u32, 16, 0x2000, linkedit.len() as u32] {
+        for value in [0x26u32, 16, 0x2000, starts_size as u32] {
             commands.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut count = 5;
+        if self.chained.is_some() {
+            for value in [0x8000_0034u32, 16, 0x2000 + starts_size as u32, (linkedit.len() - starts_size) as u32] {
+                commands.extend_from_slice(&value.to_le_bytes());
+            }
+            count += 1;
         }
 
         let mut out = Vec::new();
         let subtype: u32 = if self.cputype == CPU_X86_64 { 3 } else { 0 };
-        for value in [0xfeed_facfu32, self.cputype, subtype, 2, 5, commands.len() as u32, 0x20_0085, 0] {
+        for value in [0xfeed_facfu32, self.cputype, subtype, 2, count, commands.len() as u32, 0x20_0085, 0] {
             out.extend_from_slice(&value.to_le_bytes());
         }
         out.extend_from_slice(&commands);
@@ -340,17 +411,13 @@ impl MachO {
         out.resize(MCSTRING as usize, 0);
         out.extend_from_slice(&self.cstring);
         out.resize(0x1000, 0);
-        let mut data = self.data.clone();
-        for &(offset, rva) in &self.pointers {
-            put(&mut data, offset as usize, &(VMBASE + u64::from(rva)).to_le_bytes());
-        }
-        out.extend_from_slice(&data);
+        out.extend_from_slice(&self.data_in_file());
         out.resize(0x2000, 0);
         out.extend_from_slice(&linkedit);
         out
     }
 
-    /// The image as dyld maps it, with its pointers slid to wherever the returned buffer sits
+    /// The image as dyld maps it, with its pointers slid to wherever the returned buffer sits and its binds resolved
     pub fn mapped(&self) -> Vec<u8> {
         let file = self.file();
         let mut out = vec![0u8; LINKEDIT as usize + file.len() - 0x2000];
@@ -360,6 +427,9 @@ impl MachO {
         let base = out.as_ptr() as u64;
         for &(offset, rva) in &self.pointers {
             put(&mut out, (MCONST + offset) as usize, &(base + u64::from(rva)).to_le_bytes());
+        }
+        for &offset in &self.binds {
+            put(&mut out, (MCONST + offset) as usize, &0x7fff_0000_1000u64.to_le_bytes());
         }
         out
     }

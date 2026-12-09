@@ -274,11 +274,18 @@ impl<'a> Image<'a> {
         let mut found = Vec::new();
         for section in self.sections.iter().filter(|section| !section.is_code()) {
             let data = section.data;
+            let mut fixed = self.pointers[self.pointers.partition_point(|&(at, _)| at < section.rva)..].iter().peekable();
             // Every 8-byte slot with 16 bytes from it, the last one included
             for at in (0..data.len().saturating_sub(15)).step_by(8) {
-                let address = u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes"));
+                let rva = section.rva + at as u32;
+                while fixed.next_if(|&&(fixed, _)| fixed < rva).is_some() {}
+                let address = match fixed.peek() {
+                    Some(&&(fixed, address)) if fixed == rva => address,
+                    _ => u64::from_le_bytes(data[at..at + 8].try_into().expect("8 bytes")),
+                };
                 let length = u64::from_le_bytes(data[at + 8..at + 16].try_into().expect("8 bytes"));
-                if !(1..=MAX_STR).contains(&length) || address < self.image_base {
+                // Nothing points at the headers, and a PIE's unrelocated pointers are 0
+                if !(1..=MAX_STR).contains(&length) || address <= self.image_base {
                     continue;
                 }
                 let Ok(text) = u32::try_from(address - self.image_base) else { continue };

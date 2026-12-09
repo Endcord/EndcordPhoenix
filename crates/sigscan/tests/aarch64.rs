@@ -3,7 +3,7 @@
 mod build;
 
 use build::{DATA, EM_AARCH64, Elf, RODATA, TEXT};
-use endcord_sigscan::{Function, Image, Layout, XrefIndex};
+use endcord_sigscan::{Function, Image, Layout, StrRef, XrefIndex};
 
 const NOP: u32 = 0xd503_201f;
 const RET: u32 = 0xd65f_03c0;
@@ -135,4 +135,17 @@ fn the_index_agrees_with_the_scan() {
     assert_eq!(index.functions_using_str(&image, "hello"), [FIRST]);
     assert!(index.functions_using_str(&image, "hell").is_empty());
     assert_eq!(index.functions_referencing(&image, DATA + 16), [SECOND]);
+}
+
+#[test]
+fn a_relocated_str_leads_to_the_function_that_loads_it() {
+    let mut elf = elf();
+    elf.relative = vec![(16, RODATA)];
+    elf.data[24] = 5;
+    let bytes = elf.file();
+    let image = Image::parse(&bytes, Layout::File).unwrap();
+    let table: Vec<StrRef> = image.str_table().into_iter().filter(|entry| (DATA..DATA + 32).contains(&entry.pointer)).collect();
+    assert_eq!(table, [StrRef { text: RODATA, length: 5, pointer: DATA + 16 }]);
+    assert_eq!(image.functions_in_file(&table, "llo"), [SECOND]);
+    assert_eq!(XrefIndex::build(&image).functions_in_file(&image, &table, "llo"), [SECOND]);
 }

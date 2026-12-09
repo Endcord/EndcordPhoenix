@@ -1,12 +1,19 @@
 //! 64-bit Mach-O for x86-64 and arm64, thin or one slice of a universal binary: sections, and function bounds from
-//! LC_FUNCTION_STARTS, each function ending where the next starts.
+//! LC_FUNCTION_STARTS, each function ending where the next starts, and the pointers that chained fixups encode.
 
-use crate::image::{Arch, Cursor, Error, Format, Image, Layout, RuntimeFunction, Section, characteristics, range, u32_at, u64_at};
+use crate::image::{Arch, Cursor, Error, Format, Image, Layout, RuntimeFunction, Section, characteristics, range, u16_at, u32_at, u64_at};
 
 const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_FUNCTION_STARTS: u32 = 0x26;
+const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
+const DYLD_CHAINED_PTR_ARM64E: u16 = 1;
+const DYLD_CHAINED_PTR_64: u16 = 2;
+const DYLD_CHAINED_PTR_64_OFFSET: u16 = 6;
+const DYLD_CHAINED_PTR_ARM64E_USERLAND: u16 = 9;
+const DYLD_CHAINED_PTR_ARM64E_USERLAND24: u16 = 12;
+const DYLD_CHAINED_PTR_START_NONE: u16 = 0xffff;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
 const S_ZEROFILL: u32 = 0x1;
@@ -74,6 +81,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
     // (segment index, section header)
     let mut headers = Vec::new();
     let mut function_starts = None;
+    let mut chained = None;
     let mut at = 0usize;
     for _ in 0..count {
         let command = u32_at(commands, at, "load commands")?;
@@ -97,6 +105,7 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
                 ));
             }
             LC_FUNCTION_STARTS => function_starts = Some((u32_at(body, 8, "function starts")?, u32_at(body, 12, "function starts")?)),
+            LC_DYLD_CHAINED_FIXUPS => chained = Some((u32_at(body, 8, "chained fixups")?, u32_at(body, 12, "chained fixups")?)),
             _ => {}
         }
         at += length;
@@ -139,11 +148,88 @@ pub(crate) fn parse(bytes: &[u8], layout: Layout) -> Result<Image<'_>, Error> {
         Layout::File => base,
         Layout::Mapped => bytes.as_ptr() as u64,
     };
-    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::MachO, arch };
+    let mut image = Image { image_base, sections, functions: Vec::new(), format: Format::MachO, arch, pointers: Vec::new() };
     if let Some(starts) = function_starts.and_then(|(offset, size)| linkedit(offset, size)) {
         image.functions = functions(&image, starts);
     }
+    if layout == Layout::File
+        && let Some(blob) = chained.and_then(|(offset, size)| linkedit(offset, size))
+    {
+        image.pointers = chained_fixups(&image, blob);
+    }
     Ok(image)
+}
+
+/// LC_DYLD_CHAINED_FIXUPS as (RVA, address) pairs, a bind as 0. Decodes the 64-bit formats and the arm64e userland
+/// ones; a segment in any other format keeps the file's bytes.
+fn chained_fixups(image: &Image<'_>, blob: &[u8]) -> Vec<(u32, u64)> {
+    let mut found = Vec::new();
+    let Ok(starts) = u32_at(blob, 4, "") else { return found };
+    let starts = starts as usize;
+    let Ok(count) = u32_at(blob, starts, "") else { return found };
+    for index in 0..count as usize {
+        let Ok(offset) = u32_at(blob, starts + 4 + 4 * index, "") else { break };
+        if offset == 0 {
+            continue;
+        }
+        let segment = starts + offset as usize;
+        let (Ok(page_size), Ok(format), Ok(segment_offset), Ok(pages)) =
+            (u16_at(blob, segment + 4, ""), u16_at(blob, segment + 6, ""), u64_at(blob, segment + 8, ""), u16_at(blob, segment + 20, ""))
+        else {
+            continue;
+        };
+        let stride = match format {
+            DYLD_CHAINED_PTR_64 | DYLD_CHAINED_PTR_64_OFFSET => 4,
+            DYLD_CHAINED_PTR_ARM64E | DYLD_CHAINED_PTR_ARM64E_USERLAND | DYLD_CHAINED_PTR_ARM64E_USERLAND24 => 8,
+            _ => continue,
+        };
+        for page in 0..u64::from(pages) {
+            let Ok(start) = u16_at(blob, segment + 22 + 2 * page as usize, "") else { break };
+            // Only the 32-bit formats chain several starts in a page
+            if start == DYLD_CHAINED_PTR_START_NONE || start & 0x8000 != 0 {
+                continue;
+            }
+            let mut at = segment_offset + page * u64::from(page_size) + u64::from(start);
+            // A chain stays in its page, so it can't be longer than this
+            for _ in 0..=u64::from(page_size) / stride {
+                let Some(raw) = u32::try_from(at).ok().and_then(|rva| image.read(rva, 8)) else { break };
+                let (address, next) = chained_pointer(format, u64::from_le_bytes(raw.try_into().expect("8 bytes")), image.image_base);
+                found.push((at as u32, address));
+                if next == 0 {
+                    break;
+                }
+                at += next * stride;
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup_by_key(|&mut (at, _)| at);
+    found
+}
+
+/// The address a chained pointer resolves to, and how many strides on the next one is
+fn chained_pointer(format: u16, raw: u64, base: u64) -> (u64, u64) {
+    if matches!(format, DYLD_CHAINED_PTR_64 | DYLD_CHAINED_PTR_64_OFFSET) {
+        let next = (raw >> 51) & 0xfff;
+        if raw >> 63 != 0 {
+            return (0, next);
+        }
+        let target = raw & 0xf_ffff_ffff;
+        let target = if format == DYLD_CHAINED_PTR_64 { target } else { base + target };
+        return ((((raw >> 36) & 0xff) << 56) | target, next);
+    }
+    let next = (raw >> 51) & 0x7ff;
+    let (authenticated, bind) = (raw >> 63 != 0, (raw >> 62) & 1 != 0);
+    if bind {
+        return (0, next);
+    }
+    if authenticated {
+        return (base + (raw & 0xffff_ffff), next);
+    }
+    // 43 bits of target and a top byte. Only DYLD_CHAINED_PTR_ARM64E's target is a vmaddr.
+    let target = raw & 0x7ff_ffff_ffff;
+    let target = if format == DYLD_CHAINED_PTR_ARM64E { target } else { base + target };
+    ((((raw >> 43) & 0xff) << 56) | target, next)
 }
 
 fn name(raw: &[u8]) -> String {
