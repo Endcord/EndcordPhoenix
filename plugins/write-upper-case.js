@@ -1,21 +1,18 @@
-// WriteUpperCase: Endcord's WriteUpperCase on Phoenix. The first letter of each sentence you send is made uppercase,
-// except sentences starting with one of the words you list.
-
 export default definePlugin({
     name: "WriteUpperCase",
-    description: "Changes the first Letter of each Sentence in Message Inputs to Uppercase",
+    description: "Capitalizes the first letter of each sentence you send",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
-    tags: ["Appearance", "Customisation", "Chat"],
+    tags: ["Appearance", "Customization", "Chat"],
     settings: {
-        blockedWords: { type: "string", default: "http, https, ok", description: "Strings not to capitalise (separate with a comma)" }
+        blockedWords: { type: "string", default: "http, https, ok", description: "Words not to capitalize, separated by commas" }
     },
     start(ctx) {
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
             const content = request.body?.content;
             if (!content) return;
-            // Commas with or without spaces; an empty list blocks nothing (an empty word would block everything)
+            // empty entries are dropped, an empty word would match every sentence
             const blocked = String(ctx.settings.blockedWords ?? "").split(",").map(word => word.trim()).filter(Boolean);
             const sentences = content.split(/(?<=[.!?]+['")\]]*)(\s+)/);
             const changed = sentences

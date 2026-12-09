@@ -1,6 +1,5 @@
-// AtSomeone: Endcord's AtSomeone on Phoenix. "@someone" in a message you send becomes a mention of a random member: in
-// a server, someone Discord has shown in that server this session; in a DM or group, one of its people. (Endcord's
-// autocomplete entry has no place in Phoenix's own box.)
+// "@someone" in a message you send becomes a mention of a random member this session has seen in that server, or of
+// someone in the DM or group. Phoenix's chat box has no room for Endcord's autocomplete entry.
 
 export default definePlugin({
     name: "AtSomeone",
@@ -22,7 +21,6 @@ export default definePlugin({
             if (set.size > 5000) set.delete(set.values().next().value);
         };
         const learnGuild = guild => {
-            // Threads and forum posts too, so @someone works in them
             for (const channel of [...(guild.channels ?? []), ...(guild.threads ?? [])]) channelGuild.set(String(channel.id), String(guild.id));
             for (const member of guild.members ?? []) seen(String(guild.id), member.user?.id);
         };

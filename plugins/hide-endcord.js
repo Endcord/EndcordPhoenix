@@ -1,7 +1,5 @@
-// Hide Endcord: F8 hides what Endcord adds to Discord's settings, and F8 again brings it back. In Phoenix that is the
-// Endcord Settings group in the settings list; plugins keep working, and badges stay (CustomProfile's and GlobalBadges'
-// are part of the profiles plugins show, not of Endcord's own interface). Turning the plugin off brings it back too.
-// Endcord catches F8 on Discord's own window (no other key combination), so Discord doesn't see that press.
+// F8 hides the Endcord Settings group. F8 again, or turning this plugin off, brings it back. Plugin badges are part of
+// the profiles, not Endcord's interface, so they stay. Plain F8 on Discord's window is swallowed, so Discord never sees it.
 
 export default definePlugin({
     name: "Hide Endcord",

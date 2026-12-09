@@ -81,7 +81,7 @@ pub struct PluginInfo {
     /// The plugin's own buttons: `{ key: { label, description } }`
     #[serde(default)]
     pub actions: serde_json::Value,
-    /// Turning it on or off shows fully only after Discord restarts
+    /// Toggling it needs a Discord restart
     #[serde(default, rename = "restartNeeded")]
     pub restart_needed: bool,
 }
@@ -148,7 +148,7 @@ impl Wants {
         self.events.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(name)
     }
 
-    /// Whether some plugin intercepts `name`; an event only listened to can't change, so nobody needs to wait for it
+    /// Whether some plugin intercepts `name`. An event that is only listened to can't change, so nobody waits for it.
     pub fn intercepted(&self, name: &str) -> bool {
         self.intercepts.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(name)
     }
@@ -224,8 +224,8 @@ fn reply(value: Value<'_>) -> rquickjs::Result<Reply> {
     Ok(Reply::Text(text))
 }
 
-/// A reply that goes back into Discord's traffic (an event, a request, a response) must be JSON: anything else
-/// (`undefined` from a payload that wasn't one) would reach Discord as a broken frame. Such a reply counts as no change.
+/// A reply going back into Discord's traffic must be JSON, or Discord would get a broken frame. Anything else counts as
+/// no change.
 fn json_only(reply: Option<Reply>) -> Option<Reply> {
     let json = |text: &str| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
     match reply {
@@ -253,8 +253,8 @@ struct Timer {
     due: Instant,
 }
 
-/// The most timers one plugin may have waiting at once; past it, its `setTimeout` throws. Per plugin, so one plugin's
-/// timers never leave another without any
+/// The most timers one plugin may have waiting. Past it, `setTimeout` throws. Per plugin, so one plugin can't use up
+/// another's.
 const MAX_TIMERS: usize = 4096;
 
 /// The next `net.fetch` number, across every plugin and every load
@@ -354,7 +354,7 @@ impl Engine {
         *self.wants.intercepts.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = intercepts;
         self.wants.requests.store(requests, Ordering::Relaxed);
         self.wants.responses.store(responses, Ordering::Relaxed);
-        // A slow request handler that stopped no longer makes every message wait the longer while
+        // Once a slow request handler is gone, requests stop waiting the longer time
         self.wants.slow.store(slow, Ordering::Relaxed);
     }
 
@@ -407,8 +407,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Calls the plugin's stop() and removes everything it registered, even if stop() throws or runs past its budget:
-    /// that is a call of its own, since running out of time ends a call without its `finally`
+    /// Calls the plugin's stop() and removes everything it registered, even if stop() throws or runs out of time. The
+    /// cleanup is a separate call because running out of time skips `finally`.
     pub fn stop(&mut self, id: &str) -> Result<(), Error> {
         let index = self.index(id)?;
         if !self.plugins[index].running {
@@ -540,7 +540,7 @@ impl Engine {
         self.dispatch_within(index, name, args, self.options.budget)
     }
 
-    /// As [`Self::dispatch`], with its own budget: READY is megabytes, and gets the start budget to be read in
+    /// Like [`Self::dispatch`] with its own budget, since READY is megabytes and gets the start budget
     fn dispatch_within<A>(&self, index: usize, name: &str, args: A, budget: Duration) -> Option<Reply>
     where
         A: for<'js> rquickjs::function::IntoArgs<'js>,
@@ -697,7 +697,7 @@ impl Engine {
         native.set(
             "fetchNow",
             Function::new(ctx.clone(), move |json: String| {
-                // Waiting for the answer isn't the plugin's own time: its budget moves on by as long
+                // Waiting for the answer doesn't count against the plugin's budget
                 let asked = Instant::now();
                 let answer = host.fetch_now(&plugin, &json);
                 if let Some(until) = deadline.get() {

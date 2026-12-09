@@ -1,8 +1,6 @@
-//! The Discord functions the in-Discord page draws with, as measured on one Phoenix build by reading its code (no
-//! symbols; see docs/SETTINGS-PAGE.md for how each was identified). They are generic gpui and mana-kit builders that
-//! were monomorphised into the build, so unlike the sidebar they can't yet be found again by shape on a new build: the
-//! page only turns on for the build they were measured on, and every entry is checked against that build's code
-//! before use.
+//! Discord functions and layouts the in-Discord page draws with, measured by reading one Phoenix build's code (see
+//! docs/SETTINGS-PAGE.md). They are monomorphised gpui and mana-kit builders that can't be re-found by shape yet, so the
+//! page only turns on for that build, and every entry is checked against its code before use.
 
 use endcord_sigscan::Image;
 
@@ -52,8 +50,8 @@ pub const FUNCTIONS: &[(&str, u32, Check)] = &[
     // mana_html::hosted::display::Divider: `new(out[0x290])`, into AnyElement `(out, &Divider)`
     ("divider_new", 0x04fa_1cb0, Check::Starts),
     ("divider_into_any", 0x04fc_16e0, Check::Starts),
-    // mana_html::hosted::Button: `new(out[0x288], id ptr, id len, &SharedString moved)` (one of the per-crate copies,
-    // this one in the login screens), the step every caller runs on its inner element before the click callback
+    // mana_html::hosted::Button: `new(out[0x288], id ptr, id len, &SharedString moved)` (the login screens' per-crate
+    // copy), the prepare step every caller runs on its inner element before setting the click callback
     // `(out[0x228], &Button)`, and into AnyElement `(out, &Button)`
     ("button_new", 0x02fa_e9ae, Check::Starts),
     ("button_prepare", 0x07a2_8870, Check::Starts),
@@ -73,8 +71,8 @@ pub const FUNCTIONS: &[(&str, u32, Check)] = &[
     ("deferred_into_any", 0x051c_a910, Check::Starts),
 ];
 
-/// Text variants of mana's Text component: indexes into its typography table (`heading-xs/medium`,
-/// `heading-xs/semibold`, … `body-md/normal`, …), read from the names stored with it
+/// mana Text variants, indexes into its typography table (`heading-xs/medium`, `heading-xs/semibold`, …
+/// `body-md/normal`, …) as named by the strings stored with it
 pub const TEXT_SECTION: u16 = 1; // heading-xs/semibold, 14 px
 pub const TEXT_VALUE: u16 = 7; // heading-lg/semibold, 20 px
 pub const TEXT_TITLE: u16 = 9; // heading-xl/semibold, 24 px
@@ -98,7 +96,7 @@ pub const DIVIDER_SIZE: usize = 0x290;
 pub const BUTTON_SIZE: usize = 0x288;
 /// The part of a Button `button_prepare` rewrites (its inner element)
 pub const BUTTON_INNER: usize = 0x228;
-/// A Card's `StyleRefinement` is its first field; this byte turns on the theme's padding (Card's render checks it)
+/// Card's render applies the theme's padding when this byte is set. Its `StyleRefinement` is the first field.
 pub const CARD_PADDED: usize = 0x299;
 /// A Button's variant byte: 0 primary, 1 secondary (the multi-step modal's "next" and "secondary" buttons)
 pub const BUTTON_VARIANT: usize = 0x222;
@@ -113,30 +111,28 @@ pub const CLICKABLE_DIV: usize = 0x188;
 /// `Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`, called like a Button's
 pub const CLICKABLE_CALLBACK: usize = 0x220;
 
-/// An Icon as Discord's callers write it: `[0] = 2`, `+0x20` size (3 as Party Mode's back arrow), `+0x28` colour (a
-/// theme colour word), `+0x38` the icon's number in Discord's icon set, `+0x3b = 1`
+/// An Icon as Discord's callers fill it: `[0] = 2`, `+0x20` size (3 for Party Mode's back arrow), `+0x28` theme colour
+/// word, `+0x38` icon number, `+0x3b = 1`
 pub const ICON_SIZE: usize = 0x40;
 pub const ICON_SCALE: usize = 0x20;
 pub const ICON_COLOR: usize = 0x28;
 pub const ICON_ID: usize = 0x38;
-/// Icons by their number in Discord's icon set, the icon names in alphabetical order: Settings (a gear) and XSmall
+/// Icon numbers index Discord's icon set sorted by name. Settings (a gear) and XSmall.
 pub const ICON_SETTINGS: u16 = 0x0223;
 pub const ICON_CLOSE: u16 = 0x02bb;
 /// MagnifyingGlass
 pub const ICON_SEARCH: u16 = 0x0184;
-/// ChevronSmallDown and ChevronSmallUp, at the end of a drop-down's field (closed, open), and CheckmarkSmall by a picked
-/// choice
+/// ChevronSmallDown and ChevronSmallUp for a closed and open drop-down, CheckmarkSmall by the picked choice
 pub const ICON_CHEVRON_DOWN: u16 = 0x0075;
 pub const ICON_CHEVRON_UP: u16 = 0x0078;
 pub const ICON_CHECK: u16 = 0x006f;
 /// Pencil, for the Custom Profile row
 pub const ICON_PENCIL: u16 = 0x01e5;
-/// EyeDropper and ArrowsUpDown, in a colour picker: pick a colour off the screen, switch how its numbers show
+/// EyeDropper and ArrowsUpDown, for the colour picker's screen picker and number format switch
 pub const ICON_EYEDROPPER: u16 = 0x0119;
 pub const ICON_ARROWS_UP_DOWN: u16 = 0x0023;
 
-/// Icons a plugin's setting may name (`icon` in its schema), by their name in Discord's icon set and their number in it
-/// on this build
+/// Icons a plugin setting may name (`icon` in its schema), with their number on this build
 pub const ICON_NAMES: &[(&str, u16)] = &[
     ("ArrowsUpDown", 0x0023),
     ("Badge", 0x002a),
@@ -175,17 +171,15 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("Warning", 0x02a9),
 ];
 
-/// An icon's number by its name, among [`ICON_NAMES`]
 pub fn icon_named(name: &str) -> Option<u16> {
     ICON_NAMES.iter().find(|(known, _)| *known == name).map(|&(_, id)| id)
 }
 
-/// The Interactivity's hitbox behaviour: 1 is BlockMouse (Discord's floating layers set it), so what is under it gets no
-/// clicks
+/// Interactivity's hitbox behaviour. Discord's floating layers set 1 (BlockMouse) so nothing under them gets clicks.
 pub const HITBOX_BEHAVIOR: usize = 0x4df;
 pub const BLOCK_MOUSE: u8 = 1;
-/// BlockMouseExceptScroll: clicks stop here, the scroll wheel goes on to what is under it (five of Discord's own
-/// floating layers write 2 here through the same Interactivity accessor)
+/// BlockMouseExceptScroll: clicks stop, the scroll wheel passes through. Five of Discord's floating layers write it
+/// through the same Interactivity accessor.
 pub const BLOCK_MOUSE_EXCEPT_SCROLL: u8 = 2;
 pub const DEFERRED_SIZE: usize = 0x28;
 /// The theme colour word Party Mode and the quick switcher give their icons

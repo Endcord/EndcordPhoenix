@@ -1,6 +1,3 @@
-// NoProfileThemes: Endcord's NoProfileThemes on Phoenix. Other people's profiles open without their Nitro theme
-// colours; yours keeps its own.
-
 export default definePlugin({
     name: "NoProfileThemes",
     description: "Completely removes Nitro profile themes from everyone but yourself",
@@ -8,7 +5,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance"],
-    // What it changes comes with users and profiles as Discord loads them: ones already loaded change after a restart
+    // profiles Discord already loaded keep their theme until a restart
     restartNeeded: true,
     start(ctx) {
         ctx.http.onResponse({ method: "GET", path: "/users/:id/profile" }, response => {

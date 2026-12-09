@@ -1,10 +1,6 @@
-//! Real-build check for `settings_map::derive`: on the installed Phoenix build every derived address must be the one
-//! measured by hand (and proven live) on that build. Ignored by default because it needs the installed Discord.exe:
-//!
-//! `cargo test -p endcord-loader --test settings_map -- --ignored --nocapture`
-//!
-//! `ENDCORD_PHOENIX_EXE` points it at another Discord.exe. On a new build the measured values below won't match, but the
-//! derivation should still succeed: run with `--nocapture` to see the new map.
+//! Checks `settings_map::derive` against addresses measured by hand on the installed Phoenix build. Ignored by default:
+//! `cargo test -p endcord-loader --test settings_map -- --ignored --nocapture` (`ENDCORD_PHOENIX_EXE` picks another
+//! Discord.exe). On a new build the values won't match, but derivation should still succeed and print the new map.
 
 use endcord::settings_map::{self, SettingsMap};
 use endcord_sigscan::{Image, Layout, XrefIndex};
@@ -34,8 +30,7 @@ fn derive_with(check: impl FnOnce(&Image<'_>, &SettingsMap)) -> SettingsMap {
 #[ignore = "needs the installed Phoenix Discord.exe"]
 fn derives_the_addresses_measured_on_the_installed_build() {
     let map = derive_with(|image, map| {
-        // The four functions the sidebar hooks have bounds from the exception table, not guessed ones: a hook refuses
-        // guessed bounds, which would take the Endcord rows away
+        // The four hooked functions need exception-table bounds. Hooks refuse guessed ones, which would drop the rows.
         for (name, (begin, end)) in [("filter", map.filter), ("sections", map.sections), ("section_view", map.section_view), ("section_load", map.section_load)]
         {
             let function = image.function_containing(begin).unwrap_or_else(|| panic!("{name} is a function"));
@@ -109,6 +104,20 @@ fn the_typing_function_is_found_by_its_shape() {
 
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
+fn the_member_since_date_helper_is_found_from_its_call_site() {
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let image = Image::parse(&bytes, Layout::File).expect("the build parses");
+    let function = endcord::member_since::derive(&image).unwrap_or_else(|error| panic!("{error}"));
+    println!("member since: {:#x}..{:#x}", function.begin, function.end);
+    if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
+        // The 0x1e-byte wrapper called after `(id >> 22) + 1420070400000` at 0xacfe2ad
+        assert_eq!((function.begin, function.end), (0x4afe773, 0x4afe791));
+    }
+}
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
 fn your_own_actions_are_found_by_their_shapes() {
     let path = installed_exe();
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -159,8 +168,7 @@ fn the_serde_sites_are_found_by_their_shapes() {
     }
 }
 
-/// The names in Discord's icon set, in order (the set numbers icons alphabetically): the table of pointers to them sits
-/// at this file offset on the measured build
+/// File offset of the pointer table to Discord's icon names (numbered alphabetically) on the measured build
 const ICON_NAME_TABLE: usize = 0x1562_d4c8;
 
 #[test]
@@ -173,7 +181,7 @@ fn the_named_icons_are_the_ones_measured() {
         return;
     }
     let image = Image::parse(&bytes, Layout::File).expect("the build parses");
-    // Each entry points at its name; names are stored back to back, so one ends where the next entry's starts
+    // Each entry points at its name. Names are stored back to back, so one ends where the next starts.
     let pointers: Vec<u64> = (0..800)
         .map(|index| u64::from_le_bytes(bytes[ICON_NAME_TABLE + index * 8..ICON_NAME_TABLE + index * 8 + 8].try_into().unwrap()))
         .take_while(|&pointer| pointer > image.image_base && pointer < image.image_base + 0x2000_0000)

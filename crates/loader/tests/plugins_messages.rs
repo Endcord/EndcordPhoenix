@@ -38,7 +38,8 @@ fn no_errors(host: &StandIn) {
 
 #[test]
 fn text_commands_make_their_messages() {
-    let ids = ["bold-text", "clap-text", "leet-text", "reverse-text", "space-out", "starify", "vibe-check", "color-text", "calculator", "ship-calc", "google-that"];
+    let ids =
+        ["bold-text", "clap-text", "leet-text", "reverse-text", "space-out", "starify", "vibe-check", "color-text", "calculator", "ship-calc", "google-that"];
     let (mut engine, host) = with(&ids);
     assert_eq!(command(&mut engine, "/bold Hi 2").as_deref(), Some("𝐇𝐢 𝟐"));
     assert_eq!(command(&mut engine, "/clap put claps here").as_deref(), Some("put 👏 claps 👏 here"));
@@ -54,7 +55,11 @@ fn text_commands_make_their_messages() {
     assert_eq!(command(&mut engine, "/calc alert(1)"), None);
     assert!(host.toasts().iter().any(|(_, text)| text.contains("Only numbers")));
     let ship = command(&mut engine, "/ship Alice Bob").unwrap();
-    assert_eq!(ship, command(&mut engine, "/ship bob alice").unwrap().replace("**bob**", "**Alice**").replace("**alice**", "**Bob**"), "the same pair, the same score");
+    assert_eq!(
+        ship,
+        command(&mut engine, "/ship bob alice").unwrap().replace("**bob**", "**Alice**").replace("**alice**", "**Bob**"),
+        "the same pair, the same score"
+    );
     assert_eq!(command(&mut engine, "/googlethat rust lang").as_deref(), Some("https://www.google.com/search?q=rust%20lang"));
     no_errors(&host);
 }
@@ -74,13 +79,16 @@ fn outgoing_text_plugins_change_what_is_sent() {
 
     let (mut engine, host) = with(&["zero-width-sanitizer"]);
     assert_eq!(send(&mut engine, "5", "hi\u{200b}there\u{feff}").as_deref(), Some("hithere"));
-    assert!(host.toasts().iter().any(|(_, text)| text.contains("tracking characters removed")));
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("Removed invisible characters")));
 
     let (mut engine, _) = with(&["signature"]);
     assert_eq!(send(&mut engine, "5", "yo").as_deref(), Some("yo\n> a chronic discord user"));
 
     let (mut engine, _) = with(&["embedded-urls"]);
-    assert_eq!(send(&mut engine, "5", "look https://x.com/a/status/1?s=2 and https://ok.test/").as_deref(), Some("look https://www.fxtwitter.com/a/status/1?s=2 and https://ok.test/"));
+    assert_eq!(
+        send(&mut engine, "5", "look https://x.com/a/status/1?s=2 and https://ok.test/").as_deref(),
+        Some("look https://www.fxtwitter.com/a/status/1?s=2 and https://ok.test/")
+    );
 
     let (mut engine, _) = with(&["normalize-message-links"]);
     assert_eq!(send(&mut engine, "5", "https://canary.discord.com/channels/1/2/3").as_deref(), Some("https://discord.com/channels/1/2/3"));

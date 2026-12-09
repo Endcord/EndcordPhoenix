@@ -1,34 +1,28 @@
-// Relationship Notifier: tells you when a friend removes you, a friend request you got is taken back, or you are
-// removed from a server or a group chat, as Endcord's RelationshipNotifier does. What you remove yourself isn't told:
-// the loader says when you act on a friend, a group or a server (ENDCORD_USER_ACTION), where Endcord's version marks
-// the id. It also keeps, per account, the servers, groups and friends you had, so the next start can tell what was
-// lost while Discord was closed.
-//
-// The notifications are Windows notifications. Names come from what Discord sent this session; a friend it never
-// named shows as their id.
+// Removals you make yourself are skipped. The loader sends ENDCORD_USER_ACTION when you act on a friend, group or server.
+// Servers, groups and friends are saved per account so the next start can report what changed while Discord was closed.
+// Names come from this session, so a friend Discord never named shows as their ID.
 
 const FRIEND = 1;
 const BLOCKED = 2;
 const INCOMING_REQUEST = 3;
 const OUTGOING_REQUEST = 4;
 const GROUP_DM = 3;
-/// How long after you acted a removal counts as yours
+// a removal this soon after you acted counts as yours
 const YOURS_FOR = 5000;
-/// Phoenix shows "You have left the server" once leaving is done, which can be just after the server's removal
-/// arrives: a server's removal waits this long before it is told
+// Phoenix's "You have left the server" can come just after GUILD_DELETE, so the notification waits
 const SERVER_WAIT = 3000;
 
 export default definePlugin({
     name: "Relationship Notifier",
-    description: "Notifies you when a friend, group chat, or server removes you.",
+    description: "Notifies you when a friend, group chat, or server removes you",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "2.0.0",
     category: "social",
     tags: ["popular", "Friends", "Notifications"],
     settings: {
-        offlineRemovals: { type: "boolean", default: true, description: "Notify you when starting discord if you were removed while offline." },
+        offlineRemovals: { type: "boolean", default: true, description: "On startup, notify about removals while Discord was closed" },
         friends: { type: "boolean", default: true, description: "Notify when a friend removes you" },
-        friendRequestCancels: { type: "boolean", default: true, description: "Notify when a friend request is cancelled" },
+        friendRequestCancels: { type: "boolean", default: true, description: "Notify when a friend request is canceled" },
         servers: { type: "boolean", default: true, description: "Notify when removed from a server" },
         groups: { type: "boolean", default: true, description: "Notify when removed from a group chat" }
     },
@@ -36,14 +30,14 @@ export default definePlugin({
         // id -> { id, name }
         const guilds = new Map();
         const groups = new Map();
-        // Servers Discord says are down, which aren't left
+        // servers Discord reports as down, which you haven't left
         const unavailable = new Set();
-        // id -> relationship type, and what each user is called
+        // id -> relationship type, and id -> name
         const relationships = new Map();
         const users = new Map();
         let friends = { friends: [], requests: [] };
         let me = null;
-        // When you last acted on each kind, from the loader
+        // when you last acted on each kind, from ENDCORD_USER_ACTION
         const acted = { relationships: 0, group_dms: 0, leave_guild: 0 };
 
         const notify = text => ctx.ui.toast(text);
@@ -77,7 +71,7 @@ export default definePlugin({
                 if (type === FRIEND) friends.friends.push(id);
                 else if (type === INCOMING_REQUEST) friends.requests.push(id);
             }
-            // Names go with them, since Phoenix can't look a user up later
+            // names are saved too, since Phoenix can't look a user up later
             const names = {};
             for (const id of [...friends.friends, ...friends.requests]) names[id] = nameOf(id);
             save("friends", { ...friends, names });
@@ -88,7 +82,7 @@ export default definePlugin({
             return (channel.recipient_ids ?? []).map(id => byId.get(String(id)) ?? { id, username: nameOf(id) });
         };
 
-        // Everything as READY has it, then what was lost while Discord was closed
+        // sync from READY, then report what was lost while Discord was closed
         const syncAndRunChecks = ready => {
             me = ready.user?.id ? String(ready.user.id) : null;
             if (!me) return;
@@ -106,7 +100,7 @@ export default definePlugin({
             for (const guild of ready.guilds ?? []) {
                 if (guild.unavailable) unavailable.add(String(guild.id));
                 if (guild.unavailable && !guild.properties && !guild.name) {
-                    // Down now: kept as it was known, so it isn't told as lost
+                    // down right now, so keep the saved entry rather than report it lost
                     const known = oldGuilds.get(String(guild.id));
                     if (known) guilds.set(known.id, known);
                     continue;
@@ -242,6 +236,6 @@ export default definePlugin({
             syncFriends();
         });
 
-        // Started after READY: the loader hands it READY again, so this begins with what Discord has
+        // a plugin started after READY still gets it, the loader replays it
     }
 });

@@ -1,6 +1,5 @@
-// NoBlockedMessages: Endcord's NoBlockedMessages on Phoenix. Messages from people you blocked (and, if you like, people
-// you ignore) never reach Discord while it runs, so there is no "blocked message" line, unread mark or ping for them.
-// Messages Discord loads from history are drawn by Phoenix itself and still show its collapsed line.
+// New messages are dropped before Discord sees them, so there's no line, unread mark or ping. History loaded later is
+// drawn by Phoenix and still shows its collapsed "blocked message" line.
 
 export default definePlugin({
     name: "NoBlockedMessages",
@@ -10,7 +9,7 @@ export default definePlugin({
     category: "filters",
     tags: ["Accessibility", "Chat"],
     settings: {
-        applyToIgnoredUsers: { type: "boolean", default: true, description: "Additionally apply to 'ignored' users" }
+        applyToIgnoredUsers: { type: "boolean", default: true, description: "Also hide messages from ignored users" }
     },
     start(ctx) {
         // user id -> { type, ignored }

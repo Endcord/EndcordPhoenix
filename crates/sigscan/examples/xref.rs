@@ -1,6 +1,6 @@
 //! Lists the code that takes the address of a data RVA RIP-relatively (lea/mov/movups), with the function each
 //! reference sits in: `cargo run --release --example xref -- <exe> <rva>...`. Meant for vtables and statics that
-//! no string names. Reads the file only.
+//! no string names.
 
 use endcord_sigscan::{Image, Layout, XrefIndex};
 

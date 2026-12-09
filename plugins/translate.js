@@ -1,9 +1,5 @@
-// Translate: Endcord's Translate on Phoenix, through Google Translate as Endcord asks it. With Auto-Translate on, what you
-// send goes out translated into your language for sent messages (the send waits for it, up to a couple of seconds; a
-// failure sends it as written, with a notification). "Translate last message" translates the last message someone sent
-// in the channel you last typed in, into your language for received messages, and shows it in a notification and on the
-// clipboard. (Endcord adds a button to each message and to the chat bar; Phoenix draws those itself. DeepL and Kagi need
-// an API key or a session sent as a credential, which plugins can't send here, so Google is the one service.)
+// Google only. DeepL and Kagi need an API key or session sent as a credential, which plugins can't send. Endcord's
+// buttons on messages and the chat bar have no place in Phoenix, so "Translate last message" is an action instead.
 
 const GOOGLE_KEY = "google-key-removed-from-history";
 
@@ -21,7 +17,7 @@ const language = (value, fallback) => (/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^a
 
 export default definePlugin({
     name: "Translate",
-    description: "Translate messages with Google Translate, DeepL or Kagi.",
+    description: "Translate messages with Google Translate",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
@@ -58,7 +54,7 @@ export default definePlugin({
             }
         });
 
-        // The last message someone else sent, per channel
+        // channel -> last message someone else sent
         const last = new Map();
         const remember = message => {
             if (!message?.channel_id || message.author?.id === ctx.discord.me()?.id) return;
@@ -72,7 +68,7 @@ export default definePlugin({
             const channel = ctx.discord.currentChannel();
             const content = channel && last.get(channel);
             if (!content) {
-                ctx.ui.toast("No message to translate yet: type in a channel first, then wait for someone to write.");
+                ctx.ui.toast("No message to translate yet. Type in a channel first, then wait for someone to write.");
                 return;
             }
             const [from, to] = languages("received");

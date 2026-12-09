@@ -1,7 +1,5 @@
-// SecretGuard: Endcord's SecretGuard on Phoenix. A message that looks like it has a token, a key, a password or a card
-// number in it isn't sent: what Discord receives is the message without its text, which it refuses, so nothing leaves
-// your computer and Phoenix shows the message as not sent. Send it again within a minute (Phoenix's retry, or the same
-// text again) and it goes as written.
+// A held message goes out with empty content, which Discord refuses, so Phoenix shows it as not sent. The same text
+// sent again within a minute (Phoenix's retry or a resend) goes through.
 
 function luhn(digits) {
     let sum = 0;
@@ -14,7 +12,7 @@ function luhn(digits) {
 }
 
 const pattern = re => text => re.test(text);
-// şifre and пароль, written from their code points
+// şifre, contraseña and пароль, written from their code points
 const PASSWORD_WORDS = ["password", "passwd", "pwd", `${String.fromCharCode(0x15f)}ifre`, "parola", `contrase${String.fromCharCode(0xf1)}a`, "mot de passe", String.fromCharCode(0x43f, 0x430, 0x440, 0x43e, 0x43b, 0x44c)];
 const LETTER_BEFORE = new RegExp(`(?<![\\w${String.fromCharCode(0xc0)}-${String.fromCharCode(0x24f)}${String.fromCharCode(0x400)}-${String.fromCharCode(0x4ff)}])`);
 const PASSWORD = new RegExp(`${LETTER_BEFORE.source}(?:${PASSWORD_WORDS.join("|")})\\s*[:=]\\s*\\S{4,}`, "i");
@@ -32,8 +30,8 @@ export default definePlugin({
     },
     start(ctx) {
         const SECRETS = [
-            // A Discord token is the account's id in base64, a timestamp and a signature, joined by dots (an account from
-            // before late 2015 has a 17-digit id: 23 characters in base64)
+            // id in base64, timestamp and signature, joined by dots. Accounts from before late 2015 have 17-digit ids,
+            // which are 23 characters in base64.
             { name: "a Discord token", test: pattern(/\b[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{27,40}\b|\bmfa\.[\w-]{80,}/) },
             { name: "a webhook link", test: pattern(/discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]{50,}/i) },
             { name: "a private key", test: pattern(/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/) },
@@ -42,7 +40,7 @@ export default definePlugin({
             { name: "a login token", test: pattern(/\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{20,}/) },
             {
                 name: "a card number",
-                // Only the lengths and first digits cards have: Discord's ids are 17 to 19 digits, so they never match
+                // card lengths and prefixes only, so 17 to 19 digit Discord ids never match
                 test: text =>
                     ctx.settings.cards &&
                     [...text.matchAll(/(?<![\d.,])(?:\d[ -]?){14,15}\d(?![\d.,])/g)].some(m => {
@@ -67,10 +65,10 @@ export default definePlugin({
                 return;
             }
             stopped = { channelId, content, at: Date.now() };
-            // Files go with a message whatever its text: only the text is held back then
+            // attachments still go, only the text is held back
             const files = Array.isArray(request.body?.attachments) && request.body.attachments.length > 0;
             ctx.ui.toast(files
-                ? `This message looks like it has ${found.name} in it, so its text wasn't sent (its files were). Send it again to send the text anyway.`
+                ? `This message looks like it has ${found.name} in it, so only its files were sent. Send it again to send the text too.`
                 : `This message looks like it has ${found.name} in it, so it wasn't sent. Send it again to send it anyway.`);
             return { ...request, body: { ...request.body, content: "" } };
         });

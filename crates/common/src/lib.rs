@@ -1,6 +1,5 @@
-//! What the loader inside Discord and the launcher share. Endcord's settings live in Discord's own settings, drawn by
-//! the loader; everything they change is a file under Endcord's home, which the loader watches. Files are the whole
-//! contract, so a file edited by hand works the same as a switch flipped in Discord.
+//! Shared by the loader and the launcher. Every setting is a file under Endcord's home that the loader watches, so
+//! editing a file by hand works the same as flipping a switch in Discord.
 //!
 //! ```text
 //! %APPDATA%\EndcordPhoenix\
@@ -41,8 +40,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordPhoenix`. A folder left by a release from before the rename
-    /// (`%APPDATA%\EndcordNative`) is moved there first, so settings and plugins carry over.
+    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordPhoenix`. A pre-rename `%APPDATA%\EndcordNative` is moved there first so
+    /// settings and plugins carry over.
     pub fn discover() -> Self {
         let root = std::env::var_os(HOME_VARIABLE).map(PathBuf::from).unwrap_or_else(|| {
             let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -93,8 +92,8 @@ impl Paths {
     }
 }
 
-/// Writes through a temporary file and a rename, so a reader never sees half a file. Each write has a temporary file of
-/// its own, so two threads writing the same file at once never rename each other's half-written one into place.
+/// Writes through a temporary file and a rename so readers never see half a file. Each write gets its own temporary
+/// file so two threads can't rename each other's half-written one into place.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = path.parent() {
@@ -111,8 +110,8 @@ pub fn without_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
 }
 
-/// Before a JSON file is written over: when it is there but doesn't read as a JSON object (edited by hand and broken),
-/// it is kept as `<name>.unreadable` rather than lost, since the write starts from defaults
+/// Keeps a file that isn't a JSON object (broken by hand editing) as `<name>.unreadable` before defaults are written
+/// over it
 pub fn keep_unreadable(path: &Path) {
     let Ok(bytes) = fs::read(path) else { return };
     if !matches!(serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)), Ok(serde_json::Value::Object(_))) {
@@ -145,15 +144,15 @@ pub struct Config {
     pub prerelease_updates: bool,
     /// Look for an update, and install it, each time `endcord-launch` starts Discord
     pub auto_update: bool,
-    /// Start Discord with Endcord when the user signs in to Windows: the loader keeps a Run entry for `endcord-launch`
+    /// Start Discord with Endcord at Windows sign-in, through a Run entry for `endcord-launch` that the loader keeps
     pub start_on_login: bool,
-    /// When it starts that way, minimize its window
+    /// Minimize the window when started that way
     pub start_minimized: bool,
     /// Where the Endcord Settings group sits in Discord's settings sidebar
     pub settings_location: SettingsLocation,
     /// Write every event the plugins see to the log
     pub debug_log: bool,
-    /// Log where Discord crashed, from the next start (`ENDCORD_CRASH_PROBE` does the same)
+    /// Log where Discord crashes, from the next start (`ENDCORD_CRASH_PROBE` does the same)
     pub crash_probe: bool,
 }
 
@@ -174,9 +173,9 @@ impl Default for Config {
     }
 }
 
-/// Where the Endcord Settings group goes among the groups of Discord's settings sidebar (General, Billing with Nitro,
-/// Experience, Games & Apps, then the unheaded group with Developer and Log Out). The choices are Endcord's own; on
-/// Phoenix "Below Activity Settings" and "At the very bottom" land in the same place, since nothing sits between them.
+/// Where the Endcord Settings group goes among the sidebar groups (General, Billing with Nitro, Experience, Games & Apps,
+/// then the unheaded one with Developer and Log Out). The choices are Endcord's own. On Phoenix "Below Activity
+/// Settings" and "At the very bottom" land in the same place since nothing sits between them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsLocation {
@@ -204,7 +203,7 @@ impl SettingsLocation {
         SettingsLocation::Bottom,
     ];
 
-    /// As the choice reads
+    /// The label in the drop-down
     pub fn label(self) -> &'static str {
         match self {
             SettingsLocation::Top => "At the very top",
@@ -254,8 +253,7 @@ impl Config {
         self.plugins.get(plugin).copied().unwrap_or(false)
     }
 
-    /// Writes a config listing the built-in plugins, all off, when none exists yet, so the folder and the plugin list
-    /// are there for the user to turn on. Returns whether it wrote one.
+    /// Writes a config with every built-in off when none exists. Returns whether it wrote one.
     pub fn seed_if_missing(paths: &Paths) -> io::Result<bool> {
         if paths.config().exists() {
             return Ok(false);
@@ -268,9 +266,8 @@ impl Config {
         Ok(true)
     }
 
-    /// Adds built-ins that appeared after this config was written, all off, and carries a renamed built-in's switch
-    /// over to its new id. Returns whether anything changed; the launcher calls this on every start so a new release's
-    /// plugins show up without touching the ones already on.
+    /// Adds new built-ins (off) and moves a renamed built-in's switch to its new id. Returns whether anything changed.
+    /// The launcher calls it on every start.
     pub fn sync_builtins(&mut self) -> bool {
         let mut changed = false;
         for (old, new) in RENAMED {
@@ -289,7 +286,7 @@ impl Config {
     }
 }
 
-/// What the loader reports about itself. The launcher prints it; nothing reads it to decide anything inside Discord.
+/// What the loader reports about itself. The launcher and the Endcord page show it. Nothing decides anything from it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Status {

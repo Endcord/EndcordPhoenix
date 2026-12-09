@@ -1,5 +1,5 @@
-//! `ctx.ui.playSound(url, volume)`: a sound from an https address, fetched once into `cache\sounds` and played through
-//! Windows' MCI on a thread of its own, so AntiSnitch's alarm and WebcamStartNotifier's chimes sound as in Endcord.
+//! `ctx.ui.playSound(url, volume)`: fetches an https sound once into `cache\sounds` and plays it through MCI on its own
+//! thread.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -9,7 +9,7 @@ use windows_sys::Win32::Media::Multimedia::mciSendStringW;
 
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 static NEXT: AtomicU32 = AtomicU32::new(1);
-/// Sounds playing at once; past this many, a new one is skipped
+/// New sounds are skipped while this many play
 const AT_ONCE: usize = 4;
 static PLAYING: AtomicUsize = AtomicUsize::new(0);
 
@@ -22,7 +22,6 @@ fn send(command: &str) -> u32 {
     unsafe { mciSendStringW(wide.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) }
 }
 
-/// A stable file name for an address
 fn file_for(url: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in url.bytes() {
@@ -32,7 +31,7 @@ fn file_for(url: &str) -> String {
     format!("{hash:016x}.{extension}")
 }
 
-/// Plays the sound at `url` at `volume` (0 to 100); returns false when it can't start
+/// `volume` is 0 to 100. False when the sound can't start.
 pub fn play(url: &str, volume: f64) -> bool {
     let Some(folder) = FOLDER.get().cloned() else { return false };
     if PLAYING.fetch_add(1, Ordering::Relaxed) >= AT_ONCE {
@@ -46,7 +45,7 @@ pub fn play(url: &str, volume: f64) -> bool {
         if !path.is_file() {
             match crate::net::get_bytes(&url) {
                 Ok((200, bytes)) if !bytes.is_empty() && bytes.len() < (16 << 20) => {
-                    // Through a temporary file: a half-written one (two plays at once, a crash) would be trusted forever
+                    // Atomic, since a half-written file would stay cached forever
                     _ = endcord_common::write_atomic(&path, &bytes);
                 }
                 _ => {

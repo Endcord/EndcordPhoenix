@@ -1,5 +1,3 @@
-// BoldText: Endcord's BoldText on Phoenix. Typed as a message, "/bold …" is sent as what the command makes of it (Phoenix's own command list doesn't take Endcord's, so the command is read from the message as you send it).
-
 function toBold(text) {
     return [...text].map(ch => {
         const c = ch.codePointAt(0);
@@ -12,12 +10,12 @@ function toBold(text) {
 
 export default definePlugin({
     name: "BoldText",
-    description: "/bold turns your message into unicode bold (works where markdown can't).",
+    description: "/bold writes your message in Unicode bold, which works where Markdown doesn't",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Commands", "Fun"],
     start(ctx) {
-        ctx.commands.register({ name: "bold", description: "Make your text unicode-bold", options: [{ name: "message", description: "The message", type: "string", required: true }], execute: args => toBold(args.message) });
+        ctx.commands.register({ name: "bold", description: "Write your text in Unicode bold", options: [{ name: "message", description: "The message", type: "string", required: true }], execute: args => toBold(args.message) });
     }
 });

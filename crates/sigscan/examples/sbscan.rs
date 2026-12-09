@@ -1,8 +1,6 @@
-//! Site finder for reading code without unwind entries: `cargo run --release --example sbscan -- <exe> <target>...`
-//!
-//! A target is `raw:<rva>:<len>` (linear disassembly of `len` bytes, both hex), `refs:<rva>` (every RIP-relative
-//! load/lea of that address, with the function each site is in), `calls:<rva>` (every `call rel32` to it, by site), or
-//! `pat:<bytes>` (code matches of a byte pattern such as `48 8B 40 28 ?? ??`). Reads the file only.
+//! Finds sites in code without unwind entries: `cargo run --release --example sbscan -- <exe> <target>...`. A target is
+//! `raw:<rva>:<len>` (hex), `refs:<rva>` (RIP-relative loads of it), `calls:<rva>` (`call rel32` to it) or
+//! `pat:<bytes>` (a byte pattern such as `48 8B 40 28 ?? ??`).
 
 use endcord_sigscan::{Image, Layout, Pattern, XrefIndex};
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, Mnemonic, OpKind};

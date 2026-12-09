@@ -1,11 +1,10 @@
-// AutoVaporwave: Endcord's AutoVaporwave on Phoenix. Every message you send goes out in fullwidth text. (Edits keep
-// what you type: Phoenix's edit request isn't reached yet.)
+// Edits go out as typed because Phoenix's edit request isn't reached yet.
 
 const toFullwidth = text => text.replace(/[ -~]/g, c => (c === " " ? String.fromCharCode(0x3000) : String.fromCharCode(c.charCodeAt(0) + 0xfee0)));
 
 export default definePlugin({
     name: "AutoVaporwave",
-    description: "Turn every message you send into fullwidth text automatically.",
+    description: "Turn every message you send into fullwidth text",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",

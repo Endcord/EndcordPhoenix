@@ -40,18 +40,17 @@ struct Loader {
 
 static LOADER: OnceLock<Loader> = OnceLock::new();
 static FRAME_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// Set the first time the frame detour runs, so the log says plainly whether the hook is actually on the live path
+/// Set on the first frame, so the log shows whether the hook is on the live path
 static FRAME_SEEN: AtomicBool = AtomicBool::new(false);
-/// How often the frame detour has been entered at all, whether or not the loader is up yet
+/// Counts every entry, even before the loader is up
 static FRAME_ENTERED: AtomicUsize = AtomicUsize::new(0);
 /// Set in init, so the detour can log its counter before `LOADER` exists
 static FRAME_LOG: OnceLock<Arc<Log>> = OnceLock::new();
 
-/// What the engine read from each plugin, for the in-Discord page, when the folder isn't busy (never blocks the UI
-/// thread)
+/// For the in-Discord page. None while the folder is busy, so the UI thread never blocks.
 pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
     let loader = LOADER.get()?;
-    // A panic in the watch thread leaves the lock poisoned; the folder itself is still whole
+    // A watch thread panic poisons the lock but leaves the folder intact
     let folder = match loader.folder.try_lock() {
         Ok(folder) => folder,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -63,16 +62,14 @@ pub(crate) fn plugin_catalog() -> Option<endcord_common::page::Catalog> {
 /// The signed-in user's id, from READY
 static ME_ID: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
-/// The signed-in user's id, once READY came
 pub(crate) fn me_id() -> Option<String> {
     ME_ID.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }
 
-/// READY's payload as it last came, handed to a plugin started after it
+/// The last READY payload, for plugins started after it
 static LAST_READY: Mutex<Option<Arc<str>>> = Mutex::new(None);
 
-/// Hands the plugins an event of Endcord's own (not from Discord's gateway), without waiting for them; only when a
-/// plugin listens to it
+/// Sends plugins an Endcord event (not from Discord's gateway) without waiting. Skipped when no plugin listens.
 pub(crate) fn tell_plugins(event: &'static str, payload: String) {
     let Some(loader) = LOADER.get() else { return };
     if !loader.engine.wants().event(event) {
@@ -81,8 +78,8 @@ pub(crate) fn tell_plugins(event: &'static str, payload: String) {
     loader.engine.post(move |engine| _ = engine.gateway(event, &payload));
 }
 
-/// Asks the plugins about a request `{ method, path, query, body }`, when one listens to requests; None when none does or
-/// they don't answer within `wait`
+/// Runs a request `{ method, path, query, body }` past the plugins. None when none listens or they don't answer within
+/// `wait`.
 pub(crate) fn ask_request(request: String, wait: Duration) -> Option<Outcome> {
     let loader = LOADER.get()?;
     if !loader.engine.wants().requests() {
@@ -95,7 +92,7 @@ pub(crate) fn ask_request(request: String, wait: Duration) -> Option<Outcome> {
     outcome
 }
 
-/// Asks the plugins about an answer `{ status, body, request }`, as [`ask_request`]
+/// [`ask_request`] for a response `{ status, body, request }`
 pub(crate) fn ask_response(response: String, wait: Duration) -> Option<Outcome> {
     let loader = LOADER.get()?;
     if !loader.engine.wants().responses() {
@@ -108,15 +105,14 @@ pub(crate) fn ask_response(response: String, wait: Duration) -> Option<Outcome> 
     outcome
 }
 
-/// `net.fetch` answers that came while Endcord was still starting (a plugin's start() may fetch), handed over once it
-/// has started
+/// `net.fetch` answers that arrive during startup (a plugin's start() may fetch), delivered once startup is done
 static EARLY_ANSWERS: Mutex<Vec<(String, u32, crate::net::Answer)>> = Mutex::new(Vec::new());
 
 /// Hands a `net.fetch` answer back to the plugin that asked
 pub(crate) fn fetched(plugin: String, request: u32, answer: crate::net::Answer) {
     let Some(loader) = LOADER.get() else {
         EARLY_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((plugin, request, answer));
-        // Started meanwhile: it may already have handed the early ones over
+        // Startup may have finished meanwhile and delivered the early ones already
         if LOADER.get().is_some() {
             hand_over_early_answers();
         }
@@ -135,14 +131,14 @@ fn hand_over_early_answers() {
     }
 }
 
-/// A message typed as `/name …`: what the plugin with that command makes of it, if one has it
+/// What the plugin owning `/name` turns a `/name …` message into, if any
 pub(crate) fn ask_command(text: String, channel: u64, wait: Duration) -> Option<String> {
     let loader = LOADER.get()?;
     let place = serde_json::json!({ "channelId": channel.to_string() }).to_string();
     loader.engine.call(wait, move |engine| engine.command_text(&text, &place)).flatten()
 }
 
-/// Runs an event of Endcord's own through the plugins' intercepts and waits for what they made of it, as [`ask_request`]
+/// [`ask_request`] for an Endcord event, through the plugins' intercepts
 pub(crate) fn ask_event(event: &'static str, payload: String, wait: Duration) -> Option<Outcome> {
     let loader = LOADER.get()?;
     if !loader.engine.wants().event(event) {
@@ -151,22 +147,21 @@ pub(crate) fn ask_event(event: &'static str, payload: String, wait: Duration) ->
     loader.engine.call(wait, move |engine| engine.gateway(event, &payload))
 }
 
-/// Whether a running plugin's request handler fetches something first, so a request is worth waiting longer for
+/// True when a running plugin's request handler fetches first, so requests deserve a longer wait
 pub(crate) fn slow_requests() -> bool {
     LOADER.get().is_some_and(|loader| loader.engine.wants().slow_requests())
 }
 
-/// Hands a press of one of a plugin's own buttons to the plugin, without waiting for it
+/// Delivers a press of a plugin's own button without waiting
 pub(crate) fn plugin_action(plugin: String, key: String) {
     let Some(loader) = LOADER.get() else { return };
     loader.engine.post(move |engine| engine.action(&plugin, &key));
 }
 
-/// Plugin buttons waiting for a save to reach their plugins: the watch thread hands them over right after it applied
-/// the settings files, so the plugin acts on what was saved
+/// Button presses held until the watch thread has applied the saved settings, so the plugin acts on what was saved
 static AFTER_SAVE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-/// A page saved `plugin`'s settings: once the plugin has them, it gets `then` (a button of its own), or `saved`
+/// Once `plugin` has its newly saved settings it gets `then` (one of its buttons), or `saved`
 pub(crate) fn after_save(plugin: String, then: Option<String>) {
     let key = then.unwrap_or_else(|| "saved".to_owned());
     AFTER_SAVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((plugin, key));
@@ -176,18 +171,17 @@ fn take_after_save() -> Vec<(String, String)> {
     std::mem::take(&mut *AFTER_SAVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
-/// Set by the settings page; the watch thread loads every plugin again on its next tick
+/// Set by the settings page. The watch thread reloads every plugin on its next tick.
 static RELOAD: AtomicBool = AtomicBool::new(false);
-/// The config's Debug logging, kept current by the watch thread: every event handed to the plugins is logged (its name,
-/// size and what came of it, never its contents)
+/// The config's Debug logging, kept current by the watch thread. Logs each event's name, size and outcome, never its
+/// contents.
 static DEBUG_LOG: AtomicBool = AtomicBool::new(false);
 
-/// How long Discord's UI thread waits for the plugins to say whether a request goes
+/// How long Discord's UI thread waits for the plugins to allow or block a request
 const REQUEST_WAIT: Duration = Duration::from_millis(100);
 
-/// Whether the running plugins block a request (`http.onRequest` returning false). Asks the engine only when a plugin
-/// listens to requests at all. None when the engine didn't answer within `REQUEST_WAIT` (busy with something else), so
-/// Discord's UI never waits longer than that and the caller can go by its last answer.
+/// Whether a plugin blocks the request (`http.onRequest` returning false). None when the engine is busy past
+/// `REQUEST_WAIT`, so the caller can reuse its last answer.
 pub(crate) fn request_blocked(method: &str, path: &str) -> Option<bool> {
     let Some(loader) = LOADER.get() else { return Some(false) };
     if !loader.engine.wants().requests() {
@@ -210,13 +204,13 @@ fn describe(outcome: &Outcome) -> &'static str {
     }
 }
 
-/// Asks for every plugin to be loaded again from its file, without waiting on the folder lock (this runs on Discord's
-/// UI thread)
+/// Reloads every plugin from its file on the watch thread's next tick. Runs on Discord's UI thread, so it never waits
+/// on the folder lock.
 pub(crate) fn reload_plugins() {
     RELOAD.store(true, Ordering::Relaxed);
 }
 
-/// The memory region at `address`, for the log: where it starts, its size, state, protection and type
+/// For the log: base, size, state, protection and type of the region at `address`
 fn describe_region(address: usize) -> String {
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
     if unsafe { VirtualQuery(address as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
@@ -249,8 +243,8 @@ impl Plugins for EngineThread {
     }
 }
 
-/// Called by the launcher in a thread of its own, while Discord's main thread is still suspended. 0: Endcord runs.
-/// 1: it refused this build or couldn't start, and hooked nothing. 2: it failed unexpectedly, and hooked nothing.
+/// Called by the launcher on its own thread while Discord's main thread is suspended. Returns 0 when running, 1 when
+/// it refused the build or couldn't start, 2 on an unexpected failure. Nothing is hooked unless it returns 0.
 #[unsafe(no_mangle)]
 pub extern "system" fn endcord_init(_: *mut c_void) -> u32 {
     match catch_unwind(init) {
@@ -332,7 +326,7 @@ fn init() -> Result<(), ()> {
     };
     let mut folder = PluginFolder::new(paths.clone());
     folder.sync(&engine, &log);
-    // These start before READY and see it as it comes
+    // Started before READY, so they see it live
     folder.take_started();
     host.set_names(folder.names());
     status.plugins = folder.statuses();
@@ -355,8 +349,8 @@ fn init() -> Result<(), ()> {
             Ok(hook) => {
                 log.info(&format!("{name} region before the write: {before}; after: {}", describe_region(hook.target())));
                 FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
-                // Read the patched bytes back from our own image: the log then shows the jump physically landed, so a
-                // later "no frames" can only mean the function is never called on the live path (inlined or not the one).
+                // Read the patch back so the log proves the jump landed. A later "no frames" then means the function
+                // isn't on the live path (inlined, or the wrong one).
                 let now = unsafe { std::slice::from_raw_parts(hook.target() as *const u8, code.len().min(16)) };
                 log.info(&format!(
                     "hooked {name} at {:#x} (image {:#x}, code slice {:#x}, function {:#x}..{:#x}, {} bytes), trampoline {:#x}; first bytes were [{}], now [{}]",
@@ -389,6 +383,8 @@ fn init() -> Result<(), ()> {
     // SAFETY: as above.
     unsafe { typing::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     // SAFETY: as above.
+    unsafe { crate::member_since::install(&image, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
+    // SAFETY: as above.
     unsafe { actions::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     // SAFETY: as above.
     unsafe { crate::serde_hooks::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
@@ -411,11 +407,11 @@ fn init() -> Result<(), ()> {
     Ok(())
 }
 
-/// Every second: apply changes to the folder; every few, write the status if anything moved
+/// Applies folder changes every second, and every few seconds writes the status if anything changed
 fn watch() {
     let Some(loader) = LOADER.get() else { return };
     let mut ticks = 0u64;
-    // The Start with Windows entry follows the install, should it have moved since it was written
+    // Point the Start with Windows entry at the install, in case it moved
     _ = catch_unwind(settings::apply_login);
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -423,10 +419,10 @@ fn watch() {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let config = Config::load(&loader.paths);
             DEBUG_LOG.store(config.debug_log, Ordering::Relaxed);
-            // Saves made before this sync reach their plugins after it; one made while it runs waits for the next
+            // Saves made before this sync reach their plugins after it. One made during it waits for the next.
             let saved = take_after_save();
-            // The folder is held only while it syncs: the settings page reads its catalog while drawing, and what
-            // follows may wait on Discord's UI thread (the window title)
+            // Hold the folder only for the sync. The settings page reads the catalog while drawing, and what follows
+            // may wait on Discord's UI thread (the window title).
             let (changed, statuses) = {
                 let mut folder = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if RELOAD.swap(false, Ordering::Relaxed) {
@@ -446,11 +442,11 @@ fn watch() {
                 }
                 (changed, folder.statuses())
             };
-            // Read again: the sync can take a while, and a switch flipped meanwhile counts
+            // Read again, since a switch may have flipped during a slow sync
             let config = Config::load(&loader.paths);
             settings::set_hide_endcord(config.enabled("hide-endcord"));
             settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
-            // Buttons pressed on a page that saved first: the plugins have the saved settings now
+            // Button presses held for a save. The plugins have the saved settings now.
             for (plugin, key) in saved {
                 loader.engine.post(move |engine| engine.action(&plugin, &key));
             }
@@ -491,7 +487,7 @@ struct FrameBytes {
 
 type FrameHandler = unsafe extern "C-unwind" fn(usize, usize, *const FrameBytes, usize, usize, usize) -> usize;
 
-/// The largest frame looked at; READY can be several megabytes
+/// Largest frame examined. READY can be several megabytes.
 const LARGEST_FRAME: usize = 256 << 20;
 
 /// The frame's bytes, when the argument has one of the two shapes it is known to have and every byte is readable. A
@@ -516,7 +512,7 @@ unsafe fn frame_bytes<'a>(data: *const FrameBytes) -> Option<&'a [u8]> {
     Some(unsafe { std::slice::from_raw_parts(pointer as *const u8, length) })
 }
 
-/// Stands in for Phoenix's gateway frame handler: (out, session, frame bytes, and three more passed through)
+/// Detour for Phoenix's gateway frame handler `(out, session, frame bytes, …)`, the last three passed through
 unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const FrameBytes, a4: usize, a5: usize, a6: usize) -> usize {
     let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
     let entered = FRAME_ENTERED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -529,8 +525,7 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
         let loader = LOADER.get()?;
         let bytes = unsafe { frame_bytes(data) };
         if !FRAME_SEEN.swap(true, Ordering::Relaxed) {
-            // One-shot: prove the detour runs and spell out the calling convention for the next live run. Addresses and
-            // lengths only, never the frame's contents, so this keeps the loader's promise not to log what people say.
+            // Once: log that the detour runs and which argument shape it got. Addresses and lengths only, never contents.
             let shape = match bytes {
                 Some(b) => format!("frame_bytes read {} bytes, looks like json={}", b.len(), b.first() == Some(&b'{')),
                 None => "frame_bytes could NOT read the third argument (the calling convention differs)".to_owned(),

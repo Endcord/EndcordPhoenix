@@ -24,7 +24,7 @@ fn add_plus_thousand() -> &'static [u8] {
     let mut code = vec![0x53, 0x56, 0x48, 0x83, 0xec, 0x28];
     let after_load = code.len() + 7;
     let body = [0x48, 0x01, 0xc8, 0x48, 0x01, 0xd0, 0x48, 0x83, 0xc4, 0x28, 0x5e, 0x5b, 0xc3];
-    let constant_at = after_load + body.len() + 3; // keep K 8-aligned-ish after some padding
+    let constant_at = after_load + body.len() + 3; // K follows three bytes of int3 padding
     code.extend_from_slice(&[0x48, 0x8b, 0x05]);
     code.extend_from_slice(&((constant_at - after_load) as i32).to_le_bytes());
     code.extend_from_slice(&body);

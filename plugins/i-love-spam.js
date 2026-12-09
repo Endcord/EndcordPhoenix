@@ -1,11 +1,10 @@
-// iLoveSpam: Endcord's iLoveSpam on Phoenix. Messages from people Discord marks as likely spammers aren't hidden: the
-// mark (public flag 1 << 20) is taken off the authors of the messages Discord receives.
+// Clears Discord's likely-spammer public flag from message authors so their messages aren't hidden
 
 const SPAMMER = 1 << 20;
 
 export default definePlugin({
     name: "iLoveSpam",
-    description: "Do not hide messages from 'likely spammers'",
+    description: "Don't hide messages from likely spammers",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "filters",

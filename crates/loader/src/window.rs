@@ -1,5 +1,5 @@
-//! Discord's main window: the biggest visible top-level window of this process that no other window owns. Pets walk
-//! over it, and its thread is Discord's UI thread, where the key hook goes.
+//! Discord's main window, the biggest visible unowned top-level window of this process. Pets walk on it, and its thread
+//! is the UI thread the key hook goes on.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The window found last, kept while it is still a window
 static FOUND: AtomicUsize = AtomicUsize::new(0);
 
-/// Class names of Endcord's own windows, which never count
+/// Endcord's own window classes, never counted
 const OURS: &[&str] = &["EndcordPet", "EndcordNotify"];
 
 struct Search {
@@ -46,7 +46,6 @@ unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
     1
 }
 
-/// Discord's main window, once it has one
 pub fn main_window() -> Option<HWND> {
     let kept = FOUND.load(Ordering::Relaxed) as HWND;
     if !kept.is_null() && unsafe { IsWindow(kept) } != 0 && unsafe { IsWindowVisible(kept) } != 0 {
@@ -64,14 +63,13 @@ pub fn main_window() -> Option<HWND> {
     })
 }
 
-/// The thread that owns Discord's main window: its UI thread
 pub fn ui_thread() -> Option<u32> {
     let window = main_window()?;
     let thread = unsafe { GetWindowThreadProcessId(window, std::ptr::null_mut()) };
     (thread != 0).then_some(thread)
 }
 
-/// Function keys plugins hold back from Discord (`ui.blockKey`): bit n is F(n+1), one count per plugin holding it
+/// `ui.blockKey` holds per function key, index n for F(n+1)
 static HELD_KEYS: [std::sync::atomic::AtomicU32; 12] = [const { std::sync::atomic::AtomicU32::new(0) }; 12];
 
 /// `F1` … `F12` as an index
@@ -80,7 +78,7 @@ fn function_key(name: &str) -> Option<usize> {
     (1..=12).contains(&number).then(|| number - 1)
 }
 
-/// Holds a function key back while `on`, counted per call; false for a key that isn't F1 … F12
+/// Counted per call. False for anything but F1 to F12.
 pub fn hold_key(name: &str, on: bool) -> bool {
     let Some(index) = function_key(name) else { return false };
     if on {
@@ -91,7 +89,7 @@ pub fn hold_key(name: &str, on: bool) -> bool {
     true
 }
 
-/// Whether a key message is for a key held back: the press, its repeat and its release
+/// True for the press, repeats and release of a held key
 pub fn key_held_back(message: &windows_sys::Win32::UI::WindowsAndMessaging::MSG) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F1;
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
@@ -102,9 +100,9 @@ pub fn key_held_back(message: &windows_sys::Win32::UI::WindowsAndMessaging::MSG)
     (VK_F1..VK_F1 + 12).contains(&key) && HELD_KEYS[(key - VK_F1) as usize].load(Ordering::Relaxed) > 0
 }
 
-/// The title Discord gave its window, kept while a plugin's title is up
+/// Discord's own title, saved while a plugin's title is up
 static ORIGINAL_TITLE: std::sync::Mutex<Option<Vec<u16>>> = std::sync::Mutex::new(None);
-/// The title a plugin asked for, put back if Discord changes it
+/// Put back if Discord changes it
 static WANTED_TITLE: std::sync::Mutex<Option<Vec<u16>>> = std::sync::Mutex::new(None);
 
 fn window_title(window: HWND) -> Vec<u16> {
@@ -114,14 +112,14 @@ fn window_title(window: HWND) -> Vec<u16> {
     buffer[..length].to_vec()
 }
 
-/// Sets Discord's window title; empty gives Discord's back. Runs on a thread of its own: the window's thread answers.
+/// Empty restores Discord's title. Runs on its own thread because the window's thread has to answer.
 pub fn set_title(title: &str) {
     let wanted: Option<Vec<u16>> = (!title.is_empty()).then(|| title.encode_utf16().take(500).collect());
     *WANTED_TITLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = wanted;
     _ = std::thread::Builder::new().name("endcord-title".into()).spawn(keep_title);
 }
 
-/// Puts the wanted title up, or Discord's back; the watch thread calls it too, should Discord change it
+/// The watch thread calls this too, in case Discord changes the title
 pub fn keep_title() {
     use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
     let Some(window) = main_window() else { return };
@@ -146,13 +144,13 @@ pub fn keep_title() {
     }
 }
 
-/// Opens an http(s) address in the default browser; anything else is refused
+/// Opens a web or app link through the shell. Files, scripts and shell locations are refused.
 pub fn open_link(url: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let lower = url.to_ascii_lowercase();
     let scheme = lower.split(':').next().unwrap_or_default();
-    // An app's own link (HopOn opens a game launcher's); never a file, a script or a shell location
+    // App links are allowed because HopOn opens game launchers
     let app_link = lower.contains(':')
         && scheme.len() > 1
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))

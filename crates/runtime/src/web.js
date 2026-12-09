@@ -1,7 +1,6 @@
-// The small part of the web platform Endcord's plugins lean on and QuickJS doesn't have: URL, URLSearchParams, atob and
-// btoa. Runs in every plugin's context before the prelude. URL follows the WHATWG parser for the shapes plugins see
-// (absolute http(s), ws(s), mailto:, data: and relative links against a base), without IDNA: hostnames are lowercased,
-// not converted to punycode.
+// URL, URLSearchParams, atob and btoa, which plugins use and QuickJS lacks. Runs before the prelude in every plugin's
+// context. URL follows the WHATWG parser for the shapes plugins see (absolute http(s), ws(s), mailto:, data: and
+// relative links) but has no IDNA, so hostnames are lowercased rather than converted to punycode.
 (() => {
     "use strict";
 

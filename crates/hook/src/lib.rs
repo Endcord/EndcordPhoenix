@@ -1,22 +1,15 @@
-//! x86-64 inline hooks for Windows.
-//!
-//! A hook overwrites the first bytes of a function with `jmp [rip+0]` and the detour's address. The whole instructions
-//! it covers move to a trampoline allocated within 2 GiB of the function, re-encoded for their new address (relative
-//! branches and RIP-relative operands are fixed up), followed by a jump back to the first byte after them. Calling the
-//! trampoline is calling the original function.
-//!
-//! The planning half ([`plan`], [`relocate`]) is plain decoding and works anywhere; installing needs Windows.
-//! Install while no thread can be executing the target's first bytes: the launcher does it before Discord's main thread
-//! first runs.
+//! x86-64 inline hooks for Windows. A hook writes `jmp [rip+0]` over a function's first instructions and moves them,
+//! re-encoded for their new address, to a trampoline within 2 GiB that jumps back. [`plan`] and [`relocate`] work
+//! anywhere. Installing needs Windows and no thread running the target's first bytes.
 
 use std::fmt;
 
 use iced_x86::{BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionBlock, OpKind};
 
-/// `jmp qword ptr [rip+0]` and the 8-byte address after it: reaches anywhere, needs nothing near the target
+/// `jmp qword ptr [rip+0]` plus an 8-byte address, so it reaches anywhere
 pub const JUMP_LEN: usize = 14;
 
-/// Enough bytes to hold the instructions a patch can cover: at most `JUMP_LEN - 1` plus one 15-byte instruction
+/// The most a patch can cover: `JUMP_LEN - 1` bytes plus one 15-byte instruction
 pub const MAX_MOVED: usize = JUMP_LEN - 1 + 15;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,9 +40,8 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The whole instructions at the start of `function` (loaded at `ip`) that a patch covers, after checking that the
-/// function doesn't leave before the patch ends and that nothing else in it jumps into the covered bytes.
-/// `function` should be the whole function, so the check sees every branch.
+/// The whole instructions at the start of `function` (loaded at `ip`) that a patch covers. Fails if the function leaves
+/// before the patch ends or anything in it jumps into the covered bytes, so pass the whole function.
 pub fn plan(function: &[u8], ip: u64) -> Result<Vec<Instruction>, Error> {
     let mut decoder = Decoder::with_ip(64, function, ip, DecoderOptions::NONE);
     let mut moved = Vec::new();
@@ -87,9 +79,9 @@ pub fn covered(moved: &[Instruction]) -> usize {
     moved.iter().map(Instruction::len).sum()
 }
 
-/// `moved` re-encoded to run at `at`, then a jump to `back`: the trampoline's code. The jump is part of what is encoded:
-/// a moved branch that can't reach its target from `at` becomes an indirect one whose address the encoder puts after
-/// the last instruction, and that last instruction must be the jump back, or the code would run into that address.
+/// The trampoline's code: `moved` re-encoded to run at `at`, then a jump to `back`. The jump is encoded with them because
+/// a branch that can't reach its target from `at` becomes indirect, with its address placed after the last instruction,
+/// which must be the jump back.
 pub fn relocate(moved: &[Instruction], at: u64, back: u64) -> Result<Vec<u8>, Error> {
     let mut instructions = moved.to_vec();
     instructions.push(Instruction::with_branch(Code::Jmp_rel32_64, back).map_err(|error| Error::Relocate(error.to_string()))?);
@@ -133,7 +125,7 @@ mod tests {
         let mut code = vec![0x90; 16];
         code.extend_from_slice(&[0xeb, (3i8 - 18) as u8, 0xc3]);
         assert_eq!(plan(&code, 0x1000), Err(Error::BranchIntoPatch(3)));
-        // a jump to the very start is fine: it lands on the hook, which is what a recursive call would do anyway
+        // A jump to the very start is fine. It lands on the hook, as a recursive call would.
         let mut code = vec![0x90; 16];
         code.extend_from_slice(&[0xeb, (0i8 - 18) as u8, 0xc3]);
         assert!(plan(&code, 0x1000).is_ok());
@@ -141,7 +133,7 @@ mod tests {
 
     #[test]
     fn rip_relative_operands_are_re_encoded() {
-        // mov rax,[rip+0x100]; nop x8; ret  — loads 0x1107 when run at 0x1000
+        // mov rax,[rip+0x100]; nop x8; ret. Loads 0x1107 when run at 0x1000.
         let mut code = vec![0x48, 0x8b, 0x05, 0x00, 0x01, 0, 0];
         code.extend_from_slice(&[0x90; 8]);
         code.push(0xc3);
@@ -154,7 +146,7 @@ mod tests {
         assert_eq!((last.flow_control(), last.near_branch64()), (FlowControl::UnconditionalBranch, back), "then the jump back");
     }
 
-    /// Runs `trampoline` (placed at `at`) in the decoder: the instructions in order until the first unconditional jump
+    /// Decodes `trampoline` (placed at `at`) up to and including the first unconditional jump
     fn until_the_jump(trampoline: &[u8], at: u64) -> Vec<Instruction> {
         let mut seen = Vec::new();
         for instruction in Decoder::with_ip(64, trampoline, at, DecoderOptions::NONE) {
@@ -168,8 +160,8 @@ mod tests {
 
     #[test]
     fn a_call_too_far_for_the_trampoline_still_comes_back() {
-        // push rbx; call +0x70000000; mov rbx,rcx; nop x6 — with the trampoline 0x70000000 below the function, the call's
-        // target is out of a rel32's reach and goes through an address the encoder puts after the code
+        // push rbx; call +0x70000000; mov rbx,rcx; nop x6. With the trampoline 0x70000000 below the function, the call's
+        // target is out of rel32 reach and goes through an address the encoder puts after the code.
         let mut code = vec![0x53, 0xe8, 0x00, 0x00, 0x00, 0x70, 0x48, 0x89, 0xcb];
         code.extend_from_slice(&[0x90; 6]);
         code.push(0xc3);

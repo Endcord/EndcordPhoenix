@@ -347,7 +347,7 @@ fn global_badges_show_on_profiles_with_their_pictures() {
     assert_eq!(host.fetches().len(), 2);
     let (plugin, request, _) = host.fetches()[1].clone();
     engine.fetched(&plugin, request, 200, r#"{"users":{}}"#, "");
-    assert!(host.toasts().iter().any(|(_, text)| text == "Successfully refetched global badges!"));
+    assert!(host.toasts().iter().any(|(_, text)| text == "Global badges refetched"));
     engine.stop("global-badges").unwrap();
     assert!(host.images().is_empty(), "its pictures go when it stops");
     no_errors(&host);

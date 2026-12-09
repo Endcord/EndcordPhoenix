@@ -1,15 +1,6 @@
-//! The one outgoing request Endcord can stop so far: "I'm typing". Plugins block it the way they would block any
-//! request, with `ctx.http.onRequest({ method: "POST", path: "/channels/:id/typing" }, () => false)`; Silent Typing does.
-//!
-//! Phoenix's composer runs the `typing` command (`commands/src\tables\typing.rs`, arguments `channel_id`, `text` and
-//! `restored_draft`), which calls one function in `client/src\ops\typing.rs`: `(client, channel_id, text ptr, text len,
-//! restored_draft)`, returning nothing. It keeps the "typing in this channel" state, throttles, and starts the task that
-//! sends `POST /channels/{id}/typing`. When the plugins block that request, the function is skipped: nothing is sent,
-//! no state is kept, and the stop that follows a sent message finds nothing to stop. The text is the caller's to drop.
-//!
-//! The function is found by that shape (the only `ops\typing.rs` function the `typing` command calls), cached per build
-//! with its first bytes, and checked against the exception table before it is hooked. A build where it isn't found just
-//! keeps sending typing.
+//! Lets plugins block the typing indicator with `ctx.http.onRequest({ method: "POST", path: "/channels/:id/typing" })`.
+//! The `typing` command calls one `client/src\ops\typing.rs` function that keeps the typing state, throttles and sends
+//! the request. Skipping it when blocked also leaves nothing for the stop after a sent message to clear.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,15 +17,15 @@ use crate::scan::LazyIndex;
 /// The panic locations that name the two sides
 const OPS_FILE: &str = r"client/src\ops\typing.rs";
 const COMMAND_FILE: &str = r"commands/src\tables\typing.rs";
-/// How many bytes of the function the cache keeps to check it against memory
+/// Bytes kept in the cache to check against memory
 const HEAD: usize = 24;
-/// How long the plugins' answer for a channel is reused: the composer calls on every key
+/// The composer calls on every keystroke, so a channel's answer is reused this long
 const ANSWER_FOR: Duration = Duration::from_secs(2);
 
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// The last answer: channel, when it was asked, whether the request is blocked
+/// (channel, asked at, blocked)
 static ANSWER: Mutex<Option<(u64, Instant, bool)>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize)]
@@ -83,7 +74,7 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Result
     Ok(function)
 }
 
-/// Hooks the typing function. A miss is logged and listed in the status, never fatal.
+/// A miss is logged and listed in the status, never fatal. A build without it just keeps sending typing.
 ///
 /// # Safety
 /// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
@@ -130,13 +121,12 @@ fn blocked(channel: u64) -> bool {
             }
             blocked
         }
-        // The plugins were busy (a translation being fetched): the last answer for this channel stands, however old
+        // Engine busy (say, fetching a translation): keep this channel's last answer, however old
         None => ANSWER.try_lock().ok().and_then(|answer| answer.filter(|(last, _, _)| *last == channel).map(|(_, _, blocked)| blocked)).unwrap_or(false),
     }
 }
 
-/// Stands in for the typing function: `(client, channel_id, text ptr, text len, restored_draft)`. Skipped when the
-/// plugins block the request, so nothing is sent.
+/// Detour for `(client, channel_id, text ptr, text len, restored_draft)`, which returns nothing. The caller drops the text.
 unsafe extern "C-unwind" fn typing_detour(client: usize, channel: usize, text: usize, length: usize, restored: usize, f: usize) -> usize {
     crate::serde_hooks::typed_in(channel as u64);
     let skip = std::panic::catch_unwind(|| blocked(channel as u64)).unwrap_or(false);

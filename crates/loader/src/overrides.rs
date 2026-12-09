@@ -1,10 +1,6 @@
-//! Fields plugins lay over users (`ctx.ui.overrideUser`): every user object Discord receives with that id, in every
-//! gateway event and in a profile it opens, gets them. CustomProfile shows a name, colours and badges this way, and
-//! FakeNitro your own Nitro.
-//!
-//! It is done here rather than in JavaScript because the events are big (READY can be megabytes) and many: a frame is
-//! first scanned for `"id":"` followed by one of the ids, at memory speed, and only a frame that has one is parsed,
-//! changed and written back. A user object is an object with that `id` and a `username` or `global_name`.
+//! `ctx.ui.overrideUser`: fields laid over every user object with a given id, in gateway events and opened profiles.
+//! Native because events are big (READY can be megabytes): a frame is parsed only when a byte scan finds `"id":"` and
+//! one of the ids. A user object is one with that `id` and a `username` or `global_name`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
@@ -14,6 +10,11 @@ use serde_json::{Map, Value};
 
 /// Stands for the signed-in user, whose id isn't known before READY
 pub const ME: &str = "@me";
+/// Not a Discord field: the account creation date to show as Member Since, in Unix milliseconds. It stays out of user
+/// objects and goes to the `member_since` hook instead.
+pub const MEMBER_SINCE: &str = "member_since";
+/// 2015-01-01, where Discord ids count from
+const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 
 struct Override {
     handle: u32,
@@ -25,8 +26,7 @@ struct Override {
 static OVERRIDES: RwLock<Vec<Override>> = RwLock::new(Vec::new());
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
-/// Lays `fields` (a JSON object) over user `user` (an id, or `@me`). Returns its handle, 0 when the fields aren't an
-/// object or the id isn't one.
+/// `user` is an id or `@me`. Returns a handle, or 0 if `fields` isn't a JSON object or `user` isn't an id.
 pub fn add(plugin: &str, user: &str, fields: &str) -> u32 {
     let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(fields) else { return 0 };
     if user != ME && (user.is_empty() || user.len() > 24 || !user.bytes().all(|b| b.is_ascii_digit())) {
@@ -42,7 +42,7 @@ pub fn remove(plugin: &str, handle: u32) {
     OVERRIDES.write().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|entry| entry.handle != handle || entry.plugin != plugin);
 }
 
-/// Every override as id → fields, `@me` as `me`, later ones over earlier ones
+/// id to fields, with `@me` resolved to `me` and later overrides winning
 fn table(me: Option<&str>) -> HashMap<String, Map<String, Value>> {
     let entries = OVERRIDES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut out: HashMap<String, Map<String, Value>> = HashMap::new();
@@ -55,12 +55,31 @@ fn table(me: Option<&str>) -> HashMap<String, Map<String, Value>> {
         } else {
             entry.user.clone()
         };
-        let fields = out.entry(user).or_default();
-        for (key, value) in &entry.fields {
-            fields.insert(key.clone(), value.clone());
+        let mut fields = entry.fields.iter().filter(|(key, _)| *key != MEMBER_SINCE).peekable();
+        if fields.peek().is_none() {
+            continue;
+        }
+        let merged = out.entry(user).or_default();
+        for (key, value) in fields {
+            merged.insert(key.clone(), value.clone());
         }
     }
     out
+}
+
+/// When `seconds` is the creation time of a user with a Member Since override, that date in seconds
+pub fn member_since(seconds: i64, me: Option<&str>) -> Option<i64> {
+    let entries = OVERRIDES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut found = None;
+    for entry in entries.iter() {
+        let Some(millis) = entry.fields.get(MEMBER_SINCE).and_then(Value::as_i64) else { continue };
+        let user = if entry.user == ME { me } else { Some(entry.user.as_str()) };
+        let Some(id) = user.and_then(|user| user.parse::<u64>().ok()) else { continue };
+        if i64::try_from(((id >> 22) + DISCORD_EPOCH) / 1000).ok() == Some(seconds) {
+            found = Some(millis.div_euclid(1000));
+        }
+    }
+    found
 }
 
 /// Whether `bytes` holds `"id":"<one of ids>"`
@@ -94,7 +113,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     None
 }
 
-/// Lays the fields over every user object in `value`. Returns whether anything changed.
+/// Returns whether anything changed
 fn walk(value: &mut Value, table: &HashMap<String, Map<String, Value>>) -> bool {
     match value {
         Value::Object(object) => {
@@ -118,7 +137,7 @@ fn walk(value: &mut Value, table: &HashMap<String, Map<String, Value>>) -> bool 
     }
 }
 
-/// `json` with the overrides laid over its users, if it has any of them; `me` is the signed-in user's id
+/// None when no user in `json` is overridden. `me` is the signed-in user's id.
 pub fn apply(json: &[u8], me: Option<&str>) -> Option<Vec<u8>> {
     if OVERRIDES.read().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty() {
         return None;
@@ -156,5 +175,22 @@ mod tests {
         remove("custom-profile", handle);
         remove("fake-nitro", me);
         assert!(apply(frame, Some("7")).is_none());
+    }
+
+    #[test]
+    fn member_since_swaps_only_the_creation_second_of_overridden_users() {
+        // 175928847299117063 is Discord's example id, made 2016-04-30 11:18:25.796 UTC
+        let created = 1_462_015_105;
+        let theirs = add("custom-profile", "175928847299117063", r#"{"member_since":1431518400000}"#);
+        let frame = br#"{"d":{"author":{"id":"175928847299117063","username":"p"}}}"#;
+        assert!(apply(frame, None).is_none(), "the date never lands in a user object");
+        assert_eq!(member_since(created, None), Some(1_431_518_400));
+        assert_eq!(member_since(created + 1, None), None, "any other date passes through");
+        remove("custom-profile", theirs);
+        assert_eq!(member_since(created, None), None);
+        let mine = add("custom-profile", ME, r#"{"member_since":1431518400000}"#);
+        assert_eq!(member_since(created, Some("175928847299117063")), Some(1_431_518_400));
+        assert_eq!(member_since(created, None), None, "@me before READY");
+        remove("custom-profile", mine);
     }
 }

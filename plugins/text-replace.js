@@ -1,7 +1,5 @@
-// TextReplace: Endcord's TextReplace on Phoenix. Your messages are changed by your rules before they go out: simple
-// find-and-replace, then regular expressions, each optionally only when the message includes some text. (Endcord edits
-// the rules in a table; here each rule is a line "find => replace", or "find => replace => only if includes", with
-// several on one line split by " ;; ". A rule list copied from Endcord's settings as JSON works too.)
+// Endcord edits the rules in a table. Here a rule is "find => replace" or "find => replace => only if includes", one
+// per line or split by " ;; ". A JSON rule list copied from Endcord's settings works too.
 
 const RULES_CHANNEL_ID = "1102784112584040479";
 
@@ -37,14 +35,14 @@ function readRules(text) {
 
 export default definePlugin({
     name: "TextReplace",
-    description: "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Endcord's Server",
+    description: "Replace text in your messages. Pre-made rules are in #textreplace-rules on Endcord's server.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
-    tags: ["Chat", "Customisation", "Utility"],
+    tags: ["Chat", "Customization", "Utility"],
     settings: {
-        stringRules: { type: "string", default: "", description: "Simple Replacements: find => replace (=> only if includes), split by ' ;; '" },
-        regexRules: { type: "string", default: "", description: "Regex Replacements: /pattern/flags => replace (=> only if includes), split by ' ;; '" }
+        stringRules: { type: "string", default: "", description: "Simple replacements: find => replace (=> only if includes), split by ' ;; '" },
+        regexRules: { type: "string", default: "", description: "Regex replacements: /pattern/flags => replace (=> only if includes), split by ' ;; '" }
     },
     start(ctx) {
         const applyRules = content => {

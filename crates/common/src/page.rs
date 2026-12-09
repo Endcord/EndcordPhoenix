@@ -1,22 +1,6 @@
-//! What Endcord's pages inside Discord's settings show, as plain data. The loader draws this with Discord's own
-//! components; keeping the content here means it is tested without Discord.
-//!
-//! A page is a header card (title, a line under it, a coloured status line, buttons, and filter buttons under them),
-//! then blocks top to bottom:
-//! - a **section**: a small title over a card of items (a setting with a switch, a row with a button or a drop-down at
-//!   its end, or a line of text);
-//! - a **search**: a search box across the page, drop-downs side by side under it;
-//! - a **grid**: a small title over cards side by side (a plugin with its switch, or a number with a label);
-//! - **actions**: a small title over a card of buttons.
-//!
-//! A drop-down is a field showing what is picked; a click opens its list of choices under it, and picking one closes it
-//! again (a drop-down of several picks stays open).
-//!
-//! A switch writes the files the loader watches, so a change takes effect within a second; a button opens something,
-//! relaunches Discord, reloads the plugins or changes what the page shows ([`View`]).
-//!
-//! Three pages, the ones that mean something in the native client: Endcord, Plugins and Updater. What a switch can't
-//! hold (a number, a piece of text) is shown with the file it is set in, since Discord's text input isn't measured yet.
+//! Endcord's pages in Discord's settings (Endcord, Plugins, Custom Profile, Updater) as plain data, so they can be
+//! tested without Discord. The loader draws them with Discord's own components. Switches write the files the loader
+//! watches, so a change applies within a second.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,18 +16,17 @@ use crate::{Config, NAME, Paths, SettingsLocation, Status, tab, update, valid_pl
 pub enum Place {
     Home,
     Plugins,
-    /// The log file itself, which also holds every notification a plugin raised
+    /// The log file, which also holds every plugin notification
     Log,
     /// The source repository on GitHub
     Source,
-    /// Its releases page, with what each version changed
     Releases,
     /// The official Endcord server's invite
     Server,
 }
 
 impl Place {
-    /// The path or address to open. Folders are made first, so there is something to open.
+    /// The path or URL to open. Folders are created first so Explorer has something to open.
     pub fn target(self, paths: &Paths) -> io::Result<String> {
         let folder = |path: std::path::PathBuf| -> io::Result<String> {
             fs::create_dir_all(&path)?;
@@ -64,7 +47,6 @@ impl Place {
     }
 }
 
-/// The official Endcord server
 pub const SERVER_INVITE: &str = "https://discord.gg/endcord";
 
 /// Which plugins the Plugins page lists
@@ -81,14 +63,14 @@ pub enum Filter {
 }
 
 impl Filter {
-    /// As the Plugins page's "Show" drop-down reads
+    /// The label in the Plugins page's Show drop-down
     pub fn label(self) -> &'static str {
         match self {
-            Filter::All => "Show All",
-            Filter::Enabled => "Show Enabled",
-            Filter::Disabled => "Show Disabled",
-            Filter::New => "Show New",
-            Filter::Yours => "Show UserPlugins",
+            Filter::All => "Show all",
+            Filter::Enabled => "Show enabled",
+            Filter::Disabled => "Show disabled",
+            Filter::New => "Show new",
+            Filter::Yours => "Show your plugins",
         }
     }
 }
@@ -102,38 +84,35 @@ pub enum DropdownId {
     Show,
     /// Which tags a plugin must have (Plugins page)
     Tags,
-    /// A pick-one setting shown as a drop-down, by its place in the plugin's settings (Custom Profile page)
+    /// A select setting on the Custom Profile page, by its index in the plugin's settings
     Setting(u16),
 }
 
-/// What the page shows beyond the files: kept by the loader while Discord runs, changed by the page's own buttons
+/// Page state that isn't in the files. The loader keeps it while Discord runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct View {
     pub filter: Filter,
     /// The plugin whose settings are open on the Plugins page
     pub settings: Option<String>,
-    /// What the Plugins page's search box holds
+    /// The Plugins page's search text
     pub query: String,
-    /// Whether typing goes into the search box (it was clicked, and nothing else since)
+    /// Typing goes into the search box
     pub searching: bool,
-    /// The drop-down whose choices are showing
     pub dropdown: Option<DropdownId>,
-    /// Tags picked in the Plugins page's tag filter: a plugin is listed when it has every one
+    /// Tags picked in the tag filter. A plugin must have all of them to be listed.
     pub tags: Vec<String>,
-    /// The plugin text or number setting being typed into, and what it holds so far
+    /// The text or number setting being typed into, and the text so far
     pub editing: Option<Editing>,
     pub draft: String,
-    /// Plugins turned on or off and settings changed while Discord runs, as (plugin, setting), so the pages can say when
-    /// a restart is needed to see them
+    /// Plugins toggled and settings changed while Discord runs, as (plugin, setting), for the restart card
     pub changed: Vec<(String, Option<String>)>,
-    /// Changes made on a page that is saved with its Save button (Custom Profile) and not written yet, as (plugin,
-    /// setting, value); a null value puts the setting back to its default
+    /// Changes not written yet on a page with a Save button (Custom Profile), as (plugin, setting, value). Null puts the
+    /// setting back to its default.
     pub unsaved: Vec<(String, String, Value)>,
-    /// That page was saved, and nothing changed on it since
+    /// That page was saved and nothing changed since
     pub saved: bool,
-    /// The colour picker that is open
     pub picker: Option<PickerState>,
-    /// What is typed into the open drop-down's search, and whether keys go there
+    /// The open drop-down's search text, and whether keys go there
     pub find: String,
     pub finding: bool,
 }
@@ -143,15 +122,15 @@ pub struct View {
 pub struct Editing {
     pub plugin: String,
     pub key: String,
-    /// It takes a number: the text is read as one when it is saved, and kept within these
+    /// Parsed as a number when saved, and clamped to `min` and `max`
     pub number: bool,
     pub min: Option<serde_json::Number>,
     pub max: Option<serde_json::Number>,
-    /// What it held when typing started: saved again unchanged, nothing is written
+    /// The value when typing started. Saving it unchanged writes nothing.
     pub from: String,
-    /// One number of a colour, typed into its picker; the colour keeps its other numbers
+    /// One number of a colour, typed into its picker
     pub part: Option<Part>,
-    /// What is typed is held unsaved, like every change on its page
+    /// Held unsaved until the page's Save
     pub draft: bool,
 }
 
@@ -165,7 +144,7 @@ pub enum ColorMode {
 }
 
 impl ColorMode {
-    /// The next way, as the picker's switch goes round
+    /// The next mode, as the picker's switch cycles
     pub fn next(self) -> Self {
         match self {
             ColorMode::Rgb => ColorMode::Hsl,
@@ -190,9 +169,8 @@ pub enum Part {
     Hex,
 }
 
-/// The colour picker open on a page: the setting it sets, the hue its square shows (kept apart from the colour, so a
-/// grey keeps the hue it was picked in), how its numbers show, whether its changes are held unsaved, and whether the next
-/// click picks a colour off the screen
+/// The open colour picker. Its hue is kept apart from the colour so a grey keeps the hue it was picked in. `dropping`
+/// means the next click picks a colour off the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerState {
     pub plugin: String,
@@ -204,12 +182,12 @@ pub struct PickerState {
 }
 
 impl View {
-    /// Whether keys go to the page: the search box, a setting being typed into, or an open drop-down's search
+    /// Whether keys go to the search box, a setting being typed into, or a drop-down's search
     pub fn takes_keys(&self) -> bool {
         self.searching || self.editing.is_some() || self.finding
     }
 
-    /// The unsaved value of a setting, if it has one (null: back to its default)
+    /// A setting's unsaved value. Null means back to its default.
     fn unsaved_value(&self, plugin: &str, key: &str) -> Option<&Value> {
         self.unsaved.iter().find(|(p, k, _)| p == plugin && k == key).map(|(_, _, value)| value)
     }
@@ -227,104 +205,101 @@ pub enum Action {
     Plugin(String),
     /// A plugin's on/off option
     Flag { plugin: String, key: String },
-    /// One choice of a plugin's pick-one option; switching it on picks it
+    /// One choice of a plugin's select option. Switching it on picks it.
     Choice { plugin: String, key: String, value: Value },
     /// Update when `endcord-launch` starts Discord
     AutoUpdate,
     /// Count pre-releases as updates
     Prereleases,
-    /// Open something (a button)
+    /// Open a folder, file or page
     Open(Place),
-    /// Close Discord and start it again through `endcord-launch`; `plain` starts it without Endcord (a button)
+    /// Restart Discord through `endcord-launch`. `plain` starts it without Endcord.
     Relaunch { plain: bool },
-    /// Load every plugin again from its file (a button)
+    /// Load every plugin again from its file
     Reload,
-    /// List only some plugins (a button)
+    /// List only some plugins
     Filter(Filter),
-    /// Show a plugin's settings, or close them (a button)
+    /// Open a plugin's settings, or close them
     Settings(Option<String>),
-    /// Ask GitHub for a newer release now (a button)
+    /// Ask GitHub for a newer release now
     CheckUpdates,
-    /// Type into the Plugins page's search box (a click on it)
+    /// Start typing into the Plugins page's search box
     Search,
-    /// Empty the search box (a button)
+    /// Empty the search box
     ClearSearch,
     /// Start Discord with Endcord when Windows starts
     StartOnLogin,
-    /// Minimize it when it starts that way
+    /// Start minimized when started with Windows
     StartMinimized,
-    /// Put the Endcord Settings group here in the sidebar (a drop-down's choice)
+    /// Where the Endcord Settings group sits in the sidebar
     Location(SettingsLocation),
-    /// Show a drop-down's choices, or hide them (its field)
+    /// Open a drop-down, or close it
     Dropdown(Option<DropdownId>),
-    /// Pick a tag in the tag filter, or unpick it (a drop-down's choice; the list stays open)
+    /// Pick or unpick a tag in the tag filter. The list stays open.
     Tag(String),
-    /// Type into a plugin's text or number setting (a click on its field), starting from what it holds; a number is
-    /// kept within its setting's `min` and `max`
+    /// Start typing into a text or number setting. A number is clamped to `min` and `max`.
     Edit { plugin: String, key: String, number: bool, from: String, min: Option<serde_json::Number>, max: Option<serde_json::Number> },
     /// A plugin's own button (`actions` in its definition)
     PluginAction { plugin: String, key: String },
     /// Write every event plugins see to the log
     DebugLog,
-    /// Log where Discord crashed, from the next start
+    /// Log where Discord crashes, from the next start
     CrashProbe,
-    /// Forget what was found in Discord's code, so the next start looks again (a button)
+    /// Delete the locator cache so the next start scans Discord again
     ClearCache,
-    /// Put these settings of a plugin back to their defaults (a button)
+    /// Put these settings of a plugin back to their defaults
     Reset { plugin: String, keys: Vec<String> },
-    /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates` (a button)
+    /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates`
     Page(String),
-    /// The change inside, held unsaved until the page's Save button. A plugin's own button inside saves first, then
-    /// goes to the plugin.
+    /// Holds the inner change unsaved until the page's Save. A plugin's own button inside saves first.
     Draft(Box<Action>),
-    /// Write a plugin's unsaved changes (a button)
+    /// Write a plugin's unsaved changes
     Save(String),
-    /// Forget them (a button)
+    /// Drop a plugin's unsaved changes
     Discard(String),
-    /// Show a colour setting's picker, or hide it (its field)
+    /// Open or close a colour setting's picker
     Picker { plugin: String, key: String },
     /// A colour from the picker's square, with the hue it was picked in
     Pick { plugin: String, key: String, hue: u16, rgb: u32 },
-    /// A hue from the picker's bar: the colour keeps its saturation and brightness
+    /// A hue from the picker's bar. The colour keeps its saturation and brightness.
     Hue { plugin: String, key: String, hue: u16 },
-    /// The picker's numbers as RGB, HSL or hex, in turn
+    /// Cycle the picker's numbers between RGB, HSL and hex
     PickerMode,
-    /// The next click in Discord picks the colour under the mouse (the picker's eyedropper)
+    /// The eyedropper. The next click in Discord picks the colour under the mouse.
     Dropper,
-    /// Type into one number of a colour (a field of its picker), starting from what it holds
+    /// Start typing into one number field of a colour picker
     Part { plugin: String, key: String, part: Part, from: String },
-    /// Open a drop-down that has a search, typing going into the search (its field, or the search)
+    /// Open a searchable drop-down, typing into its search
     Find(DropdownId),
 }
 
 /// What the loader does after a switch or a button, beyond the files [`act`] wrote
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// Open this path or address
+    /// Open this path or URL
     Open(String),
     Relaunch {
         plain: bool,
     },
-    /// Load every plugin again
     Reload,
-    /// Look for a newer release now, through `endcord-launch --check-update`
+    /// Run `endcord-launch --check-update`
     CheckUpdates,
-    /// Typing now goes into the search box
+    /// Keys now go to the page
     Search,
-    /// Write or remove the Run entry that starts Discord with Windows, as the config now says
+    /// Write or remove the Windows Run entry to match the config
     Login,
     /// Move the Endcord Settings group in the sidebar
     Location(SettingsLocation),
-    /// Hand a plugin's button press to the plugin
+    /// Hand a button press to the plugin
     PluginAction {
         plugin: String,
         key: String,
     },
     /// Show another of Endcord's pages
     Page(String),
-    /// The next click in Discord picks the colour under the mouse, for the open picker
+    /// The next click in Discord picks a colour for the open picker
     Dropper,
-    /// A plugin's unsaved changes were written; once it has them, hand it `then` (a button of its own), or `saved`
+    /// A plugin's unsaved changes were written. Once it has them, send it `then` (one of its buttons) or `saved`.
     Saved {
         plugin: String,
         then: Option<String>,
@@ -345,7 +320,7 @@ pub enum Tone {
     Bad,
     /// Discord's brand colour, for tags
     Brand,
-    /// Gold, for the POPULAR tag
+    /// Gold, for warnings
     Warning,
 }
 
@@ -371,31 +346,30 @@ fn button(label: impl Into<String>, action: Action) -> Button {
     Button { label: label.into(), action, primary: false }
 }
 
-/// A colour to pick with one click: its square, and what picking it does
+/// A colour square that picks its colour with one click
 #[derive(Debug, Clone, PartialEq)]
 pub struct Swatch {
     /// `0xRRGGBB`
     pub rgb: u32,
     pub action: Action,
-    /// It is the colour set now
+    /// The colour currently set
     pub picked: bool,
 }
 
 /// One thing in a section's card
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// A setting: label and description, with a switch at the end; `icon` (one of Discord's icons, by name) before it
+    /// A setting with a switch at the end. `icon` names one of Discord's icons, drawn before the label.
     Switch { action: Action, label: String, description: String, on: bool, icon: Option<String> },
     /// Label and description, with a button at the end
     Button { label: String, description: String, button: Button },
-    /// Label and description over a row of buttons, the one picked primary: a pick-one setting
+    /// A select setting as a row of buttons, the picked one primary
     Choices { label: String, description: String, choices: Vec<Button> },
     /// Label and description, with a drop-down at the end
     Dropdown { label: String, description: String, dropdown: Dropdown },
-    /// Label and description over a text field: what the setting holds (or a faint placeholder); a click types into it
+    /// A text field showing the value or a faint placeholder. A click starts typing.
     Text { label: String, description: String, text: String, placeholder: bool, active: bool, action: Action },
-    /// A colour setting: its label, then a field with a square of the colour set and its `#rrggbb` (a faint
-    /// placeholder when unset), a click on which shows its picker or hides it, and a button that clears it
+    /// A colour field with a swatch and `#rrggbb`. Clicking it opens or closes the picker, and `clear` empties it.
     Color {
         label: String,
         description: String,
@@ -406,37 +380,35 @@ pub enum Item {
         clear: Option<Action>,
         picker: Option<Box<Picker>>,
     },
-    /// Something to act on, in gold: a title, a line under it, and a button at the end (Restart required)
+    /// A gold card with a title, a line of text and a button, such as Restart required
     Warning { title: String, text: String, button: Button },
     /// A line of text
     Note(String),
 }
 
-/// A colour setting's picker, as a browser's colour picker is laid out: a square of shades of one hue (saturation
-/// rising to the right, brightness falling down), under it an eyedropper, the colour set, and a bar of hues, then the
-/// colour's numbers with a switch between RGB, HSL and hex, then colours to pick with one click
+/// Laid out like a browser's colour picker. The square shows one hue, saturation rising to the right and brightness
+/// falling downward. Under it come the eyedropper, the current colour and the hue bar, then the numbers with an
+/// RGB/HSL/hex switch, then presets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picker {
     /// The hue the square shows, 0 to 360
     pub hue: u16,
-    /// The square, row by row, `columns` to a row: each a colour to pick, the one nearest the colour set picked
+    /// The square's cells row by row. The one nearest the current colour is picked.
     pub columns: usize,
     pub cells: Vec<Swatch>,
-    /// Picks the colour under the mouse with the next click in Discord
     pub dropper: Action,
-    /// The next click picks one
+    /// The next click picks a colour
     pub dropping: bool,
-    /// The hue bar, left to right, each a hue to pick (its colour where it starts); the one holding the hue picked
+    /// The hue bar, left to right. Each swatch shows the hue where it starts.
     pub hues: Vec<Swatch>,
     /// R G B, H S L, or the hex
     pub fields: Vec<PickerField>,
-    /// Switches the numbers between RGB, HSL and hex
+    /// Cycles the numbers between RGB, HSL and hex
     pub mode: Action,
-    /// Colours to pick with one click
     pub presets: Vec<Swatch>,
 }
 
-/// One number of a colour in its picker: what it holds (or what is typed), its label under it
+/// One number field of a picker, its label drawn under it
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickerField {
     pub label: String,
@@ -445,10 +417,8 @@ pub struct PickerField {
     pub action: Action,
 }
 
-/// The picker's square: this many columns and rows
 pub const PICKER_COLUMNS: usize = 21;
 pub const PICKER_ROWS: usize = 12;
-/// The picker's hue bar: this many hues
 pub const PICKER_HUES: usize = 36;
 
 /// A small title over a card of items
@@ -462,20 +432,19 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant, reason = "a page has a few dozen cards, built once a second at most; nothing to save by boxing")]
 pub enum Card {
-    /// A plugin: its name and tags, a settings gear and its switch, then its description
+    /// Name and tags, a settings gear and the switch, then the description
     Plugin { action: Action, name: String, description: String, on: bool, tags: Vec<Line>, settings: Option<Action> },
     /// A number: a small label, the value large, a line under it
     Stat { label: String, value: String, detail: Line },
 }
 
-/// A small panel over a grid, next to the card it belongs to: a plugin's settings
+/// A plugin's settings panel, drawn over the grid in its card's row
 #[derive(Debug, Clone, PartialEq)]
 pub struct Popup {
-    /// The card it opens from (its index in the grid's cards); it is drawn in that card's row, above the rows
+    /// Index of the card it opens from
     pub card: usize,
     pub title: String,
     pub description: String,
-    /// Its close button
     pub close: Action,
     pub items: Vec<Item>,
 }
@@ -497,29 +466,26 @@ impl Grid {
     }
 }
 
-/// A field showing what is picked (or a faint placeholder) with a chevron at its end. Its field is a control that opens
-/// or closes it; while open, its choices are listed under it, each a control. One with many choices has a search: open,
-/// a search field comes first (a control), what is typed narrows the choices, and only the first [`MAX_FOUND`] show.
+/// A field showing the pick (or a faint placeholder) with a chevron. Clicking the field opens or closes the list of
+/// choices under it. With many choices a search field comes first and only the first [`MAX_FOUND`] matches show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dropdown {
     pub id: DropdownId,
-    /// What the field shows
     pub text: String,
-    /// `text` is a placeholder, shown faintly, since nothing is picked
+    /// `text` is a faint placeholder because nothing is picked
     pub placeholder: bool,
     pub open: bool,
-    /// The choices, `primary` on the picked ones (a drop-down with a search: only while open, the ones that match)
+    /// The choices, picked ones `primary`. A searchable one lists only matches, and only while open.
     pub options: Vec<Button>,
-    /// It has a search
     pub searchable: bool,
-    /// Its search while it is open, and what a click on it does (typing goes into it again)
+    /// The search while open, and the action that puts typing back into it
     pub search: Option<(Search, Action)>,
     /// How many more choices match than are listed
     pub more: usize,
 }
 
 impl Dropdown {
-    /// What a click on the field does: open it (typing into its search, when it has one), or close it when it is open
+    /// What a click on the field does. Opening a searchable one starts typing into its search.
     pub fn toggle(&self) -> Action {
         match (self.open, self.searchable) {
             (true, _) => Action::Dropdown(None),
@@ -537,7 +503,7 @@ pub const MAX_FOUND: usize = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Section(Section),
-    /// A search box across the page, drop-downs side by side under it; outside any card
+    /// A search box across the page with drop-downs under it, outside any card
     Search {
         search: Search,
         dropdowns: Vec<Dropdown>,
@@ -557,20 +523,19 @@ pub struct Header {
     pub subtitle: String,
     /// A coloured line under the subtitle
     pub status: Option<Line>,
-    /// On the right of the title
+    /// Right of the title
     pub buttons: Vec<Button>,
-    /// Under the title, the one in use primary: what the page lists
+    /// Filter buttons under the title, the active one primary
     pub filters: Vec<Button>,
 }
 
-/// A search box: what it holds, or a faint placeholder when that is empty
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Search {
     pub placeholder: String,
     pub query: String,
-    /// Typing goes into it: it shows a caret
+    /// Typing goes into it, so it shows a caret
     pub active: bool,
-    /// A cross at its end that empties it, when it holds something
+    /// Show a cross that empties it
     pub clear: bool,
 }
 
@@ -580,7 +545,7 @@ pub struct Page {
     pub blocks: Vec<Block>,
 }
 
-/// A switch or a button, in the order the page draws them; a callback names its control by this position
+/// A switch or button. Callbacks name a control by its index in drawing order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Control<'a> {
     Switch(&'a Action),
@@ -619,8 +584,7 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
     }
 }
 
-/// A picker's controls in drawing order: the square row by row, the eyedropper, the hue bar, the numbers, their switch,
-/// then the colours to pick
+/// Drawing order: the square row by row, eyedropper, hue bar, numbers, mode switch, presets
 fn picker_controls<'a>(picker: &'a Picker, out: &mut Vec<Control<'a>>) {
     out.extend(picker.cells.iter().map(|cell| Control::Button(&cell.action)));
     out.push(Control::Button(&picker.dropper));
@@ -630,13 +594,11 @@ fn picker_controls<'a>(picker: &'a Picker, out: &mut Vec<Control<'a>>) {
     out.extend(picker.presets.iter().map(|preset| Control::Button(&preset.action)));
 }
 
-/// How many controls a picker has
 fn picker_count(picker: &Picker) -> usize {
     picker.cells.len() + 1 + picker.hues.len() + picker.fields.len() + 1 + picker.presets.len()
 }
 
-/// Drop-downs drawn side by side: every field, then what the open one lists under the fields (its search, then its
-/// choices)
+/// Side-by-side drop-downs: every field first, then the open one's search and choices
 fn dropdown_controls<'a>(dropdowns: &'a [Dropdown], out: &mut Vec<Control<'a>>) {
     out.extend(dropdowns.iter().map(Control::Toggle));
     for dropdown in dropdowns.iter().filter(|dropdown| dropdown.open) {
@@ -648,10 +610,9 @@ fn dropdown_controls<'a>(dropdowns: &'a [Dropdown], out: &mut Vec<Control<'a>>) 
 }
 
 impl Page {
-    /// Every switch, button and drop-down field in drawing order: the header's buttons, its filters, then each block top
-    /// to bottom. A search block is its box, the box's cross, then its drop-downs (every field, then the open one's
-    /// choices). In a grid, each row's cards (a card's gear, then its switch), then the popup of that row (its close
-    /// button, then its items).
+    /// Every switch, button and drop-down field in drawing order. The header's buttons and filters come first, then the
+    /// blocks top to bottom. A search block is its box, the cross, then its drop-downs. A grid goes row by row, each
+    /// card's gear before its switch, followed by that row's popup (close button, then items).
     pub fn controls(&self) -> Vec<Control<'_>> {
         let mut out: Vec<Control<'_>> = self.header.buttons.iter().map(|button| Control::Button(&button.action)).collect();
         out.extend(self.header.filters.iter().map(|button| Control::Button(&button.action)));
@@ -791,8 +752,7 @@ impl Page {
         })
     }
 
-    /// Keeps at most `limit` controls. The popup goes first when there are too many; then what comes after the last
-    /// control kept is dropped, and so are blocks left empty.
+    /// Keeps at most `limit` controls. The popup is dropped first, then everything past the limit, then empty blocks.
     pub fn truncate_controls(&mut self, limit: usize) {
         if self.controls().len() > limit {
             for block in &mut self.blocks {
@@ -831,7 +791,7 @@ impl Page {
                         }
                     } else {
                         dropdowns.clear();
-                        // An empty placeholder marks the box as dropped; the block goes below
+                        // An empty placeholder marks the box as dropped, removed below
                         *search = Search::default();
                     }
                 }
@@ -884,7 +844,7 @@ pub struct PluginMeta {
     pub settings: Value,
     /// The plugin's own buttons: `{ key: { label, description } }`
     pub actions: Value,
-    /// Turning it on or off shows fully only after Discord restarts (`restartNeeded` in its definition)
+    /// Toggling it needs a Discord restart (`restartNeeded`)
     pub restart: bool,
 }
 
@@ -938,7 +898,7 @@ fn choices(setting: &Value) -> Vec<(String, Value)> {
         .unwrap_or_default()
 }
 
-/// Whether `value` is one `setting` accepts; the same rule the engine applies
+/// Whether `setting` accepts `value`, by the same rule as the engine
 fn accepts(setting: &Value, value: &Value) -> bool {
     match setting.get("type").and_then(Value::as_str) {
         Some("boolean") => value.is_boolean(),
@@ -960,13 +920,13 @@ fn saved_settings(paths: &Paths, plugin: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-/// Writes a plugin's settings file; one there that doesn't read is kept as `<id>.json.unreadable` first
+/// Keeps an unreadable settings file as `<id>.json.unreadable` before writing over it
 fn write_settings(paths: &Paths, plugin: &str, settings: Map<String, Value>) -> io::Result<()> {
     crate::keep_unreadable(&paths.settings(plugin));
     write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(settings)).map_err(io::Error::other)?)
 }
 
-/// A plugin's settings as they stand: the saved value of each declared key when it is valid, else the default
+/// Each declared setting's saved value if valid, else its default
 pub fn setting_values(paths: &Paths, plugin: &str, schema: &Value) -> Map<String, Value> {
     let saved = saved_settings(paths, plugin);
     let mut values = Map::new();
@@ -977,7 +937,7 @@ pub fn setting_values(paths: &Paths, plugin: &str, schema: &Value) -> Map<String
     values
 }
 
-/// Writes one setting into the plugin's settings file, keeping the rest; the loader applies it within a second
+/// Writes one setting, keeping the rest. The loader applies it within a second.
 pub fn set_setting(paths: &Paths, plugin: &str, key: &str, value: Value) -> io::Result<()> {
     if !valid_plugin_id(plugin) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plugin id"));
@@ -987,7 +947,6 @@ pub fn set_setting(paths: &Paths, plugin: &str, key: &str, value: Value) -> io::
     write_settings(paths, plugin, saved)
 }
 
-/// A value as a person reads it
 fn shown(value: &Value) -> String {
     match value {
         Value::String(text) if text.is_empty() => "empty".into(),
@@ -997,7 +956,7 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// The colours a colour setting offers with one click: Discord's role colours, its brand colours, white and black
+/// Picker presets: Discord's role colours, its brand colours, white and black
 pub const PALETTE: [u32; 24] = [
     0x1abc9c, 0x2ecc71, 0x3498db, 0x9b59b6, 0xe91e63, 0xf1c40f, 0xe67e22, 0xe74c3c, 0x95a5a6, 0x607d8b, 0x5865f2, 0xeb459e, 0x11806a, 0x1f8b4c, 0x206694,
     0x71368a, 0xad1457, 0xc27c0e, 0xa84300, 0x992d22, 0x979c9f, 0x546e7a, 0xffffff, 0x000000,
@@ -1009,7 +968,7 @@ pub fn parse_color(text: &str) -> Option<u32> {
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(hex, 16).ok()).flatten()
 }
 
-/// Like [`parse_color`], and `#rgb` too, as a colour is typed
+/// Like [`parse_color`], also taking `#rgb`
 fn parse_typed_color(text: &str) -> Option<u32> {
     let hex = text.trim().strip_prefix('#').unwrap_or(text.trim());
     if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1077,14 +1036,13 @@ pub fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> u32 {
     hsv_to_rgb(hue, saturation, value)
 }
 
-/// Whether a colour has a hue to speak of, so the picker's square can follow it
+/// Whether a colour is saturated and bright enough for the picker's square to follow its hue
 fn has_hue(rgb: u32) -> bool {
     let (_, saturation, value) = rgb_to_hsv(rgb);
     saturation > 0.08 && value > 0.08
 }
 
-/// The open picker of a colour setting: its square in `hue`, the cell nearest `current` picked, its hue bar, its
-/// numbers as `state.mode` says (the one being typed into shows what is typed), and the colours to pick
+/// The open picker of a colour setting. A number field being typed into shows the typed text.
 fn picker(id: &str, key: &str, current: Option<u32>, state: &PickerState, view: &View, wrap: &dyn Fn(Action) -> Action) -> Picker {
     let hue = f32::from(state.hue);
     let (columns, rows) = (PICKER_COLUMNS, PICKER_ROWS);
@@ -1147,8 +1105,8 @@ fn picker(id: &str, key: &str, current: Option<u32>, state: &PickerState, view: 
     Picker { hue: state.hue, columns, cells, dropper: Action::Dropper, dropping: state.dropping, hues, fields, mode: Action::PickerMode, presets }
 }
 
-/// A plugin's settings (or buttons) in the order it declared them: JSON objects come back sorted by key, so each may
-/// carry its place as `order`; the rest follow by key
+/// Settings or buttons in declared order. JSON objects come back sorted by key, so each entry may carry an `order`,
+/// and the rest follow by key.
 fn ordered(schema: &Value) -> Vec<(&String, &Value)> {
     let mut settings: Vec<(&String, &Value)> = schema.as_object().into_iter().flatten().collect();
     settings.sort_by(|a, b| {
@@ -1158,14 +1116,13 @@ fn ordered(schema: &Value) -> Vec<(&String, &Value)> {
     settings
 }
 
-/// The page a setting or a plugin's button belongs to, when it isn't the plugin's own settings
+/// The page a setting or button belongs to, if not the plugin's settings panel
 fn page_of(entry: &Value) -> Option<&str> {
     entry.get("page").and_then(Value::as_str).filter(|page| !page.is_empty())
 }
 
-/// One setting as an item: a switch for on/off, a row of buttons for a few choices (a drop-down for many when `index`
-/// names it, with a search for very many), a field that opens a colour picker for a colour, a text field for text or a
-/// number (the one being typed into shows what is typed). With `draft`, its changes are held unsaved.
+/// One setting as an item. A select with more than four choices becomes a drop-down when `index` is given, searchable
+/// past [`SEARCH_FROM`]. With `draft`, changes are held unsaved.
 fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, index: Option<u16>, draft: bool) -> Item {
     let wrap = |action: Action| if draft { Action::Draft(Box::new(action)) } else { action };
     let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
@@ -1255,8 +1212,7 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
     }
 }
 
-/// A plugin's options as items, then the plugin's own buttons; settings and buttons that belong to a page of their own
-/// are left to it
+/// A plugin's settings, then its own buttons, leaving out those that belong to another page
 fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value, actions: &Value, view: &View) {
     let values = setting_values(paths, id, schema);
     for (key, setting) in ordered(schema) {
@@ -1276,7 +1232,7 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         let target = action.get("opens").and_then(Value::as_str).filter(|page| !page.is_empty());
         let pressed = match target {
             Some(page) => Action::Page(page.to_owned()),
-            // A button that works on what its page holds unsaved (Share) saves that first here too
+            // A button like Share saves pending changes first, here too
             None if action.get("saves").and_then(Value::as_bool) == Some(true) => {
                 Action::Draft(Box::new(Action::PluginAction { plugin: id.into(), key: key.clone() }))
             }
@@ -1286,7 +1242,7 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
     }
 }
 
-/// The plugins whose changes made while Discord runs show fully only after it restarts, by name
+/// Names of the plugins whose changes this session need a restart
 fn restart_names(catalog: &Catalog, view: &View) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for (plugin, key) in &view.changed {
@@ -1304,7 +1260,7 @@ fn restart_names(catalog: &Catalog, view: &View) -> Vec<String> {
     names
 }
 
-/// The gold card that asks for a restart, as Endcord's plugin page shows it, when a change needs one
+/// The Restart required card from Endcord's plugin page
 fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
     let names = restart_names(catalog, view);
     if names.is_empty() {
@@ -1313,7 +1269,7 @@ fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
     let mut section = Section::new("");
     section.items.push(Item::Warning {
         title: "Restart required".into(),
-        text: format!("Restart now to apply new plugins and their settings ({}).", names.join(", ")),
+        text: format!("Restart Discord to apply changes to {}", names.join(", ")),
         button: Button { label: "Restart".into(), action: Action::Relaunch { plain: false }, primary: true },
     });
     Some(Block::Section(section))
@@ -1324,7 +1280,7 @@ fn has_options(meta: Option<&PluginMeta>) -> bool {
     meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions))
 }
 
-/// A red line for the header when something is wrong in the loader's report; nothing when all is well
+/// A red header line when the loader's report shows a problem
 fn problem(status: Option<&Status>) -> Option<Line> {
     let status = status?;
     if status.state != "running" {
@@ -1335,19 +1291,18 @@ fn problem(status: Option<&Status>) -> Option<Line> {
     match (off.len(), failed) {
         (0, 0) => None,
         (0, failed) => Some(line(format!("{} failed to start", plural(failed, "plugin", "plugins")), Tone::Bad)),
-        (_, _) => Some(line(format!("Off on this build: {}", off.join(", ")), Tone::Bad)),
+        (_, _) => Some(line(format!("Not working on this Discord build: {}", off.join(", ")), Tone::Bad)),
     }
 }
 
-/// A drop-down of single picks: the field reads the picked choice's label
+/// A pick-one drop-down whose field shows the picked label
 fn pick_one(id: DropdownId, view: &View, options: Vec<Button>) -> Dropdown {
     let text = options.iter().find(|option| option.primary).map(|option| option.label.clone()).unwrap_or_default();
     Dropdown { id, text, placeholder: false, open: view.dropdown == Some(id), options, searchable: false, search: None, more: 0 }
 }
 
-/// A drop-down of single picks with a search, for many choices: closed, it only names the picked one; open, its search
-/// and the first [`MAX_FOUND`] choices whose label has every word typed (case doesn't matter). `what` names the choices
-/// in the search's placeholder.
+/// A pick-one drop-down with a search. Closed, it carries only the picked label. Open, it lists the first [`MAX_FOUND`]
+/// choices whose label holds every typed word, ignoring case. `what` names the choices in the placeholder.
 fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Dropdown {
     let open = view.dropdown == Some(id);
     let total = options.len();
@@ -1364,7 +1319,6 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Drop
     Dropdown { id, text, placeholder: false, open, options: found, searchable: true, search: Some((search, Action::Find(id))), more }
 }
 
-/// Endcord's own page: how it starts, where it shows, and what a developer needs
 fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let config = Config::load(paths);
     let header = Header {
@@ -1376,32 +1330,28 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     };
 
     let mut general = Section::new("General");
-    general.switch(Action::StartOnLogin, "Start with Windows", "Opens Discord with Endcord when you sign in.", config.start_on_login);
-    general.switch(Action::StartMinimized, "Start minimized", "When it starts with Windows, keeps the window down in the taskbar.", config.start_minimized);
+    general.switch(Action::StartOnLogin, "Start with Windows", "Opens Discord with Endcord when you sign in", config.start_on_login);
+    general.switch(Action::StartMinimized, "Start minimized", "Starts in the taskbar when opened with Windows", config.start_minimized);
     let locations = SettingsLocation::ALL
         .iter()
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
         .collect();
-    general.dropdown("Where to put the Endcord settings section", "", pick_one(DropdownId::Location, view, locations));
-    general.button("Endcord folder", "Plugins, settings and logs.", button("Open", Action::Open(Place::Home)));
-    general.button("Plugins folder", "Put a .js plugin here and it shows up in Plugins.", button("Open", Action::Open(Place::Plugins)));
+    general.dropdown("Position in the settings sidebar", "", pick_one(DropdownId::Location, view, locations));
+    general.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
+    general.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
 
     let mut developer = Section::new("Developer");
-    developer.switch(Action::DebugLog, "Debug logging", "Writes every event the plugins see to the log.", config.debug_log);
-    developer.switch(Action::CrashProbe, "Crash probe", "Logs where Discord crashed. Takes effect after a relaunch.", config.crash_probe);
-    developer.button("Log", "Endcord's log, with every plugin's messages.", button("Open", Action::Open(Place::Log)));
-    developer.button("Reload plugins", "Loads every plugin again from its file.", button("Reload", Action::Reload));
-    developer.button("Clear cache", "Endcord looks through Discord's code again on the next start.", button("Clear", Action::ClearCache));
+    developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
+    developer.switch(Action::CrashProbe, "Crash probe", "Logs where Discord crashes. Takes effect after a relaunch.", config.crash_probe);
+    developer.button("Log", "Endcord's log, including plugin messages", button("Open", Action::Open(Place::Log)));
+    developer.button("Reload plugins", "Reads every plugin file again", button("Reload", Action::Reload));
+    developer.button("Clear cache", "Rescans Discord's code on the next start", button("Clear", Action::ClearCache));
 
     let mut trouble = Section::new("Troubleshooting");
-    trouble.button("Safe mode", "Restarts Discord without Endcord.", button("Restart", Action::Relaunch { plain: true }));
+    trouble.button("Safe mode", "Restarts Discord without Endcord", button("Restart", Action::Relaunch { plain: true }));
 
     let mut about = Section::new("About");
-    about.button(
-        "Endcord server",
-        "The official Endcord server: help, news, and where CustomProfile shares profiles.",
-        Button { label: "Join".into(), action: Action::Open(Place::Server), primary: true },
-    );
+    about.button("Endcord server", "Help, news and CustomProfile sharing", Button { label: "Join".into(), action: Action::Open(Place::Server), primary: true });
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
 
     Page { header, blocks: vec![Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)] }
@@ -1412,8 +1362,8 @@ fn initials(name: &str) -> String {
     name.split_whitespace().filter_map(|word| word.chars().next()).flat_map(char::to_lowercase).collect()
 }
 
-/// Whether a plugin matches what the search box holds: its name, initials, id, description, tags, or (from three
-/// letters on) its settings' descriptions. Case doesn't matter; every word typed has to be found.
+/// Whether every word of the query is found in a plugin's name, initials, id, description or tags, or, from three
+/// letters on, its settings' descriptions. Ignores case.
 fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -1439,13 +1389,10 @@ fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool
     query.split_whitespace().all(|word| text.contains(word))
 }
 
-/// Tags the catalog gives special looks to, rather than listing them in the tag filter
+/// Tags shown as badges instead of in the tag filter
 const MARKS: [&str; 2] = ["popular", "new"];
 
-/// Every plugin as a card, two to a row. The header counts them, and a count picks which show (picked again, all
-/// show); under it the search box and two drop-downs, which to show and which tags they must have. One plugin's
-/// settings can be open over the cards. The order doesn't change when a plugin is turned on or off: popular ones first,
-/// then by name.
+/// Plugin cards two to a row, popular first, then by name, so toggling a plugin doesn't move it
 fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let rows = tab::plugin_rows(paths);
     let has_tag = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
@@ -1458,7 +1405,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let yours = rows.iter().any(|row| !row.builtin);
     let count = |label: &str, value: usize, which: Filter| Button {
         label: format!("{label} {value}"),
-        // Picking the count in use again shows every plugin
+        // Picking the active count again shows every plugin
         action: Action::Filter(if view.filter == which { Filter::All } else { which }),
         primary: view.filter == which,
     };
@@ -1478,7 +1425,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         view,
         shows.into_iter().map(|which| Button { label: which.label().into(), action: Action::Filter(which), primary: view.filter == which }).collect(),
     );
-    // The tags the plugins have, and any picked one no plugin has any more, so it can be unpicked
+    // A picked tag stays listed even when no plugin has it any more, so it can be unpicked
     let mut tags: Vec<String> = catalog
         .values()
         .flat_map(|meta| meta.tags.iter())
@@ -1490,7 +1437,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     tags.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let tag_filter = Dropdown {
         id: DropdownId::Tags,
-        text: if view.tags.is_empty() { "Filter by Tags".into() } else { view.tags.join(", ") },
+        text: if view.tags.is_empty() { "Filter by tags".into() } else { view.tags.join(", ") },
         placeholder: view.tags.is_empty(),
         open: view.dropdown == Some(DropdownId::Tags),
         options: tags
@@ -1503,10 +1450,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     };
     let search = Block::Search {
         search: Search {
-            placeholder: "Search plugins and their settings...".into(),
-            query: view.query.clone(),
-            active: view.searching,
-            clear: !view.query.is_empty(),
+            placeholder: "Search plugins and settings…".into(), query: view.query.clone(), active: view.searching, clear: !view.query.is_empty()
         },
         dropdowns: vec![show, tag_filter],
     };
@@ -1553,14 +1497,14 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             description: meta.map(|meta| meta.description.clone()).unwrap_or_default(),
             on: row.enabled,
             tags,
-            // The gear of the open plugin closes its settings again
+            // The open plugin's gear closes its settings
             settings: has_options(meta).then(|| Action::Settings((!open).then(|| row.id.clone()))),
         });
     }
     let block = if cards.is_empty() {
         let mut empty = Section::new("");
         let query = view.query.trim();
-        empty.note(if query.is_empty() { "Nothing here.".to_owned() } else { format!("No plugin matches \"{query}\".") });
+        empty.note(if query.is_empty() { "No plugins to show".to_owned() } else { format!("No plugins match \"{query}\"") });
         Block::Section(empty)
     } else {
         Block::Grid(Grid { title: String::new(), columns: 2, cards, popup })
@@ -1574,13 +1518,9 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
 /// The plugin the Custom Profile page edits
 pub const PROFILE_PLUGIN: &str = "custom-profile";
 
-/// Custom Profile: the settings CustomProfile keeps for the profile page, grouped under their sections in the order the
-/// plugin declares them, its buttons for that page in the header, and a restart card when turning it on needs one.
-/// With the plugin off, a switch to turn it on comes first.
-///
-/// Changes here are held unsaved, as in Endcord's own Custom Profile window: the header says so, Save writes them all at
-/// once (and the plugin shows them right away, no restart), Discard forgets them, and a card at the end of the page
-/// saves too, so nobody has to scroll back up. Reset puts the page back to the defaults, to be saved the same way.
+/// CustomProfile's `page: "profile"` settings, grouped by section in declared order, with its page buttons in the
+/// header. Changes are held unsaved until Save, like Endcord's Custom Profile window, and apply without a restart. A
+/// Save card at the bottom saves too, and Reset loads the defaults to be saved the same way.
 fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let meta = catalog.get(PROFILE_PLUGIN);
     let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
@@ -1596,7 +1536,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     };
     let mut header = Header {
         title: "Custom Profile".into(),
-        subtitle: "Your name, pictures, colours, badges and decorations, as you and other Endcord users see them.".into(),
+        subtitle: "How your profile looks to you and other Endcord users".into(),
         status: Some(status),
         buttons: Vec::new(),
         filters: Vec::new(),
@@ -1615,10 +1555,10 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             continue;
         }
         let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
-        // Only one filled button: Save while there is something to save
+        // Only Save is filled while there are unsaved changes
         let primary = action.get("primary").and_then(Value::as_bool).unwrap_or(false) && !unsaved;
         let pressed = Action::PluginAction { plugin: PROFILE_PLUGIN.into(), key: key.clone() };
-        // A button that works on the profile (Share) saves what was changed first
+        // Share and the like save pending changes first
         let pressed = if action.get("saves").and_then(Value::as_bool) == Some(true) { Action::Draft(Box::new(pressed)) } else { pressed };
         header.buttons.push(Button { label, action: pressed, primary });
     }
@@ -1629,7 +1569,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
     if !enabled {
         let mut off = Section::new("");
-        off.switch(Action::Plugin(PROFILE_PLUGIN.into()), "CustomProfile", "Turn it on to show this profile.", false);
+        off.switch(Action::Plugin(PROFILE_PLUGIN.into()), "CustomProfile", "Turn on to show this profile", false);
         blocks.push(Block::Section(off));
     }
     let mut values = setting_values(paths, PROFILE_PLUGIN, &meta.settings);
@@ -1659,22 +1599,17 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     blocks.extend(sections.into_iter().map(Block::Section));
     if unsaved {
         let mut end = Section::new("");
-        end.items.push(Item::Warning {
-            title: "Unsaved changes".into(),
-            text: "Save to show them. They show at once, no restart needed.".into(),
-            button: save(),
-        });
+        end.items.push(Item::Warning { title: "Unsaved changes".into(), text: "Save to apply them. No restart needed.".into(), button: save() });
         blocks.push(Block::Section(end));
     }
     Page { header, blocks }
 }
 
-/// Updates: check now, on or off, and how the last check went
 fn updater(paths: &Paths, version: &str) -> Page {
     let config = Config::load(paths);
     let check = update::load_check(paths);
     let status = match &check {
-        // A check from before this version was installed may still say so: only a newer one is ready to install
+        // A check from before this version was installed may still say available, so compare versions
         Some(check) if check.available && check.latest.as_deref().is_some_and(|latest| update::is_newer(latest, version)) => {
             line(format!("{} is ready to install", check.latest.clone().unwrap_or_default()), Tone::Brand)
         }
@@ -1687,8 +1622,8 @@ fn updater(paths: &Paths, version: &str) -> Page {
         subtitle: format!("{NAME} v{version}"),
         status: Some(status),
         buttons: vec![
-            Button { label: "Check for Updates".into(), action: Action::CheckUpdates, primary: true },
-            button("What's New", Action::Open(Place::Releases)),
+            Button { label: "Check for updates".into(), action: Action::CheckUpdates, primary: true },
+            button("What's new", Action::Open(Place::Releases)),
         ],
         filters: Vec::new(),
     };
@@ -1700,7 +1635,7 @@ fn updater(paths: &Paths, version: &str) -> Page {
         updates.note(problem);
     }
     if let Some(staged) = update::staged(paths).filter(|staged| update::is_newer(&staged.version, version)) {
-        updates.note(format!("v{} installs when Discord restarts.", staged.version));
+        updates.note(format!("v{} installs when Discord restarts", staged.version));
     }
     Page { header, blocks: vec![Block::Section(updates)] }
 }
@@ -1715,12 +1650,9 @@ pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: 
     }
 }
 
-/// Carries out a switch (`on` is its new state) or a button (`on` is true). Returns what the loader still has to do:
-/// open something, relaunch Discord, reload the plugins, check for updates, take keys for the search box, keep the Run
-/// entry, move the sidebar group, start the eyedropper, or tell a plugin its settings were saved. A button that changes
-/// what the page shows changes `view`; any control but the search box itself stops typing going into the search box,
-/// and any but a drop-down's field, its search or a tag closes the open drop-down. An action inside [`Action::Draft`]
-/// is held unsaved in `view` instead of written.
+/// Carries out a switch (`on` is its new state) or a button (`on` is true) and returns what the loader still has to do.
+/// Any control but the search box stops typing into it, and any but a drop-down's own controls closes the open
+/// drop-down. An action inside [`Action::Draft`] is held unsaved in `view` instead of written.
 pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
     let (action, draft) = match action {
         Action::Draft(inner) => (inner.as_ref(), true),
@@ -1729,7 +1661,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
     if *action != Action::Search {
         view.searching = false;
     }
-    // Typing into a setting ends with any control, and what was typed is kept, as when its field loses focus
+    // Any other control ends typing into a setting and keeps the text, like a field losing focus
     let typing_here = match (action, &view.editing) {
         (Action::Edit { plugin, key, .. }, Some(editing)) => *plugin == editing.plugin && *key == editing.key && editing.part.is_none(),
         (Action::Part { plugin, key, part, .. }, Some(editing)) => *plugin == editing.plugin && *key == editing.key && editing.part == Some(*part),
@@ -1760,7 +1692,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         Action::Flag { plugin, key } => write(paths, view, plugin, key, Value::Bool(on), draft).map(|()| None),
         Action::Choice { plugin, key, value } if on => {
             write(paths, view, plugin, key, value.clone(), draft)?;
-            // A colour picked while its picker is open: the square follows its hue
+            // The open picker's square follows the picked colour's hue
             if let Some(rgb) = value.as_str().and_then(parse_color)
                 && has_hue(rgb)
                 && let Some(state) = picker_of(view, plugin, key)
@@ -1788,7 +1720,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             Ok(None)
         }
         Action::Hue { plugin, key, hue } if on => {
-            // The colour keeps its saturation and brightness; with none set yet, the hue at its fullest
+            // Keep saturation and brightness, or use the full hue when nothing is set
             let (saturation, value) = current_color(paths, view, plugin, key).map_or((1.0, 1.0), |rgb| {
                 let (_, saturation, value) = rgb_to_hsv(rgb);
                 (saturation, value)
@@ -1884,7 +1816,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             Ok(Some(Effect::Search))
         }
         Action::PluginAction { plugin, key } if on => {
-            // Inside a draft: the button works on the profile, so what was changed is saved first
+            // In a draft, pending changes are saved before the plugin gets the press
             if draft && save_unsaved(paths, view, plugin)? {
                 return Ok(Some(Effect::Saved { plugin: plugin.clone(), then: Some(key.clone()) }));
             }
@@ -1952,7 +1884,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
     }
 }
 
-/// Notes a plugin turned on or off (no key) or a setting written, so the pages can say when a restart is needed
+/// Records a plugin toggle (no key) or a written setting for the restart card
 fn note_change(view: &mut View, plugin: &str, key: Option<&str>) {
     let change = (plugin.to_owned(), key.map(str::to_owned));
     if !view.changed.contains(&change) {
@@ -1960,7 +1892,7 @@ fn note_change(view: &mut View, plugin: &str, key: Option<&str>) {
     }
 }
 
-/// Writes a setting, or with `draft` holds it unsaved (null: back to its default)
+/// Writes a setting, or holds it unsaved with `draft`. Null means back to the default.
 fn write(paths: &Paths, view: &mut View, plugin: &str, key: &str, value: Value, draft: bool) -> io::Result<()> {
     if draft {
         match view.unsaved.iter_mut().find(|(owner, name, _)| owner == plugin && name == key) {
@@ -1975,8 +1907,8 @@ fn write(paths: &Paths, view: &mut View, plugin: &str, key: &str, value: Value, 
     Ok(())
 }
 
-/// Writes a plugin's unsaved changes into its settings file at once (a null one leaves the setting out, back to its
-/// default). Returns whether there were any.
+/// Writes a plugin's unsaved changes in one go, leaving out nulls so they fall back to defaults. Returns whether there
+/// were any.
 fn save_unsaved(paths: &Paths, view: &mut View, plugin: &str) -> io::Result<bool> {
     let changes: Vec<(String, Value)> =
         view.unsaved.iter().filter(|(owner, _, _)| owner == plugin).map(|(_, key, value)| (key.clone(), value.clone())).collect();
@@ -2004,7 +1936,7 @@ fn save_unsaved(paths: &Paths, view: &mut View, plugin: &str) -> io::Result<bool
     Ok(true)
 }
 
-/// The colour a setting holds now: its unsaved value when it has one, else what is saved
+/// A colour setting's unsaved value if it has one, else the saved one
 fn current_color(paths: &Paths, view: &View, plugin: &str, key: &str) -> Option<u32> {
     match view.unsaved_value(plugin, key) {
         Some(value) => value.as_str().and_then(parse_color),
@@ -2012,7 +1944,7 @@ fn current_color(paths: &Paths, view: &View, plugin: &str, key: &str) -> Option<
     }
 }
 
-/// The open picker, when it is this setting's
+/// The open picker, if it is this setting's
 fn picker_of<'v>(view: &'v mut View, plugin: &str, key: &str) -> Option<&'v mut PickerState> {
     view.picker.as_mut().filter(|state| state.plugin == plugin && state.key == key)
 }
@@ -2022,8 +1954,8 @@ fn hue_of(rgb: u32) -> u16 {
     (rgb_to_hsv(rgb).0.round() as u16) % 360
 }
 
-/// The colour with one number typed into its picker; None when what was typed isn't a number (or a colour, for hex).
-/// `hue` stands in for the colour's own hue when it has none (a grey).
+/// The colour with one typed number applied, or None if the text doesn't parse. `hue` stands in for a grey's missing
+/// hue.
 fn typed_part(current: Option<u32>, hue: f32, part: Part, text: &str) -> Option<u32> {
     let text = text.trim();
     if part == Part::Hex {
@@ -2048,12 +1980,12 @@ fn typed_part(current: Option<u32>, hue: f32, part: Part, text: &str) -> Option<
     })
 }
 
-/// A number typed into a colour's picker: a `%` or `°` after it is fine
+/// A picker number, allowing a trailing `%` or `°`
 fn typed_number(text: &str) -> Option<f32> {
     text.trim().trim_end_matches(['%', '°']).trim().parse::<f32>().ok().filter(|number| number.is_finite())
 }
 
-/// Puts `keys` of `plugin` back to their defaults, by leaving them out of its settings file
+/// Resets `keys` to their defaults by removing them from the settings file
 fn reset_settings(paths: &Paths, plugin: &str, keys: &[String]) -> io::Result<()> {
     if !valid_plugin_id(plugin) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plugin id"));
@@ -2065,16 +1997,16 @@ fn reset_settings(paths: &Paths, plugin: &str, keys: &[String]) -> io::Result<()
     write_settings(paths, plugin, saved)
 }
 
-/// What a key typed into the search box or a setting does to what it holds
+/// A key typed into the search box or a setting
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
     Backspace,
-    /// Ctrl+Backspace: the last word
+    /// Ctrl+Backspace
     DeleteWord,
-    /// Enter, Tab or a click elsewhere: typing stops; a setting keeps what was typed
+    /// Enter, Tab or a click elsewhere. A setting keeps what was typed.
     Done,
-    /// Escape: typing stops; a setting keeps what it had, a drop-down's search closes the drop-down
+    /// Escape. A setting keeps its old value, and a drop-down's search closes the drop-down.
     Cancel,
 }
 
@@ -2083,8 +2015,8 @@ pub const MAX_QUERY: usize = 64;
 /// The longest text a setting takes from the keyboard
 pub const MAX_DRAFT: usize = 2000;
 
-/// Applies a key to what takes keys: the setting being typed into, else an open drop-down's search, else the search
-/// box. A setting's text is saved when typing ends with Done. Returns whether anything changed.
+/// Applies a key to the setting being typed into, else an open drop-down's search, else the search box. Done saves a
+/// setting's text. Returns whether anything changed.
 pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
     let editing = view.editing.is_some();
     let finding = !editing && view.finding;
@@ -2100,7 +2032,7 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
         Key::Char(_) => return false,
         Key::Backspace => return text.pop().is_some(),
         Key::DeleteWord => {
-            // Up to the last space, which may be more than one byte (a no-break or an ideographic space)
+            // The last space may be several bytes (a no-break or ideographic space)
             let kept = text.trim_end().char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(at, c)| at + c.len_utf8());
             if kept == text.len() {
                 return false;
@@ -2123,12 +2055,12 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
     true
 }
 
-/// Writes what was typed into the setting being typed into, if it is a value the setting takes (a number setting needs
-/// a number, a colour's number a number), and stops typing into it. Held unsaved when its page saves with a button.
+/// Ends typing and writes the text if the setting takes it (numbers must parse). Held unsaved on a page with a Save
+/// button.
 pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
     let Some(editing) = view.editing.take() else { return Ok(()) };
     let draft = std::mem::take(&mut view.draft);
-    // Clicked and left as it was: nothing changes (a colour's rounded numbers would otherwise move it a little)
+    // Unchanged text writes nothing, or a colour's rounded numbers would nudge it
     if draft == editing.from {
         return Ok(());
     }
@@ -2150,7 +2082,7 @@ pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
         }
         None if editing.number => {
             let Some(mut number) = draft.trim().parse::<f64>().ok().filter(|number| number.is_finite()) else { return Ok(()) };
-            // Past its limits, the nearest one: the plugin would refuse it, and the value it had would be lost
+            // Clamp, since the plugin would refuse an out-of-range value and the old one would be lost
             if let Some(min) = editing.min.as_ref().and_then(serde_json::Number::as_f64) {
                 number = number.max(min);
             }
@@ -2167,8 +2099,8 @@ pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
     write(paths, view, &editing.plugin, &editing.key, value, editing.draft)
 }
 
-/// The colour under the eyedropper: it goes into the open picker's setting (held unsaved when its page saves with a
-/// button), and the eyedropper is done. Returns whether there was a picker waiting for it.
+/// Puts the eyedropper's colour into the open picker's setting and ends the eyedropper. Returns whether a picker was
+/// waiting.
 pub fn dropped(paths: &Paths, view: &mut View, rgb: u32) -> io::Result<bool> {
     let Some(state) = view.picker.as_mut().filter(|state| state.dropping) else { return Ok(false) };
     state.dropping = false;
@@ -2180,7 +2112,7 @@ pub fn dropped(paths: &Paths, view: &mut View, rgb: u32) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The eyedropper was put away (Escape) without a colour
+/// Cancels the eyedropper (Escape)
 pub fn stop_dropping(view: &mut View) {
     if let Some(state) = view.picker.as_mut() {
         state.dropping = false;
@@ -2250,9 +2182,9 @@ mod tests {
         assert!(matches!(page.control(6), Some(Control::Button(Action::Settings(Some(_))))), "then a card's gear, left of its switch");
         assert!(matches!(page.control(7), Some(Control::Switch(Action::Plugin(_)))));
         let show = page.dropdown(DropdownId::Show).unwrap();
-        assert_eq!((show.text.as_str(), show.placeholder, show.open), ("Show All", false, false));
+        assert_eq!((show.text.as_str(), show.placeholder, show.open), ("Show all", false, false));
         let tags = page.dropdown(DropdownId::Tags).unwrap();
-        assert_eq!((tags.text.as_str(), tags.placeholder), ("Filter by Tags", true));
+        assert_eq!((tags.text.as_str(), tags.placeholder), ("Filter by tags", true));
         assert!(tags.options.iter().all(|tag| !MARKS.contains(&tag.label.to_lowercase().as_str())), "popular and new aren't filter tags");
         let order = |page: &Page| -> Vec<String> {
             grid(page).cards.iter().filter_map(|card| if let Card::Plugin { name, .. } = card { Some(name.clone()) } else { None }).collect()
@@ -2270,7 +2202,7 @@ mod tests {
         assert_eq!(grid(&page).cards.len(), 1);
         assert!(matches!(&grid(&page).cards[0], Card::Plugin { on: true, .. }));
         assert!(page.header.filters[0].primary, "Enabled is the count in use");
-        assert_eq!(page.dropdown(DropdownId::Show).unwrap().text, "Show Enabled", "the drop-down follows the count");
+        assert_eq!(page.dropdown(DropdownId::Show).unwrap().text, "Show enabled", "the drop-down follows the count");
         assert_eq!(page.header.filters[0].action, Action::Filter(Filter::All), "picked again, it shows every plugin");
         _ = fs::remove_dir_all(&paths.root);
     }
@@ -2288,7 +2220,7 @@ mod tests {
         let show = page.dropdown(DropdownId::Show).unwrap();
         assert!(show.open && show.toggle() == Action::Dropdown(None), "open, its field closes it");
         let labels: Vec<&str> = show.options.iter().map(|option| option.label.as_str()).collect();
-        assert_eq!(labels, ["Show All", "Show Enabled", "Show Disabled", "Show New"], "UserPlugins only when there are some");
+        assert_eq!(labels, ["Show all", "Show enabled", "Show disabled", "Show new"], "\"Show your plugins\" only when there are some");
         assert!(matches!(page.control(6), Some(Control::Button(Action::Filter(Filter::All)))), "its choices follow both fields");
         act(&paths, &Action::Filter(Filter::Disabled), true, &mut view).unwrap();
         assert_eq!((view.filter, view.dropdown), (Filter::Disabled, None), "a pick closes it");
@@ -2303,7 +2235,7 @@ mod tests {
         let tags = page.dropdown(DropdownId::Tags).unwrap();
         assert_eq!((tags.text.as_str(), tags.placeholder), ("Privacy", false));
         assert!(tags.options.iter().any(|option| option.label == "Privacy" && option.primary), "a picked tag stays listed to unpick");
-        assert!(page.notes().any(|note| note == "Nothing here."), "no plugin is tagged Privacy");
+        assert!(page.notes().any(|note| note == "No plugins to show"), "no plugin is tagged Privacy");
         act(&paths, &Action::Tag("privacy".into()), true, &mut view).unwrap();
         assert!(view.tags.is_empty(), "picked again, it goes");
         act(&paths, &Action::Search, true, &mut view).unwrap();
@@ -2455,7 +2387,7 @@ mod tests {
         else {
             panic!("the place is a drop-down")
         };
-        assert_eq!(label, "Where to put the Endcord settings section");
+        assert_eq!(label, "Position in the settings sidebar");
         assert_eq!((dropdown.text.as_str(), dropdown.open), ("Above the Nitro section", false), "the group sits above Nitro until moved");
         assert!(dropdown.options.iter().any(|option| option.action == Action::Location(SettingsLocation::Top)));
 
@@ -2529,7 +2461,7 @@ mod tests {
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
         let search = page.search().unwrap();
         assert!(search.active && search.clear && search.query == "rN");
-        assert_eq!(search.placeholder, "Search plugins and their settings...");
+        assert_eq!(search.placeholder, "Search plugins and settings…");
         assert_eq!(grid(&page).cards.len(), 1, "\"rn\" is Relationship Notifier's initials");
         assert!(matches!(page.control(4), Some(Control::Button(Action::ClearSearch))), "the cross follows the box");
 

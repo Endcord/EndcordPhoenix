@@ -1,9 +1,6 @@
-//! Starts Discord Phoenix with Endcord.
-//!
-//! Discord starts suspended. `endcord.dll` is loaded into it with a remote `LoadLibraryW`, then its `endcord_init` runs
-//! in a second remote thread, while Discord's main thread still hasn't run a single instruction, so the hooks are in
-//! place before the gateway connects. Then Discord resumes. If anything on the way fails, Discord still resumes, just
-//! without Endcord: a Discord that starts plain beats one that doesn't start.
+//! Starts Discord Phoenix with Endcord. Discord starts suspended, `endcord.dll` goes in through a remote `LoadLibraryW`,
+//! and `endcord_init` runs before Discord's main thread does, so the hooks are in place before the gateway connects. If
+//! any step fails, Discord still resumes without Endcord.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -33,27 +30,27 @@ pub fn bundled_dll() -> Option<PathBuf> {
 pub struct Launch<'a> {
     pub exe: &'a Path,
     pub dll: &'a Path,
-    /// Passed to Discord as `ENDCORD_HOME`; the loader's default otherwise
+    /// Passed to Discord as `ENDCORD_HOME`, else the loader's default
     pub home: Option<&'a Path>,
     pub args: &'a [String],
     /// How long `endcord_init` may take. The first start of a new Discord build scans it, about a second.
     pub init_timeout: Duration,
-    /// Load and initialise, then end the process instead of resuming it: checks a build without running Discord
+    /// Load and initialise, then end the process instead of resuming it, to check a build without running Discord
     pub dry_run: bool,
 }
 
-/// What the loader said, by `endcord_init`'s exit code
+/// The loader's answer, from `endcord_init`'s exit code
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Init {
     /// Hooked and running
     Running,
-    /// The gate refused this build, or the engine didn't start: Discord runs plain. `status.json` says why.
+    /// The gate refused this build or the engine didn't start. Discord runs plain and `status.json` says why.
     Refused,
-    /// The loader hit a bug; Discord runs plain
+    /// The loader hit a bug. Discord runs plain.
     Failed,
-    /// No answer in time. Discord was resumed anyway; the loader may still finish.
+    /// No answer in time. Discord was resumed anyway and the loader may still finish.
     TimedOut,
-    /// The library never got in: the reason
+    /// The DLL never loaded, with the reason
     NotInjected(String),
 }
 

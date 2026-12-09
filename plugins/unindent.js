@@ -1,8 +1,7 @@
-// Unindent: Endcord's Unindent on Phoenix. Code blocks lose their common leading indentation: in messages you send, and in
-// messages you receive, which Endcord does as it draws them.
+// Endcord unindents received messages as it draws them. Phoenix draws its own, so they're changed as they arrive.
 
 function unindent(text) {
-    // Users can't send tabs, they become spaces, but a bot may: they count as four spaces
+    // only bots can send tabs, they count as four spaces
     text = text.replace(/\t/g, "    ");
     const minIndent = text.match(/^ *(?=\S)/gm)?.reduce((prev, curr) => Math.min(prev, curr.length), Infinity) ?? 0;
     if (!minIndent || minIndent === Infinity) return text;
@@ -22,7 +21,7 @@ function unindentContent(content) {
 
 export default definePlugin({
     name: "Unindent",
-    description: "Trims leading indentation from codeblocks",
+    description: "Trims leading indentation from code blocks",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",

@@ -1,4 +1,4 @@
-//! Enough of GIF to read a sprite sheet: the first picture of a file, its palette and see-through colour, as RGBA.
+//! Minimal GIF decoder for sprite sheets: the first frame only, as RGBA.
 
 /// A picture, four bytes a pixel (red, green, blue, alpha), rows top to bottom
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +83,7 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
             }
             0x2c => {
                 let (left, top, w, h) = (reader.word()?, reader.word()?, reader.word()?, reader.word()?);
-                // A frame is never larger than the picture (and the picture is capped): a bigger one would ask for
-                // gigabytes of memory
+                // Frames can't exceed the capped picture, or a bad file could ask for gigabytes
                 if w > width || h > height {
                     return None;
                 }

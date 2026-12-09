@@ -1,7 +1,5 @@
-//! Plugins' notifications (`ctx.ui.toast`) as Windows notifications. An icon with Discord's own picture goes into the
-//! notification area while notifications show, and each one is a balloon from it, which Windows 10 and 11 show as a
-//! notification in the corner and keep in the notification centre. The icon goes again a while after the last one.
-//! Everything runs on a thread of its own with a hidden window, so no plugin waits on Windows.
+//! `ctx.ui.toast` as Windows notifications: balloons from a temporary tray icon, which Windows 10 and 11 show as toasts.
+//! Runs on its own thread with a hidden window so no plugin waits on Windows.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -22,7 +20,7 @@ const KEEP_ICON: Duration = Duration::from_secs(20);
 
 static QUEUE: OnceLock<Mutex<Sender<(String, String)>>> = OnceLock::new();
 
-/// Shows `text` under `title` as a Windows notification; never waits
+/// Never blocks
 pub fn show(title: &str, text: &str) {
     let queue = QUEUE.get_or_init(|| {
         let (sender, receiver) = channel();
@@ -38,14 +36,14 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Copies `text` into a fixed field, cut to fit with its terminating zero
+/// Truncates to leave room for the terminating zero
 fn fill(field: &mut [u16], text: &str) {
     let units: Vec<u16> = text.encode_utf16().take(field.len() - 1).collect();
     field[..units.len()].copy_from_slice(&units);
     field[units.len()] = 0;
 }
 
-/// Discord's own icon, or Windows' plain application icon
+/// Discord's icon, else the default application icon
 fn icon() -> HICON {
     let exe = std::env::current_exe().ok().map(|path| wide(&path.display().to_string()));
     if let Some(exe) = exe {
@@ -66,8 +64,7 @@ fn window() -> Option<HWND> {
     definition.lpszClassName = class.as_ptr();
     unsafe { RegisterClassW(&definition) };
     let title = wide("Endcord Phoenix");
-    // A message-only window: the tray icon works with it, and it gets none of the system's broadcasts, which this thread
-    // only reads now and then
+    // Message-only: enough for the tray icon, and no system broadcasts piling up on a thread that rarely pumps
     let window = unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null()) };
     (!window.is_null()).then_some(window)
 }

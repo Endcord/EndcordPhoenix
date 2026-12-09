@@ -1,8 +1,7 @@
-// BlockKeywords: Endcord's BlockKeywords on Phoenix. A message whose text, or the title or description of one of its
-// previews, has one of your words never reaches Discord, as if its sender were blocked; a message edited to have one
-// is taken away. Words are matched whole, or as regular expressions with the option on. (Messages Discord loads from
-// history aren't reached.)
+// A message whose text or preview has one of your words never reaches Discord, and one edited to have it is deleted.
+// Messages Discord loads from history aren't reached.
 
+// Commas inside [...] and {n,m} belong to the regex, not the list
 function splitPatterns(input) {
     return input
         .replace(/\[([^\]]*)\]/g, m => m.replace(/,/g, "\u0000"))
@@ -14,15 +13,15 @@ function splitPatterns(input) {
 
 export default definePlugin({
     name: "BlockKeywords",
-    description: "Blocks messages containing specific user-defined keywords, as if the user sending them was blocked.",
+    description: "Hides messages that contain your keywords, as if their sender were blocked",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "filters",
-    tags: ["Appearance", "Customisation", "Privacy"],
+    tags: ["Appearance", "Customization", "Privacy"],
     settings: {
-        blockedWords: { type: "string", default: "", description: "Comma-separated list of words to block" },
-        useRegex: { type: "boolean", default: false, description: "Use each value as a regular expression when checking message content (advanced)" },
-        caseSensitive: { type: "boolean", default: false, description: "Whether to use a case sensitive search or not" }
+        blockedWords: { type: "string", default: "", description: "Words to block, separated by commas" },
+        useRegex: { type: "boolean", default: false, description: "Read each word as a regular expression" },
+        caseSensitive: { type: "boolean", default: false, description: "Case sensitive" }
     },
     start(ctx) {
         let keywords = [];

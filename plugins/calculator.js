@@ -1,8 +1,6 @@
-// Calculator: Endcord's Calculator on Phoenix. Typed as a message, "/calc …" is sent as what the command makes of it (Phoenix's own command list doesn't take Endcord's, so the command is read from the message as you send it).
-
 export default definePlugin({
     name: "Calculator",
-    description: "/calc does quick maths right in the chat box.",
+    description: "/calc does quick math in the chat box",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
@@ -10,7 +8,7 @@ export default definePlugin({
     start(ctx) {
         ctx.commands.register({
             name: "calc",
-            description: "Evaluate a maths expression (+ - * / % and parentheses)",
+            description: "Work out a math expression (+ - * / % and parentheses)",
             options: [{ name: "message", description: "The message", type: "string", required: true }],
             execute: args => {
                 const expr = args.message;

@@ -1,8 +1,7 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds the Windows binaries and publishes them as a GitHub release. The launcher's updater
-# looks for exactly this: a release whose tag is a version, with an `endcord-phoenix-windows-x64.zip` holding
-# endcord.dll, endcord-launch.exe and endcord-start.exe at its top level.
+# A tag like v0.2.0 builds and publishes a release. The launcher's updater expects a version tag and an
+# endcord-phoenix-windows-x64.zip with endcord.dll, endcord-launch.exe and endcord-start.exe at its top level.
 
 on:
   push:

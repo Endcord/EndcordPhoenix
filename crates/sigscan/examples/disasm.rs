@@ -1,10 +1,6 @@
-//! Disassembles functions of a client build with what they touch spelled out:
-//! `cargo run --release --example disasm -- <exe> <target>...`
-//!
-//! A target is an RVA (`0x1234`, the function containing it), `str:<text>` (every function loading that `&str`),
-//! `file:<path suffix>` (every function with a panic location in that file), or `callers:<rva>` (who calls the function
-//! at that RVA). Each call is labelled with the source files its target panics in, each data reference with the text it
-//! points at, so a function can be read without symbols. Reads the file only.
+//! Disassembles functions with their calls and data labelled: `cargo run --release --example disasm -- <exe> <target>...`.
+//! A target is an RVA, `str:<text>`, `file:<path suffix>` or `callers:<rva>`. Calls show the source files their target
+//! panics in, and data references the text they point at.
 
 use std::collections::{BTreeSet, HashMap};
 

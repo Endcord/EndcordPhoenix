@@ -1,7 +1,5 @@
-// WhosWatching: Endcord's WhosWatching on Phoenix. Who watches your stream: Discord tells the streamer the viewers'
-// ids (STREAM_CREATE and STREAM_UPDATE), and a Windows notification says who started or stopped watching. "Copy who's
-// watching" puts the current list on the clipboard. (Endcord shows them when you hover the screen-share icon, which
-// Phoenix draws itself.)
+// Discord sends the streamer the viewer IDs in STREAM_CREATE and STREAM_UPDATE. Endcord lists them when you hover the
+// screen-share icon, which Phoenix draws itself, so here they come as notifications and a Copy action.
 
 export default definePlugin({
     name: "WhosWatching",
@@ -17,7 +15,7 @@ export default definePlugin({
         copy: { label: "Copy", description: "Copy who's watching your stream" }
     },
     start(ctx) {
-        // Names of people, channels and servers, as Discord sends them this session
+        // names as Discord sends them this session
         const names = new Map();
         const channels = new Map();
         const guilds = new Map();
@@ -73,7 +71,7 @@ export default definePlugin({
         ctx.ui.onAction("copy", () => {
             const viewers = [...new Set([...streams.values()].flat())];
             ctx.ui.copy(viewers.length ? `Watching your stream: ${viewers.map(nameOf).join(", ")}` : "Nobody is watching your stream.");
-            ctx.ui.toast(viewers.length ? `${viewers.length} watching: copied` : "Nobody is watching your stream.");
+            ctx.ui.toast(viewers.length ? `${viewers.length} watching, list copied` : "Nobody is watching your stream.");
         });
     }
 });

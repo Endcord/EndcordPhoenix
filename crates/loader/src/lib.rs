@@ -1,9 +1,6 @@
-//! The library loaded into Discord Phoenix.
-//!
-//! The launcher loads it into Discord's suspended process and calls [`endcord_init`] before Discord's main thread first
-//! runs. Init finds the functions in the manifest, and if every one resolves (the gate), starts the plugin engine and
-//! hooks them; if any doesn't, it hooks nothing, says why in `status.json`, and Discord starts as if Endcord weren't
-//! there. Nothing here may take Discord down: every way in is wrapped so a failure ends in "unchanged".
+//! The library the launcher injects into Discord Phoenix, which calls [`endcord_init`] before the main thread runs.
+//! If every manifest function resolves it starts the plugin engine and hooks them. Otherwise it hooks nothing, writes
+//! why to `status.json`, and Discord starts unmodified. Every entry point is wrapped so a failure leaves Discord alone.
 
 pub mod gateway;
 pub mod host;
@@ -34,6 +31,8 @@ mod pets;
 pub mod serde_hooks;
 #[cfg(windows)]
 pub mod images;
+#[cfg(windows)]
+pub mod member_since;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]

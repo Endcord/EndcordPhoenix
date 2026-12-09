@@ -1,13 +1,12 @@
-// ClearURLs: Endcord's ClearURLs on Phoenix. Links you send lose their tracking elements, by the ClearURLs project's
-// rules (fetched once a day from its repository on GitHub and kept for when it can't be reached). Links in messages you
-// receive, and in their previews, are cleaned too, by the parameter list below, as Endcord Phoenix's first version did.
+// Links you send are cleaned by the ClearURLs project's rules, fetched daily and cached for when GitHub is down.
+// Received links and their previews use the simpler parameter list in the settings.
 
 const CLEAR_URLS_JSON_URL = "https://raw.githubusercontent.com/ClearURLs/Rules/master/data.min.json";
 const REFRESH_AFTER = 24 * 60 * 60 * 1000;
 
 export default definePlugin({
     name: "ClearURLs",
-    description: "Automatically removes tracking elements from URLs you send",
+    description: "Removes tracking parameters from links you send and receive",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "3.0.0",
     category: "privacy",
@@ -17,17 +16,17 @@ export default definePlugin({
         params: {
             type: "string",
             default: "utm_*, fbclid, gclid, gclsrc, dclid, msclkid, igshid, igsh, mc_eid, mc_cid, yclid, _openstat, twclid, ttclid, vero_id, wickedid, spm, scm",
-            description: "Received links: parameter names to remove, separated by commas. A name ending in * removes any that start with it"
+            description: "Parameters to remove from received links, separated by commas (a name ending in * matches any that start with it)"
         },
-        cleanEmbeds: { type: "boolean", default: true, description: "Received links: also clean the URLs inside link previews" }
+        cleanEmbeds: { type: "boolean", default: true, description: "Also clean links inside the previews of received messages" }
     },
     start(ctx) {
-        // ClearURLs' providers, as Endcord reads them
+        // ClearURLs' providers, read the way Endcord reads them
         let rules = [];
         const build = data => {
             const out = [];
             for (const [name, provider] of Object.entries(data?.providers ?? {})) {
-                // The list is maintained by others: one pattern JavaScript can't parse must not cost every other provider
+                // One provider with a pattern JavaScript can't parse mustn't drop the rest
                 try {
                     out.push({
                         name,
@@ -52,7 +51,7 @@ export default definePlugin({
                     rules = build(data);
                     ctx.storage.set("rules", { at: Date.now(), data });
                 })
-                .catch(error => ctx.log.warn(`Couldn't fetch the ClearURLs rules, using the ones kept: ${error.message}`));
+                .catch(error => ctx.log.warn(`Couldn't fetch the ClearURLs rules, using the cached ones: ${error.message}`));
         }
 
         const replacer = match => {
@@ -62,7 +61,6 @@ export default definePlugin({
             } catch {
                 return match;
             }
-            // Nothing to clean without search params
             if (url.searchParams.entries().next().done) return match;
             for (const { urlPattern, exceptions, rawRules, rules: params } of rules) {
                 if (!urlPattern.test(url.href) || exceptions?.some(ex => ex.test(url.href))) continue;
@@ -90,7 +88,7 @@ export default definePlugin({
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
         });
 
-        // Received messages: the parameter list
+        // Received messages use the parameter list from the settings
         const specs = () => ctx.settings.params.split(/[\s,]+/).map(part => part.trim().toLowerCase()).filter(Boolean);
         const shouldDrop = (name, exact, prefixes) => {
             const lower = name.toLowerCase();
@@ -106,7 +104,7 @@ export default definePlugin({
                 hash = rest.slice(h);
                 rest = rest.slice(0, h);
             }
-            // Some sites use `si` as a share id; it is not a tracker everywhere, so only drop it where it is one
+            // `si` tracks shares on YouTube and Spotify but can be a real parameter elsewhere
             const host = url.slice(0, q).toLowerCase();
             const extra = host.includes("youtu.be") || host.includes("youtube.com") || host.includes("spotify.com") ? new Set(["si"]) : new Set();
             const kept = rest.split("&").filter(pair => {

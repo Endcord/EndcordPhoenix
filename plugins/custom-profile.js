@@ -1,50 +1,25 @@
-// CustomProfile: Endcord's CustomProfile on Phoenix, with its logic: the same profile data, the same badges in Discord's
-// order, the same rules for when a profile looks like Nitro, and the same sharing format, so profiles go both ways
-// between Phoenix and Endcord's Electron version.
+// Port of Endcord's CustomProfile. Profiles are shared as "ecp1 <json>" messages in #profiles on the Endcord
+// server, the format the Electron build reads, so the two clients see each other's profiles.
 //
-// Editing: the "Custom Profile" row (a pencil) in Endcord's settings group holds the editor while CustomProfile is on,
-// laid out by section: names, pictures, colours (each with a colour picker), decorations and effects (Discord's shop
-// lists them by name, searchable), the display name's font, effect and colours, badges (each with its icon) and the
-// account. Changes wait for Save, as in Endcord's own window, and show as soon as they are saved, no restart needed.
-// "Open Custom Profile" is in the plugin's settings too, as in Endcord.
-//
-// How it shows on Phoenix: every user object Discord receives (messages, members, READY) carries the names, pictures,
-// decoration, nameplate and name style (ui.overrideUser), and the profile Discord opens (GET /users/:id/profile) carries
-// the bio, pronouns, colours, badges and effect (http.onResponse). With custom badges set, they replace the account's
-// own Discord badges, as in Endcord; badges other plugins add (GlobalBadges) stay. What Discord already loaded before a
-// save shows the new profile once Discord loads it again (a profile opened again, a new message).
-//
-// Sharing works as in Endcord: one message in the profiles channel of the Endcord server holds a profile, written as
-// Endcord's Electron version writes it ("ecp1 " and the profile as JSON), and every Endcord user reads it. Phoenix gives
-// plugins no way to post a message or read a channel's history themselves, so:
-// - your profile is shared by sending it yourself: "Share" saves and copies the message (paste it in #profiles), or
-//   type /shareprofile in #profiles; a save says when your profile changed since you last shared it, and you're warned
-//   once when you aren't in the Endcord server (the profiles are only seen through it);
-// - other people's profiles come from a copy of the channel Endcord keeps on GitHub (the mirror, read every few
-//   minutes), and from the channel's messages as Discord delivers them; each one seen stays until its owner changes or
-//   deletes it.
+// Phoenix gives plugins no way to post or read channel history, so you paste your own share message, and other
+// people's profiles come from the GitHub mirror of #profiles plus whatever messages Discord delivers.
 
 const PROFILES_GUILD_ID = "1543323763695820942";
 const PROFILES_CHANNEL_ID = "1575191153672986694";
 const PROFILES_INVITE = "https://discord.gg/endcord";
-/** What a profile message starts with, as Endcord's Electron version writes and reads it */
 const PREFIX = "ecp1 ";
-/** A later format of Endcord's (a line to read, then the data in a spoiler): read too, never written */
+// ecp2 (data in a spoiler line) is still read, never written
 const DATA_LINE = /\n-# \|\|ecp2 (\{[^\n]*\})\|\|$/;
-/** The copy of the profiles channel Endcord keeps on GitHub, and how often it is read */
 const MIRROR_URL = "https://raw.githubusercontent.com/Endcord/EndcordPhoenix/profiles-mirror/profiles.json";
 const MIRROR_EVERY = 10 * 60 * 1000;
-/** Profiles read from the copy per call */
 const MIRROR_BATCH = 100;
-/** The first read waits this long after Discord connects, so Discord has its own work done first */
+// let Discord get through its own startup first
 const MIRROR_FIRST = 15_000;
 const MAX_CONTENT = 2000;
-/** How long after a change from elsewhere (not the page's Save) the "share it" reminder waits */
+// for changes made outside the page's Save button
 const REMIND_AFTER = 10_000;
-/** How long after Discord connects the first check waits (the server list arrives a moment later) */
+// the guild list arrives a moment after READY
 const FIRST_CHECK = 20_000;
-
-// ---- Badges, as Endcord has them -------------------------------------------------------------------------------------
 
 const FLAG = {
     STAFF: 1, PARTNER: 2, HYPESQUAD: 4, BUG_HUNTER_1: 8, BRAVERY: 64, BRILLIANCE: 128, BALANCE: 256, EARLY_SUPPORTER: 512,
@@ -52,7 +27,7 @@ const FLAG = {
 };
 const BADGE_BITS = Object.values(FLAG).reduce((bits, flag) => bits | flag, 0);
 const badgeIcon = hash => `https://cdn.discordapp.com/badge-icons/${hash}.png`;
-// key: the setting; id: Discord's badge id; icon: Discord's badge picture; symbol: the icon by the switch
+// symbol is the icon next to the switch on the page
 const BADGES = [
     { key: "staff", flag: FLAG.STAFF, id: "staff", label: "Discord Staff", icon: "5e74e9b61934fc1f67c65515d1f7e60d", symbol: "StaffBadge" },
     { key: "partner", flag: FLAG.PARTNER, id: "partner", label: "Partnered Server Owner", icon: "3f9748e53446a137a052f3454e2de41e", symbol: "Server" },
@@ -136,8 +111,7 @@ const TIERED_BADGES = [
     }
 ];
 
-// ---- What a shared profile may hold (Endcord's sanitizeShared) -------------------------------------------------------
-
+// Same rules as Endcord's sanitizeShared
 const DISCORD_CDN = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\/[\w\-./?=&%]{1,600}$/;
 const ANY_HTTPS = /^https:\/\/[\w\-.]+(?::\d+)?\/[\w\-./?=&%~+:@!$,;]{0,1500}$/;
 const TOKEN = /^[\w.-]{1,80}$/;
@@ -238,11 +212,7 @@ function readProfileMessage(content, attachments = []) {
     return sanitizeShared(raw);
 }
 
-/**
- * Endcord's share message, as its Electron version writes it: "ecp1 " and the profile as JSON. Only what a shared
- * profile may hold goes in (Endcord's own rules, sanitizeShared): never the email or phone, and pictures only from
- * Discord's servers. Too long, the bio is cut, then dropped.
- */
+// Email and phone never leave this computer. If the message is too long the bio gets cut, then dropped.
 function writeProfileMessage(data) {
     const shared = sanitizeShared(data) ?? {};
     const compose = () => PREFIX + JSON.stringify(shared);
@@ -258,7 +228,7 @@ function writeProfileMessage(data) {
     return { content, fits: content.length <= MAX_CONTENT };
 }
 
-/** A short fingerprint of what others would see of a profile: the same for this computer's profile and its shared copy */
+// Hash of the shared form, so the local profile and its posted copy compare equal
 function fingerprint(data) {
     const shared = data ? sanitizeShared(data) : null;
     const source = shared ? JSON.stringify(shared) : "";
@@ -266,8 +236,6 @@ function fingerprint(data) {
     for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
     return `${(hash >>> 0).toString(36)}.${source.length}`;
 }
-
-// ---- Endcord's data rules --------------------------------------------------------------------------------------------
 
 function hasAnyCustomData(pd) {
     if (!pd) return false;
@@ -299,10 +267,7 @@ function nitroSince(pd) {
     return monthsAgo(NITRO_LEVEL_MONTHS[pd?.nitroLevel ?? 0] ?? 0);
 }
 
-// ---- What the page offers from Discord's shop ----------------------------------------------------------------------
-
-// Discord's shop as it listed its collectibles on 2026-12-09, as Endcord's window lists them from the shop: each by name,
-// newest first. Discord draws a decoration from its picture, an effect, frame or nameplate from its shop id.
+// Snapshot of Discord's collectibles shop from 2026-12-09, newest first
 // Avatar decorations: [shop id, name, picture]
 const DECORATIONS = [
     ["1574550629324431561", "Snow Flurries", "a_ea9ca1dc8bb069ccea6e62cb7970ec91"],
@@ -1087,7 +1052,7 @@ const EFFECTS = [
     ["1139323103193878569", "Cyberspace"], ["1409978969670815795", "Blast Off"]
 ];
 
-// Nameplates: [shop id, name, picture folder, palette]; ones whose folder Endcord's format can't carry are left out
+// Nameplates: [shop id, name, picture folder, palette]. Ones whose folder the ecp1 format can't carry are left out
 const NAMEPLATES = [
     ["1574557184585629726", "Yule Cat", "nameplates/yule_cat/1574557184585629726/", "white"],
     ["1574557542804095046", "Snow Day", "nameplates/snow_day/1574557542804095046/", "cobalt"],
@@ -1416,7 +1381,7 @@ const FRAMES = [
 const DECORATION_PICTURES = new Map(DECORATIONS.map(([sku, , picture]) => [sku, picture]));
 const NAMEPLATE_BY_SKU = new Map(NAMEPLATES.map(([sku, , folder, palette]) => [sku, { folder, palette }]));
 
-// Discord's fonts and effects for display names, by its own numbers, in the order its picker shows them
+// Display name fonts and effects with Discord's ids, in its picker's order
 const NAME_FONTS = [
     ["Default", 11], ["Zilla Slab", 12], ["Cherry Bomb", 3], ["Chicle", 4], ["Museo Moderno", 6], ["Neo Castel", 7], ["Pixelify", 8],
     ["Sinistre", 10], ["Playpen Sans", 13], ["Orbitron", 14], ["New Rocker", 15], ["Kalam", 16]
@@ -1424,10 +1389,8 @@ const NAME_FONTS = [
 const NAME_EFFECTS = [["Solid", 1], ["Gradient", 2], ["Neon", 3], ["Toon", 4], ["Pop", 5], ["Glow", 6], ["Prism", 7], ["Gummy", 8]];
 const DEFAULT_FONT = 11;
 const DEFAULT_EFFECT = 1;
-/** The colour Endcord starts a display name style with */
 const DEFAULT_NAME_COLOR = 0x9ccbff;
 
-/** A decoration's picture: its own when the shop lists it, else the shop's picture of it, through ui.image */
 function decorationPicture(value, image) {
     if (/^(a_)?[0-9a-f]{32}$/.test(value)) return value;
     const picture = DECORATION_PICTURES.get(value);
@@ -1435,37 +1398,35 @@ function decorationPicture(value, image) {
     return SNOWFLAKE.test(value) ? image(`https://cdn.discordapp.com/media/v1/collectibles-shop/${value}/static`) : null;
 }
 
-// ---- The settings (the Custom Profile page) ------------------------------------------------------------------------
-
-// Settings come back to the page sorted by key, so each carries its place
+// The page gets settings back sorted by key, so each one carries its position
 let place = 0;
 const onPage = (section, setting) => ({ page: "profile", section, order: place++, ...setting });
 const choiceList = (labels, none = "None") => [{ label: none, value: -1 }, ...labels.map((label, index) => ({ label, value: index }))];
 const shopList = rows => [{ label: "None", value: "" }, ...rows.map(([sku, name]) => ({ label: name, value: sku }))];
-const PICTURE_NOTE = "A link to a picture. Others see it when it's on Discord's servers (cdn.discordapp.com).";
+const PICTURE_NOTE = "Image link. Others only see it if it's on cdn.discordapp.com";
 const PROFILE_SETTINGS = {
     username: onPage("Profile", { type: "string", default: "", description: "Username", placeholder: "my_username_00", icon: "Pencil" }),
     globalName: onPage("Profile", { type: "string", default: "", description: "Display name", placeholder: "My Name", icon: "PencilSparkle" }),
     avatar: onPage("Profile", { type: "string", default: "", description: "Profile picture", placeholder: "https://cdn.discordapp.com/…", note: PICTURE_NOTE, icon: "Image" }),
     banner: onPage("Profile", { type: "string", default: "", description: "Banner", placeholder: "https://cdn.discordapp.com/…", note: PICTURE_NOTE, icon: "ImageSparkle" }),
-    nitro: onPage("Profile", { type: "boolean", default: false, description: "Simulate Nitro", note: "Enables the two-colour profile", icon: "NitroWheel" }),
-    bio: onPage("About me", { type: "string", default: "", description: "Bio", placeholder: "My description..." }),
+    nitro: onPage("Profile", { type: "boolean", default: false, description: "Simulate Nitro", note: "Turns on the two-color profile", icon: "NitroWheel" }),
+    bio: onPage("About me", { type: "string", default: "", description: "Bio", placeholder: "Something about you" }),
     pronouns: onPage("About me", { type: "string", default: "", description: "Pronouns", placeholder: "he/him" }),
     accentColor: onPage("Profile colors", { type: "color", default: "", description: "Primary color", placeholder: "Not set" }),
-    accentColor2: onPage("Profile colors", { type: "color", default: "", description: "Accent color", placeholder: "Same as the primary", note: "With Nitro's look, the profile fades from the primary colour to this one." }),
+    accentColor2: onPage("Profile colors", { type: "color", default: "", description: "Accent color", placeholder: "Same as the primary", note: "Two-color profiles fade from the primary color into this one" }),
     decorationAsset: onPage("Decorations and effects", { type: "select", default: "", description: "Avatar decoration", noun: "decorations", options: shopList(DECORATIONS) }),
     profileEffectId: onPage("Decorations and effects", { type: "select", default: "", description: "Profile effect", noun: "profile effects", options: shopList(EFFECTS) }),
-    nameplate: onPage("Decorations and effects", { type: "select", default: "", description: "Nameplate", noun: "nameplates", note: "Behind your name in the member list and DMs.", options: shopList(NAMEPLATES) }),
-    profileFrameId: onPage("Decorations and effects", { type: "select", default: "", description: "Profile frame", noun: "frames", note: "Shared with Endcord users on Electron; Phoenix doesn't draw frames from Endcord yet.", options: shopList(FRAMES) }),
+    nameplate: onPage("Decorations and effects", { type: "select", default: "", description: "Nameplate", noun: "nameplates", note: "Shown behind your name in the member list and DMs", options: shopList(NAMEPLATES) }),
+    profileFrameId: onPage("Decorations and effects", { type: "select", default: "", description: "Profile frame", noun: "frames", note: "Endcord users on the regular desktop app see it. Phoenix doesn't draw frames yet.", options: shopList(FRAMES) }),
     nameFont: onPage("Display name style", { type: "select", default: -1, description: "Font", options: [{ label: "None", value: -1 }, ...NAME_FONTS.map(([label, value]) => ({ label, value }))] }),
     nameEffect: onPage("Display name style", { type: "select", default: -1, description: "Effect", options: [{ label: "None", value: -1 }, ...NAME_EFFECTS.map(([label, value]) => ({ label, value }))] }),
     nameColor1: onPage("Display name style", { type: "color", default: "", description: "Color", placeholder: "#9ccbff" }),
-    nameColor2: onPage("Display name style", { type: "color", default: "", description: "Second color", placeholder: "Not set", note: "For Gradient, Glow and Prism." }),
+    nameColor2: onPage("Display name style", { type: "color", default: "", description: "Second color", placeholder: "Not set", note: "Used by Gradient, Glow and Prism" }),
     ...Object.fromEntries(BADGES.map(badge => [badge.key, onPage("Badges", { type: "boolean", default: false, description: badge.label, icon: badge.symbol })])),
     nitroLevel: onPage("Badges", { type: "select", default: -1, description: "Nitro", options: choiceList(NITRO_LEVELS.map(([label]) => label)) }),
-    nitroSince: onPage("Badges", { type: "string", default: "", description: "Nitro date", placeholder: "2020-01-31", note: "When the Nitro badge says you subscribed; empty is as long ago as the level takes.", icon: "Calendar" }),
+    nitroSince: onPage("Badges", { type: "string", default: "", description: "Nitro date", placeholder: "2020-01-31", note: "The date on the Nitro badge. Leave empty to match the level.", icon: "Calendar" }),
     boostLevel: onPage("Badges", { type: "select", default: -1, description: "Server Booster", options: choiceList(BOOST_LEVELS.map(([label]) => label)) }),
-    oldName: onPage("Badges", { type: "string", default: "", description: "Old username", placeholder: "name#1234", note: "Shows the old-name badge: Originally known as …", icon: "Clock" }),
+    oldName: onPage("Badges", { type: "string", default: "", description: "Old username", placeholder: "name#1234", note: "Adds the Originally known as badge", icon: "Clock" }),
     quest: onPage("Badges", { type: "boolean", default: false, description: "Completed a quest", icon: "Quests" }),
     meadow: onPage("Badges", { type: "boolean", default: false, description: "Last Meadow Online", icon: "Star" }),
     orbs: onPage("Badges", { type: "boolean", default: false, description: "Orbs — Apprentice", icon: "Orbs" }),
@@ -1473,9 +1434,9 @@ const PROFILE_SETTINGS = {
         options: [{ label: "None", value: "" }, ...GIFT_IDS.map(id => ({ label: SPECIAL_BADGES[id].label.replace("Gifting — ", ""), value: id }))] }),
     ...Object.fromEntries(TIERED_BADGES.map(type => [`tier_${type.key}`,
         onPage("Badges", { type: "select", default: -1, description: type.label, options: choiceList(type.tiers.map(([label]) => label)) })])),
-    createdAt: onPage("Account (only on this computer)", { type: "string", default: "", description: "Account creation date", placeholder: "2010-06-29", note: "Shared with other Endcord users; Phoenix itself shows the real date.", icon: "Calendar" }),
-    email: onPage("Account (only on this computer)", { type: "string", default: "", description: "Email address", placeholder: "name@example.com", note: "Only shown on this computer, never shared." }),
-    phone: onPage("Account (only on this computer)", { type: "string", default: "", description: "Phone", placeholder: "+1 555 010 0199", note: "Only shown on this computer, never shared." })
+    createdAt: onPage("Account", { type: "string", default: "", description: "Member since", placeholder: "2015-05-13", note: "The Discord join date on your profile", icon: "Calendar" }),
+    email: onPage("Account", { type: "string", default: "", description: "Email address", placeholder: "name@example.com", note: "Only on this computer, never shared" }),
+    phone: onPage("Account", { type: "string", default: "", description: "Phone", placeholder: "+1 555 010 0199", note: "Only on this computer, never shared" })
 };
 
 const color = value => {
@@ -1484,7 +1445,6 @@ const color = value => {
 };
 const trimmed = value => String(value ?? "").trim();
 
-/** The profile Endcord's data model holds, from the settings: the same fields, the same rules */
 function profileFromSettings(s) {
     const data = {};
     for (const key of ["username", "globalName", "bio", "pronouns", "oldName", "email", "phone"]) {
@@ -1508,7 +1468,6 @@ function profileFromSettings(s) {
     const since = day(trimmed(s.nitroSince));
     if (since && s.nitroLevel >= 0) data.nitroSince = since;
     if (s.boostLevel >= 0) data.boostMonths = s.boostLevel;
-    // From Discord's shop, by its id (a decoration as Endcord shares it: its shop id)
     for (const key of ["decorationAsset", "profileEffectId", "profileFrameId"]) {
         const sku = matching(trimmed(s[key]), SNOWFLAKE);
         if (sku) data[key] = sku;
@@ -1529,7 +1488,6 @@ function profileFromSettings(s) {
         if (Number.isInteger(tier) && tier >= 0 && tier < type.tiers.length) tiers[type.key] = tier;
     }
     if (Object.keys(tiers).length) data.tieredBadges = tiers;
-    // A font or an effect makes a display name style; what isn't picked is Discord's default, as in Endcord's window
     const font = Number.isInteger(s.nameFont) && s.nameFont >= 0 ? s.nameFont : undefined;
     const effect = Number.isInteger(s.nameEffect) && s.nameEffect >= 0 ? s.nameEffect : undefined;
     if (font !== undefined || effect !== undefined) {
@@ -1539,7 +1497,7 @@ function profileFromSettings(s) {
     return data;
 }
 
-/** The badges a profile shows, in Discord's order (Endcord's buildUserBadgesArray) */
+// Discord's badge order, as in Endcord's buildUserBadgesArray
 function badgesOf(data, image) {
     const out = [];
     const flags = data.badgeFlags ?? 0;
@@ -1590,32 +1548,32 @@ function badgesOf(data, image) {
     return out;
 }
 
-/** Badges other plugins put on a profile before this one ran: their pictures are stand-ins, never Discord's hashes */
+// Badges added by other plugins (GlobalBadges) use ecec stand-in hashes
 const fromPlugins = badges => (Array.isArray(badges) ? badges : []).filter(entry => typeof entry?.icon === "string" && entry.icon.startsWith("ecec"));
 
 export default definePlugin({
     name: "CustomProfile",
-    description: "Visually customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too.",
+    description: "Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too.",
     authors: [{ name: "rootpoi" }],
     version: "2.0.0",
     category: "social",
-    tags: ["popular", "Customisation", "Appearance"],
+    tags: ["popular", "Customization", "Appearance"],
     restartNeeded: true,
     settings: {
-        showOthers: { type: "boolean", default: true, description: "Show the profiles other Endcord users made with CustomProfile", order: -2 },
+        showOthers: { type: "boolean", default: true, description: "Show other Endcord users' custom profiles", order: -2 },
         mirror: {
-            type: "string", default: MIRROR_URL, description: "Shared profiles copy", order: -1, placeholder: "Empty: only what Discord sends",
-            note: "Where the copy of #profiles Endcord keeps is read from, so every shared profile shows, not only the ones Discord sent you. Empty turns it off."
+            type: "string", default: MIRROR_URL, description: "Profiles mirror", order: -1, placeholder: "Off",
+            note: "A copy of #profiles, so you see every shared profile and not just the ones Discord sends you. Leave empty to turn it off."
         },
         ...PROFILE_SETTINGS
     },
     actions: {
-        open: { label: "Open Custom Profile", description: "Edit your profile: names, pictures, colours, badges and decorations", opens: "profile", page: "profile", alsoInSettings: true, order: 0 },
-        share: { label: "Share", description: "Copies your profile in Endcord's format, to send in the profiles channel", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
-        join: { label: "Join the Endcord server", description: "The profiles channel is on the Endcord server: join it to share and see profiles", page: "profile", order: 2 }
+        open: { label: "Open Custom Profile", description: "Edit your names, pictures, colors, badges and decorations", opens: "profile", page: "profile", alsoInSettings: true, order: 0 },
+        share: { label: "Share with other Endcord users", description: "Copies your profile as a message to paste in #profiles on the Endcord server", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
+        join: { label: "Join the Endcord server", description: "Profiles are shared in #profiles on the Endcord server", page: "profile", order: 2 }
     },
     start(ctx) {
-        // Other Endcord users' profiles: user id -> { m: message id, d: data }, checked again as Endcord does: the file can be edited
+        // user id -> { m: message id, d: data }. Sanitized again on load since the file can be edited by hand
         const saved = ctx.storage.get("shared");
         const cache = { channel: PROFILES_CHANNEL_ID, newest: null, profiles: {} };
         if (saved?.profiles && saved.channel === PROFILES_CHANNEL_ID) {
@@ -1626,7 +1584,6 @@ export default definePlugin({
             }
         }
         const save = () => ctx.storage.set("shared", cache);
-        // What is laid over each user now: its fields as JSON, and how to take them off again
         const applied = new Map();
         const guilds = new Set();
         let me = ctx.discord.me()?.id ?? null;
@@ -1643,7 +1600,7 @@ export default definePlugin({
             return ctx.settings.showOthers ? (cache.profiles[userId]?.d ?? null) : null;
         };
 
-        // What a user object carries (Endcord's fakeCurrentUser): the display name only for this account, as Endcord
+        // Like Endcord, the display name is only overridden for your own account
         const userFields = (data, self) => {
             const fields = {};
             if (data.username) fields.username = data.username;
@@ -1664,14 +1621,14 @@ export default definePlugin({
                 const { fontId, effectId, colors } = data.displayNameStyles;
                 fields.display_name_styles = { font_id: fontId, effect_id: effectId, colors };
             }
+            // The loader keeps this one for the Member Since date and leaves it out of user objects
+            if (data.createdAt) fields.member_since = Date.parse(`${data.createdAt}T12:00:00Z`);
             if (self && data.email) fields.email = data.email;
             if (self && data.phone) fields.phone = data.phone;
             return fields;
         };
 
-        // Lays every known profile over its user; again whenever one changes
-        // Only users whose fields changed are laid over again: with hundreds of shared profiles, doing them all on every
-        // change ran past the time a plugin has
+        // Only re-applies users whose fields changed. Redoing hundreds of profiles on every change hit the plugin time limit.
         const sync = () => {
             const wanted = new Map();
             const own = mine();
@@ -1692,7 +1649,6 @@ export default definePlugin({
         };
         sync();
 
-        // The profile Discord opens (Endcord's hookUserProfile)
         ctx.http.onResponse({ method: "GET", path: "/users/:id/profile" }, response => {
             const body = response.body;
             const userId = body?.user?.id;
@@ -1719,17 +1675,15 @@ export default definePlugin({
                 const boost = data.boostMonths ?? -1;
                 changed.premium_guild_since = boost >= 0 ? monthsAgo(BOOST_MONTHS[boost] ?? 1) : null;
             }
-            // Custom badges replace the account's own Discord badges; the ones other plugins added stay after them
+            // Custom badges replace the real ones, other plugins' badges stay
             if (hasCustomBadgesConfigured(data)) changed.badges = [...badgesOf(data, image), ...fromPlugins(body.badges)];
             if (data.oldName) changed.legacy_username = data.oldName;
             changed.user_profile = profile;
             return { body: changed };
         });
 
-        // ---- The profiles channel ----
         const newer = (a, b) => (a.length !== b.length ? a.length > b.length : a > b);
-        // A profile message, from the channel or the mirror: kept when it is newer than what its author had
-        // The same message again is read again: an edit, or fresh addresses for its uploaded pictures (they expire)
+        // The same message id is read again on purpose: it may be an edit, or carry fresh attachment URLs
         const accept = (author, id, content, attachments) => {
             const current = cache.profiles[author];
             if (current && newer(current.m, id)) return false;
@@ -1738,7 +1692,6 @@ export default definePlugin({
             if (current && current.m === id && JSON.stringify(current.d) === JSON.stringify(data)) return false;
             cache.profiles[author] = { m: id, d: data };
             if (isMe(author)) {
-                // Shared: by Share, by /shareprofile, or from another computer
                 ctx.storage.set("published", { f: fingerprint(data), m: id });
             }
             return true;
@@ -1757,9 +1710,6 @@ export default definePlugin({
         };
         ctx.gateway.on("MESSAGE_CREATE", onMessage);
         ctx.gateway.on("MESSAGE_UPDATE", onMessage);
-        // Seen among the intercepts, which come before MessageLogger's (it turns a deletion into an edit, so the deletion
-        // itself never reaches the listeners); nothing about the event changes here
-        // A profile whose message is gone. Yours: nothing of it is shared any more, so a later save says so rightly
         const forget = author => {
             delete cache.profiles[author];
             if (isMe(author)) ctx.storage.set("published", { f: fingerprint(null) });
@@ -1778,6 +1728,7 @@ export default definePlugin({
                 sync();
             }
         };
+        // Intercepts, not listeners: MessageLogger turns deletes into edits before listeners would see them
         ctx.gateway.intercept("MESSAGE_DELETE", deletion => {
             dropMessages(deletion?.channel_id, [deletion?.id]);
         });
@@ -1785,11 +1736,8 @@ export default definePlugin({
             dropMessages(bulk?.channel_id, Array.isArray(bulk?.ids) ? bulk.ids : []);
         });
 
-        // ---- The mirror: a copy of the whole channel, so profiles Discord never sent show too ----
-        // Each entry is the newest profile message of its author as the channel has it (its id, text and files); the
-        // same rules read it. Whatever was kept that is no newer than the copy and isn't the copy's message was deleted:
-        // the author's profile is the copy's (an older message of theirs, when their newer one went), or none. A big
-        // copy is read a hundred profiles at a time, so no one call runs past the time a plugin has.
+        // The mirror has each author's newest profile message. Anything we hold that is older than the mirror and
+        // not in it was deleted. Applied in batches to stay under the plugin time limit.
         let mirroring = false;
         const applyMirror = mirror => {
             if (mirroring || !mirror || mirror.version !== 1 || mirror.channel !== PROFILES_CHANNEL_ID || !Array.isArray(mirror.profiles)) return;
@@ -1802,7 +1750,7 @@ export default definePlugin({
                 const files = Array.isArray(entry.attachments) ? entry.attachments.filter(file => typeof file?.filename === "string" && typeof file?.url === "string") : [];
                 listed.set(author, { id, content: entry.content, files });
             }
-            // An empty copy while profiles are known is far likelier a broken copy than a channel emptied
+            // an empty mirror is much more likely broken than the channel being empty
             if (!listed.size && Object.keys(cache.profiles).length) return;
             const authors = [...listed.keys()];
             let changed = false;
@@ -1812,7 +1760,7 @@ export default definePlugin({
                     for (const author of authors.slice(from, from + MIRROR_BATCH)) {
                         const { id, content, files } = listed.get(author);
                         const current = cache.profiles[author];
-                        // Newer than the copy: it came after the copy was made, and stays
+                        // posted after the mirror was made
                         if (current && newest && newer(current.m, newest)) continue;
                         if (current && current.m !== id && newer(current.m, id)) {
                             forget(author);
@@ -1859,14 +1807,12 @@ export default definePlugin({
                     applyMirror(mirror);
                 })
                 .catch(error => {
-                    // Said once, not every ten minutes; the profiles already kept stay
-                    if (!mirrorFailed) ctx.log.warn(`The shared profiles copy couldn't be read: ${error.message}`);
+                    if (!mirrorFailed) ctx.log.warn(`Couldn't read the profiles mirror: ${error.message}`);
                     mirrorFailed = true;
                 });
         };
         setInterval(readMirror, MIRROR_EVERY);
 
-        // ---- Whether this account is in the Endcord server ----
         const member = () => guilds.has(PROFILES_GUILD_ID);
         ctx.gateway.on("READY", ready => {
             me = ready.user?.id ?? me;
@@ -1881,17 +1827,14 @@ export default definePlugin({
             if (guild?.id && !guild.unavailable) guilds.delete(guild.id);
         });
 
-        // ---- Sharing ----
         const notMemberWarning = () => {
-            ctx.ui.toast("Only you can see this profile for now. Endcord users see each other's profiles through the Endcord Discord server: join it (discord.gg/endcord) and share your profile again, and everyone using Endcord sees it too.");
+            ctx.ui.toast("Only you can see this profile for now. Join the Endcord server (discord.gg/endcord) and share it again so other Endcord users see it.");
         };
-        // Once a profile changed since it was last shared: a reminder per change, or the server warning once. Right after
-        // the page's Save, it always says what happened.
+        // One reminder per change. After the page's Save it always says something.
         function remind(saved) {
             const data = mine();
             const published = ctx.storage.get("published");
             const print = fingerprint(data);
-            // Nothing set, and nothing (any longer) shared
             if (!data && (!published || published.f === print)) {
                 if (saved) ctx.ui.toast("Saved.");
                 return;
@@ -1905,18 +1848,18 @@ export default definePlugin({
                     ctx.storage.set("notMemberWarned", true);
                     notMemberWarning();
                 } else if (saved) {
-                    ctx.ui.toast("Saved. Only you see it for now: join the Endcord server (discord.gg/endcord) to share it.");
+                    ctx.ui.toast("Saved. Only you can see it until you join the Endcord server (discord.gg/endcord) and share it.");
                 }
                 return;
             }
             if (!saved && ctx.storage.get("reminded") === print) return;
             ctx.storage.set("reminded", print);
             if (!data) {
-                ctx.ui.toast("You reset your custom profile. Delete your message in #profiles on the Endcord server to take it back for everyone.");
+                ctx.ui.toast("Profile reset. Delete your message in #profiles on the Endcord server to remove it for everyone else.");
             } else if (saved) {
-                ctx.ui.toast("Saved. To show it to other Endcord users, press Share and paste it in #profiles on the Endcord server, or type /shareprofile there.");
+                ctx.ui.toast("Saved. To show it to other Endcord users, share it again and paste it in #profiles, or type /shareprofile there.");
             } else {
-                ctx.ui.toast("Your custom profile changed since you last shared it. To share it, type /shareprofile in #profiles on the Endcord server, or press Share on the Custom Profile page and paste it there.");
+                ctx.ui.toast("Your custom profile changed since you last shared it. Share it again from the Custom Profile page, or type /shareprofile in #profiles.");
             }
         }
         let remindTimer = null;
@@ -1933,7 +1876,6 @@ export default definePlugin({
                 remind(false);
             }, REMIND_AFTER);
         });
-        // The page's Save: the settings are in (they came first), say so now rather than later
         ctx.ui.onAction("saved", () => {
             quiet();
             remind(true);
@@ -1942,11 +1884,11 @@ export default definePlugin({
         const shareMessage = () => {
             const data = mine();
             if (!data) {
-                ctx.ui.toast("There's nothing to share yet: set something on the Custom Profile page first.");
+                ctx.ui.toast("Nothing to share yet. Set something on the Custom Profile page first.");
                 return null;
             }
             if (!sanitizeShared(data)) {
-                ctx.ui.toast("Nothing in your profile can be shared yet: others see pictures only from Discord's servers (cdn.discordapp.com), and never your email or phone.");
+                ctx.ui.toast("Nothing here can be shared yet. Pictures have to be on cdn.discordapp.com, and your email and phone are never shared.");
                 return null;
             }
             const { content, fits } = writeProfileMessage(data);
@@ -1965,13 +1907,13 @@ export default definePlugin({
                 notMemberWarning();
                 return;
             }
-            ctx.ui.toast("Copied. Paste it in #profiles on the Endcord server and send it; everyone using Endcord sees your profile then.");
+            ctx.ui.toast("Copied. Paste it in #profiles on the Endcord server and send it.");
         });
         ctx.ui.onAction("join", () => ctx.ui.open(PROFILES_INVITE));
         ctx.ui.onAction("open", () => {});
         ctx.commands.register({
             name: "shareprofile",
-            description: "Sends your custom profile in Endcord's format; send it in #profiles on the Endcord server",
+            description: "Share your custom profile (send it in #profiles)",
             options: [],
             execute: () => {
                 const content = shareMessage();

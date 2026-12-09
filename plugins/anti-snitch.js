@@ -1,20 +1,19 @@
-// AntiSnitch: Endcord's AntiSnitch on Phoenix. An alarm and a notification when one of the people you list starts
-// typing in the channel you last typed in, or joins the voice channel you are in. (Endcord ships its own list of
-// accounts; this one alerts about the people you list.)
+// Sounds an alarm when someone you list types in the channel you last typed in or joins your voice channel. Endcord
+// ships its own list of accounts. This one only knows the people you list.
 
 const ALARM = "https://www.myinstants.com/media/sounds/nextel-walkie-talkie.mp3";
 
 export default definePlugin({
     name: "AntiSnitch",
-    description: "Alerts you with a sound and toast whenever selected users start typing in your current channel.",
+    description: "Sounds an alarm when chosen people type in your channel or join your call",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
     settings: {
-        users: { type: "string", default: "", description: "Comma separated user ids to alert about" },
-        volume: { type: "number", default: 100, min: 0, max: 100, description: "Alarm Volume" },
-        typingAlerts: { type: "boolean", default: true, description: "Alert when a snitch starts typing in your current channel." }
+        users: { type: "string", default: "", description: "User IDs to alert about, separated by commas" },
+        volume: { type: "number", default: 100, min: 0, max: 100, description: "Alarm volume" },
+        typingAlerts: { type: "boolean", default: true, description: "Alert when one of them types in your channel" }
     },
     start(ctx) {
         // Names of people, channels and servers, as Discord sends them this session
@@ -58,7 +57,7 @@ export default definePlugin({
             if (current && current !== String(typing.channel_id)) return;
             alarm(`SNITCH ALERT: User ${typing.user_id} (${nameOf(typing.user_id)}) is typing`);
         });
-        // Who is in which voice channel, and where you are
+        // user id -> voice channel id, yours included
         const voice = new Map();
         ctx.gateway.on("VOICE_STATE_UPDATE", state => {
             person(state.member?.user);

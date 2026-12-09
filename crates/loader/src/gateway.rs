@@ -1,9 +1,6 @@
-//! Gateway frames, as Discord receives them: `{"t":"MESSAGE_CREATE","s":42,"op":0,"d":{...}}` after decompression.
-//!
-//! Phoenix hands every frame's JSON to one function (`gateway.frame` in the manifest). Its third argument points at
-//! either `(ptr, len)` of the bytes, or `(0, &Vec<u8>)`; it reads both shapes and takes the borrowed one from its
-//! uncompressed callers. So a rewritten frame goes in as our own bytes, borrowed for the call: Discord's buffers and
-//! allocator are never touched.
+//! Gateway frames after decompression, `{"t":"MESSAGE_CREATE","s":42,"op":0,"d":{...}}`. Phoenix passes each one to
+//! `gateway.frame`, whose third argument is `(ptr, len)` or `(0, &Vec<u8>)`. A rewritten frame goes in as our own
+//! borrowed bytes, so Discord's buffers and allocator are never touched.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,9 +10,7 @@ use endcord_runtime::Outcome;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-/// The name a dropped event goes on with. Discord adds events all the time and clients skip names they don't know, so
-/// an unknown name is the one change to a frame that makes it do nothing. The sequence number stays, so resuming the
-/// session still works.
+/// Dropped events are renamed to this. Clients skip unknown event names, and the kept sequence number keeps resume working.
 pub const DROPPED: &str = "ENDCORD_DROPPED";
 
 /// What the frame hook needs from the plugin engine
@@ -72,7 +67,7 @@ pub enum Peek<'a> {
     Event(&'a str),
     /// `"t":null`: a hello, heartbeat ack or other non-dispatch frame
     NotDispatch,
-    /// Laid out some other way: parse it to know
+    /// Some other layout, needs a full parse
     Unknown,
 }
 
@@ -89,14 +84,13 @@ pub fn peek(bytes: &[u8]) -> Peek<'_> {
     }
 }
 
-/// A frame with these parts, the way Discord writes one
 pub fn build(event: &str, sequence: Option<u64>, op: u64, payload: &str) -> Vec<u8> {
     let event = serde_json::to_string(event).expect("a string serializes");
     let sequence = sequence.map_or_else(|| "null".to_owned(), |s| s.to_string());
     format!(r#"{{"t":{event},"s":{sequence},"op":{op},"d":{payload}}}"#).into_bytes()
 }
 
-/// READY's payload, whole, so a plugin started later can be handed it
+/// The whole READY payload, for plugins started later
 pub fn ready_payload(bytes: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Whole<'a> {
@@ -106,12 +100,12 @@ pub fn ready_payload(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<Whole<'_>>(bytes).ok().map(|frame| frame.d.get().to_owned())
 }
 
-/// The signed-in user's JSON, if this frame is READY. Scans the whole payload once; READY comes once per session.
+/// The signed-in user's JSON, if this frame is READY. Scans the whole payload, which is fine once per session.
 pub fn ready_user(bytes: &[u8]) -> Option<String> {
     serde_json::from_slice::<ReadyFrame<'_>>(bytes).ok().map(|frame| frame.d.user.get().to_owned())
 }
 
-/// The frame to hand Discord instead of `bytes`, or None to hand it the original
+/// The replacement frame, or None to pass the original
 pub fn rewrite(bytes: &[u8], plugins: &impl Plugins, stats: &Stats) -> Option<Vec<u8>> {
     stats.frames.fetch_add(1, Ordering::Relaxed);
     let event: Cow<'_, str> = match peek(bytes) {

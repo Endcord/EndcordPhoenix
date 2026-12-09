@@ -1,6 +1,5 @@
-// NoDMWhileStreaming: Endcord's NoDMWhileStreaming on Phoenix. While you share your screen or a window, DMs and group
-// DMs arrive silent (Discord's "suppress notifications" flag), so no notification shows them on stream. When you stop,
-// a notification says how many came in. (Endcord also hides them in the DM list; Phoenix draws that list itself.)
+// DMs arrive with Discord's suppress-notifications flag while you stream. Endcord also hides them in the DM list, but
+// Phoenix draws that list itself.
 
 const SUPPRESS_NOTIFICATIONS = 1 << 12;
 
@@ -12,7 +11,7 @@ export default definePlugin({
     category: "privacy",
     tags: ["Privacy", "Notifications"],
     settings: {
-        summary: { type: "boolean", default: true, description: "Tell how many DMs came in once you stop streaming" }
+        summary: { type: "boolean", default: true, description: "Show how many DMs came in when you stop streaming" }
     },
     start(ctx) {
         let streaming = false;

@@ -1,6 +1,4 @@
-// OnePingPerDM: Endcord's OnePingPerDM on Phoenix. In DMs, only the first unread message from someone pings; the ones
-// after it arrive silent (Discord's "suppress notifications" flag) until you read the DM, which Discord tells this
-// client as MESSAGE_ACK. Mentions and @everyone can still ping, as you choose.
+// Later messages get Discord's suppress-notifications flag until MESSAGE_ACK says you read the DM.
 
 const DM = 1;
 const GROUP_DM = 3;
@@ -8,23 +6,23 @@ const SUPPRESS_NOTIFICATIONS = 1 << 12;
 
 export default definePlugin({
     name: "OnePingPerDM",
-    description: "If unread messages are sent by a user in DMs multiple times, you'll only receive one audio ping. Read the messages to reset the limit",
+    description: "Only the first unread message in a DM pings you. Reading the DM resets it.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
-    tags: ["Notifications", "Customisation"],
+    tags: ["Notifications", "Customization"],
     settings: {
         channelToAffect: {
             type: "select",
             default: "both_dms",
-            description: "Select the type of DM for the plugin to affect",
+            description: "Which DMs this applies to",
             options: [{ label: "Both", value: "both_dms" }, { label: "User DMs", value: "user_dm" }, { label: "Group DMs", value: "group_dm" }]
         },
         allowMentions: { type: "boolean", default: false, description: "Receive audio pings for @mentions" },
         allowEveryone: { type: "boolean", default: false, description: "Receive audio pings for @everyone and @here in group DMs" }
     },
     start(ctx) {
-        // DM channel -> its type, and the DMs with an unread message already pinged
+        // DM channel -> type, and the DMs that already pinged since you last read them
         const types = new Map();
         const pinged = new Set();
         ctx.gateway.on("READY", ready => {
@@ -38,7 +36,7 @@ export default definePlugin({
             const type = types.get(channelId) ?? (message.guild_id ? null : DM);
             const me = ctx.discord.me()?.id;
             if (message.author?.id === me) {
-                // Writing in a DM reads it
+                // writing in a DM reads it
                 pinged.delete(channelId);
                 return;
             }

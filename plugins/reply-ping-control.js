@@ -1,20 +1,18 @@
-// ReplyPingControl: Endcord's ReplyPingControl on Phoenix. A reply to one of your messages pings you or not as you
-// choose: never by default, always with the option on, and by user with the lists. It changes whether you are among
-// the message's mentions as Discord receives it.
+// Adds you to or removes you from a reply's mentions as Discord receives it.
 
 const listed = (list, id) => Boolean(list) && list.split(",").some(entry => entry.trim() === id);
 
 export default definePlugin({
     name: "ReplyPingControl",
-    description: "Control whether to always or never get pinged on message replies, with whitelist and blacklist features",
+    description: "Choose whether replies to your messages ping you, with per-user exceptions",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Chat", "Notifications"],
     settings: {
         alwaysPingOnReply: { type: "boolean", default: false, description: "Always get pinged when someone replies to your messages" },
-        replyPingWhitelist: { type: "string", default: "", description: "Comma-separated list of User IDs to always receive reply pings from" },
-        replyPingBlacklist: { type: "string", default: "", description: "Comma-separated list of User IDs to never receive reply pings from" }
+        replyPingWhitelist: { type: "string", default: "", description: "Comma-separated user IDs whose replies always ping you" },
+        replyPingBlacklist: { type: "string", default: "", description: "Comma-separated user IDs whose replies never ping you" }
     },
     start(ctx) {
         ctx.gateway.intercept("MESSAGE_CREATE", message => {

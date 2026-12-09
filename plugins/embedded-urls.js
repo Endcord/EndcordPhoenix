@@ -1,6 +1,4 @@
-// EmbeddedURLs: Endcord's EmbeddedURLs on Phoenix. TikTok, X/Twitter and Instagram links you send become their
-// embed-friendly mirrors (tnktok, fxtwitter, kkinstagram), so posts and videos show in Discord. Every such link in the
-// message changes, not only a message that is just the link.
+// Every matching link in the message is rewritten, not only a message that is just the link.
 
 const URL_MAP = new Map([
     ["https://www.tiktok.com", "https://www.tnktok.com"],
@@ -22,7 +20,7 @@ function replaceUrl(original) {
 
 export default definePlugin({
     name: "EmbeddedURLs",
-    description: "Turns plain social links into embeddable URLs so posts and videos are fully viewable in Discord instead of forcing users to open the external site.",
+    description: "Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",

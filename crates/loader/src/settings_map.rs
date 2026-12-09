@@ -1,21 +1,6 @@
-//! Where the settings sidebar's pieces are in a Discord build, found by the shape of the code rather than fixed
-//! addresses, so a new Phoenix build is mapped again instead of refused.
-//!
-//! Three functions are found by the manifest (`manifests/phoenix-settings.json`): the sidebar host, the section label
-//! lookup and the section view. Everything else is derived from them, each step checked so a build that changed shape
-//! gives an error naming the step rather than a wrong address:
-//!
-//! - **group table**: the sidebar walks a table of section groups with `cmp reg, N*0x40` as its loop bound; the first
-//!   `lea reg, [rip+table]` after that compare loads the table, and every `lea` of the same table in the sidebar is a
-//!   site to repoint. Each of the N entries must hold an id run (pointer into the image, length 1..=32).
-//! - **icon flags**: a `lea rcx, [rip+flags]` the sidebar follows with a word load `[rcx+rax*2]`.
-//! - **per-id filter**: the one small function that tail-jumps to the function right after the label lookup (the
-//!   section key lookup) after reading the id byte from its second argument.
-//! - **load path and section offset**: small functions that store a byte to `[rcx+offset]` and then call one function
-//!   are the page switches; that function is the load path, and `offset` is where the selected section lives. Two
-//!   switches must agree, and the section view must read the same offset.
-//!
-//! This module only reads; `settings.rs` patches and hooks with what it returns.
+//! Maps the settings sidebar in a Discord build by code shape, so a new Phoenix build is remapped instead of refused.
+//! The manifest (`manifests/phoenix-settings.json`) finds the sidebar host, section label lookup and section view. The
+//! rest is derived from those, each step failing with its own error. Read-only, `settings.rs` does the patching.
 
 use endcord_sigscan::{Function, Image, Manifest, Outcome, StrRef, XrefIndex};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -49,8 +34,8 @@ pub struct SettingsMap {
     pub section_offset: u32,
     /// The largest section id any group lists, so ours can sit above it
     pub max_section_id: u8,
-    /// For the in-Discord page only (absent: that page stays off). The sidebar's `call` that maps the selected section
-    /// before rows compare against it, and the function it calls.
+    /// In-Discord page only, which stays off without it. The sidebar's `call` that maps the selected section before rows
+    /// compare against it, and its target.
     #[serde(default)]
     pub selected_call: Option<(u32, u32)>,
     /// The content header builder that titles the page from the selected section
@@ -99,7 +84,8 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
     let [sidebar, sections, section_view] = manifest_functions(image, index, table)?;
     let code = decode(image, sidebar)?;
 
-    // The group walk: `cmp reg64, imm32` with a multiple of the stride, then the table load.
+    // The group walk is bounded by `cmp reg64, N*stride`. The first rip-relative `lea` after it loads the group table,
+    // and every `lea` of that table in the sidebar is a site to repoint.
     let bounds_found: Vec<usize> = code
         .iter()
         .enumerate()
@@ -165,11 +151,11 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         return Err(format!("the sidebar's icon-flag table: {} candidates, want 1", flag_sites.len()));
     };
 
-    // The per-id filter: a small function that tail-jumps to the function right after the label lookup.
+    // The per-id filter tail-jumps to the function right after the label lookup (the section key lookup).
     let key_lookup = sections.1;
     let filter = find_tail_jumper(image, key_lookup)?;
 
-    // The page switches and the load path.
+    // The section view must read the same byte the page switches store.
     let (section_load, section_offset) = find_load_path(image, index, table)?;
     let view = decode(image, section_view)?;
     let view_reads = view.iter().any(|instruction| {
@@ -216,8 +202,8 @@ fn reads_section_byte(instruction: &Instruction, offset: u32) -> bool {
         && instruction.memory_size().size() == 1
 }
 
-/// The sidebar's `mov cl, [reg+offset]; …; call map` where `map` is a tiny function: the call that turns the selected
-/// section into the one rows compare against. As (call rva, map rva); None unless there is exactly one.
+/// The sidebar's `mov cl, [reg+offset]; …; call map`, where the tiny `map` turns the selected section into the one rows
+/// compare against. (call rva, map rva), or None unless there is exactly one.
 fn find_selected_call(image: &Image<'_>, code: &[Instruction], offset: u32) -> Option<(u32, u32)> {
     let mut found = Vec::new();
     for (at, instruction) in code.iter().enumerate() {
@@ -237,7 +223,7 @@ fn find_selected_call(image: &Image<'_>, code: &[Instruction], offset: u32) -> O
     }
 }
 
-/// The other `sidebar.rs` function that reads the selected section and asks the label lookup: the content header.
+/// The content header: the other `sidebar.rs` function that reads the selected section and calls the label lookup
 fn find_title(image: &Image<'_>, index: &XrefIndex, table: &[StrRef], sidebar: (u32, u32), sections: (u32, u32), offset: u32) -> Option<(u32, u32)> {
     let found: Vec<(u32, u32)> = index
         .functions_in_file(image, table, r"user\host\sidebar.rs")
@@ -298,8 +284,8 @@ fn find_tail_jumper(image: &Image<'_>, target: u32) -> Result<(u32, u32), String
     }
 }
 
-/// The load path is the function the page switches call right after storing the new section byte. A switch is a
-/// function of under 0x100 bytes that does `mov [rcx+offset], dl` and later calls a function from `host\load.rs`.
+/// The load path is what the page switches call right after storing the new section byte. A switch is under 0x100
+/// bytes, does `mov [rcx+offset], dl` and then calls a `host\load.rs` function. All switches must agree on `offset`.
 fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<((u32, u32), u32), String> {
     let loads = index.functions_in_file(image, table, "user\\host\\load.rs");
     if loads.is_empty() {

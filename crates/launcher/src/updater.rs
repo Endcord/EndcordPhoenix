@@ -1,8 +1,6 @@
-//! The network half of the updater: asks GitHub for the newest release and downloads its Windows archive. The logic
-//! (versions, which file is ours, staging) is `endcord_common::update`; this file only moves bytes.
-//!
-//! It uses the `curl.exe` and `tar.exe` that ship with Windows 10 and later, so the launcher needs no TLS stack of its
-//! own. Requests carry a generic user agent and nothing about the user.
+//! The updater's network half. The logic is in `endcord_common::update`. Uses the `curl.exe` and `tar.exe` that ship
+//! with Windows 10 and later, so the launcher needs no TLS stack. Requests carry a generic user agent and nothing about
+//! the user.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,9 +10,9 @@ use endcord_common::update::{self, Check, Release, Staged, repository};
 use endcord_common::{Config, Paths};
 
 const USER_AGENT: &str = "EndcordPhoenix-updater";
-/// Seconds a request may take before it is abandoned
+/// Seconds per request
 const TIMEOUT: &str = "30";
-/// The largest archive downloaded; a release is a few MB
+/// A release is a few MB
 const ARCHIVE_LIMIT: u64 = 200 << 20;
 
 fn now_millis() -> u64 {
@@ -24,7 +22,7 @@ fn now_millis() -> u64 {
 fn curl() -> Command {
     #[cfg(windows)]
     {
-        // The system copy, by full path, so a curl.exe dropped into the working folder isn't the one run.
+        // By full path, so a curl.exe in the working folder isn't run instead
         let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let mut command = Command::new(system.join("System32").join("curl.exe"));
         hide_window(&mut command);
@@ -92,7 +90,7 @@ pub fn check(paths: &Paths) -> Check {
     check
 }
 
-/// Downloads the archive the last check found, unpacks it and stages it; [`update::apply_staged`] puts it in place.
+/// Downloads, unpacks and stages the archive the last check found. [`update::apply_staged`] puts it in place.
 pub fn download(paths: &Paths) -> Result<Staged, String> {
     let check = update::load_check(paths).ok_or("check for updates first")?;
     if !check.available {
@@ -103,7 +101,7 @@ pub fn download(paths: &Paths) -> Result<Staged, String> {
         return Err(format!("the archive is {} MB, which is more than an Endcord release should be", archive.size >> 20));
     }
     let version = check.latest.clone().unwrap_or_default();
-    // A folder of this process's own: a second check (or a relaunch) during a download must not delete this one's
+    // Per process, so a second check or a relaunch during a download can't delete this one's folder
     let work = paths.updates().join(format!("download-{}", std::process::id()));
     _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;

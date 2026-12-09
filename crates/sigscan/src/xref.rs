@@ -1,7 +1,6 @@
-//! A one-pass cross-reference index: every RIP-relative load and `call rel32` in code, grouped by target, so a locator
-//! resolves by binary search instead of rescanning all code per lookup. Built once from an [`Image`]; afterwards the
-//! lookups never touch the code again. The decode matches `Image`'s linear `references_to`/`calls_to` byte for byte,
-//! so the index and those methods agree on every target.
+//! A one-pass index of every RIP-relative load and `call rel32` in code, grouped by target, so locators resolve by
+//! binary search instead of rescanning code. It decodes exactly like `Image::references_to` and `Image::calls_to`, so
+//! both agree on every target.
 
 use std::collections::BTreeSet;
 
@@ -32,7 +31,7 @@ pub struct XrefIndex {
 }
 
 impl XrefIndex {
-    /// One pass over code, collecting every reference and call.
+    /// One pass over code, collecting every reference and call
     pub fn build(image: &Image<'_>) -> Self {
         let mut refs = Vec::new();
         let mut calls = Vec::new();

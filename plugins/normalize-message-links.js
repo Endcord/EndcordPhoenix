@@ -1,6 +1,4 @@
-// NormalizeMessageLinks: Endcord's NormalizeMessageLinks on Phoenix. Message links you send that point at canary. or
-// ptb.discord.com point at discord.com instead. (Endcord changes the link "Copy Message Link" makes; Phoenix copies
-// its own, so here the links are changed as they are sent.)
+// Endcord changes the link "Copy Message Link" makes. Phoenix copies its own, so links are fixed as they're sent.
 
 const normalizeHost = host => host.replace(/(^|\b)(canary\.|ptb\.)(discord.com)$/, "$1$3");
 

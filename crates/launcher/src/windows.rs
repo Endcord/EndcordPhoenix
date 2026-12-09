@@ -55,7 +55,7 @@ fn environment(home: &Path) -> Vec<u16> {
 pub fn launch(launch: &Launch<'_>) -> Result<Launched, Error> {
     let exe = wide(launch.exe.as_os_str());
     let mut line = wide(OsStr::new(&command_line(launch.exe, launch.args)));
-    // A bare file name has an empty parent, which CreateProcess refuses as a folder: then Discord starts in ours
+    // A bare file name has an empty parent, which CreateProcess refuses, so Discord then starts in our folder
     let directory = launch.exe.parent().filter(|dir| !dir.as_os_str().is_empty()).map(|dir| wide(dir.as_os_str()));
     let env = launch.home.map(environment);
 
@@ -136,8 +136,8 @@ unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Re
     unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
     let name = dll.file_name().ok_or("the library has no file name")?;
     match loaded? {
-        // The thread's exit code holds only the low 32 bits of the module's address, which can be 0 for a module that
-        // did load: the module list says which
+        // The exit code is only the low 32 bits of the module's address and can be 0 for a loaded module, so ask the
+        // module list
         Some(0) if unsafe { module_base(pid, name) }.is_none() => return Err("LoadLibraryW failed inside Discord".into()),
         None => return Err("LoadLibraryW didn't return in time".into()),
         Some(_) => {}
@@ -172,7 +172,7 @@ unsafe fn module_base(pid: u32, name: &OsStr) -> Option<usize> {
     None
 }
 
-/// An export's distance from the start of its library, read by mapping the library here without running it
+/// An export's offset in its library, found by mapping the library here without running it
 unsafe fn export_offset(dll: &Path, export: &std::ffi::CStr) -> Option<usize> {
     let module = unsafe { LoadLibraryExW(wide(dll.as_os_str()).as_ptr(), null_mut(), DONT_RESOLVE_DLL_REFERENCES) };
     if module.is_null() {
@@ -237,9 +237,8 @@ pub fn stop(pids: &[u32], timeout: Duration) -> Vec<u32> {
     left
 }
 
-/// Minimizes `pid`'s main window once it shows: waits up to `timeout` for a visible, titled, unowned top-level window of
-/// that process, minimizes it, and does it once more should Discord restore it while it finishes starting. Returns
-/// whether a window was minimized.
+/// Waits up to `timeout` for `pid`'s main window (visible, titled, unowned) and minimizes it, again if Discord restores
+/// it while starting. Returns whether a window was minimized.
 pub fn minimize_when_shown(pid: u32, timeout: Duration) -> bool {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -274,7 +273,7 @@ pub fn minimize_when_shown(pid: u32, timeout: Duration) -> bool {
     while started.elapsed() < timeout {
         if let Some(window) = find() {
             unsafe { ShowWindow(window, SW_MINIMIZE) };
-            // Discord may put its window back as it restores its last size and place; give that a moment, then again
+            // Discord may restore the window as it applies its saved size and position, so check again after a moment
             std::thread::sleep(Duration::from_millis(1500));
             if let Some(window) = find()
                 && unsafe { IsIconic(window) } == 0

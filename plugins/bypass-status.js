@@ -1,19 +1,17 @@
-// BypassStatus: Endcord's BypassStatus on Phoenix. While you are on Do Not Disturb, messages from the people, servers
-// and channels you list still notify you: a Windows notification with who wrote it and where, its text with mentions
-// spelled out. (Endcord adds them from right-click menus; here they are the lists below.)
+// Endcord adds sources from right-click menus. Phoenix has no room there, so they are ID lists in the settings.
 
 export default definePlugin({
     name: "BypassStatus",
-    description: "Still get notifications from specific sources when in do not disturb mode.",
+    description: "Still get notifications from chosen people, servers and channels on Do Not Disturb",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Utility"],
     settings: {
-        guilds: { type: "string", default: "", description: "Guilds to let bypass (notified when pinged anywhere in guild)" },
-        channels: { type: "string", default: "", description: "Channels to let bypass (notified when pinged in that channel)" },
-        users: { type: "string", default: "", description: "Users to let bypass (notified for all messages sent in DMs)" },
-        allowOutsideOfDms: { type: "boolean", default: false, description: "Allow selected users to bypass status outside of DMs too (acts like a channel/guild bypass, but it's for all messages sent by the selected users)" }
+        guilds: { type: "string", default: "", description: "Servers where a ping still notifies you (IDs, comma separated)" },
+        channels: { type: "string", default: "", description: "Channels where a ping still notifies you (IDs, comma separated)" },
+        users: { type: "string", default: "", description: "People whose DMs still notify you (IDs, comma separated)" },
+        allowOutsideOfDms: { type: "boolean", default: false, description: "Notify for every message these people send, not only DMs" }
     },
     start(ctx) {
         // Names of people, channels and servers, as Discord sends them this session

@@ -1,16 +1,7 @@
-//! Starts Discord Phoenix with Endcord: `endcord-launch [--restart] [--plain] [--no-update] [--minimized]
-//! [--exe <Discord.exe>] [--dll <endcord.dll>] [--home <dir>] [--dry-run]`. `--restart` closes a running Phoenix first;
-//! `--plain` starts it without Endcord; `--no-update` skips the update check this once; `--minimized` minimizes its
-//! window once it shows (Start with Windows, through `endcord-start`); `--dry-run` loads and initialises Endcord in a
-//! Discord that never runs, then ends it, to check a build while the real one keeps running. Prints what the loader
-//! said and its status.
-//!
-//! `endcord-launch --check-update [--home <dir>]` only asks GitHub for a newer release now and downloads it, leaving
-//! Discord alone: the Updater page's Check for Updates runs it. The update goes in the next time Discord starts.
-//!
-//! Before Discord starts, an installed copy looks for a newer release (when the config allows, at most once an hour) and
-//! puts it in place, so the Discord it starts already runs the new loader. Endcord's settings are inside Discord: User
-//! Settings → Endcord Settings.
+//! Starts Discord Phoenix with Endcord, putting a newer release in place first. `--restart` closes a running Phoenix,
+//! `--plain` starts it without Endcord, `--no-update` skips the update check, `--minimized` is for Start with Windows,
+//! `--dry-run` loads Endcord into a Discord that never runs, and `--exe`, `--dll` and `--home` take paths.
+//! `--check-update` only downloads a newer release, for the Updater page's button.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -32,7 +23,7 @@ fn main() -> ExitCode {
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
             "--minimized" => minimized = true,
-            // Absolute, so Discord's working folder and the home it is told are the ones meant here
+            // Absolute, since Discord runs from its own folder
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
             "--home" => home = args.next().map(absolute),
@@ -77,19 +68,18 @@ fn main() -> ExitCode {
         };
     }
     match Config::seed_if_missing(&paths) {
-        Ok(true) => println!("set up {} with the built-in plugins (all off); turn them on in Discord: User Settings → Plugins", paths.root.display()),
+        Ok(true) => println!("set up {} with the built-in plugins, all off. Turn them on in Discord under User Settings → Plugins", paths.root.display()),
         Ok(false) => {}
         Err(error) => eprintln!("couldn't write the default config: {error}"),
     }
-    // A new release's built-ins show up (off), and a renamed one keeps its switch
     let mut config = Config::load(&paths);
     if config.sync_builtins()
         && let Err(error) = config.save(&paths)
     {
         eprintln!("couldn't add the new built-in plugins to the config: {error}");
     }
-    // Updates go in now: Discord is closed, so the loader isn't in use. Only for an installed copy (no `--dll`, not a
-    // build from source), so a development build is never overwritten by a release.
+    // Apply updates while Discord is closed and the loader isn't in use. Only for an installed copy (no `--dll`, not
+    // built from source), so a release never overwrites a development build.
     if dll.is_none()
         && !dry_run
         && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
@@ -137,18 +127,18 @@ fn main() -> ExitCode {
     ExitCode::from(1)
 }
 
-/// How long an update check's answer is trusted before GitHub is asked again
+/// How long a check is trusted before GitHub is asked again
 #[cfg(windows)]
 const CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
 
-/// False for a build from source (`target\debug`, `target\release`): those are never replaced by a release
-/// A path from the command line, made absolute against the working folder (as it is when it can't be)
+/// A command-line path made absolute against the working folder, or left as it is
 #[cfg(windows)]
 fn absolute(text: String) -> PathBuf {
     let path = PathBuf::from(text);
     std::path::absolute(&path).unwrap_or(path)
 }
 
+/// False for a build from source (`target\debug`, `target\release`), which a release never replaces
 #[cfg(windows)]
 fn installed_copy(install: &std::path::Path) -> bool {
     let name = |path: Option<&std::path::Path>| path.and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_lowercase());
@@ -156,7 +146,7 @@ fn installed_copy(install: &std::path::Path) -> bool {
     !built
 }
 
-/// Asks GitHub now, whatever the config and the last check say, and downloads a newer release into the staging folder
+/// Asks GitHub now, ignoring the config and the last check, and stages a newer release
 #[cfg(windows)]
 fn check_now(paths: &endcord_common::Paths) {
     use endcord_common::update;
@@ -181,8 +171,7 @@ fn check_now(paths: &endcord_common::Paths) {
     }
 }
 
-/// Looks for a newer release and downloads it into the staging folder, when the config allows. A failure is printed
-/// and Discord starts as it is.
+/// Stages a newer release when the config allows. A failure is printed and Discord starts anyway.
 #[cfg(windows)]
 fn look_for_update(paths: &endcord_common::Paths) {
     use endcord_common::Config;

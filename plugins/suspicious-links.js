@@ -1,8 +1,5 @@
-// SuspiciousLinks: Endcord's SuspiciousLinks on Phoenix. A link that only pretends to be a site like Discord or Steam
-// gets a warning line under its message: look-alike names, letters from other alphabets, a brand name with bait words,
-// link text naming another site, and "https://discord.com@evil.example". Everything runs on the message text alone:
-// nothing is looked up online. (Endcord draws the warning as a box under the message; Phoenix draws messages itself, so
-// it is a small line written under the text as the message arrives.)
+// Endcord shows the warning in a box under the message. Phoenix draws messages itself, so here it's a subtext line
+// added to the message as it arrives.
 
 const BRANDS = {
     discord: ["discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discord.new", "discord.gift", "discord.gifts", "discord.dev", "discord.co", "discordstatus.com", "discord.store", "discordmerch.com", "dis.gd"],
@@ -30,7 +27,7 @@ const BRANDS = {
 };
 const OFFICIAL = new Set(Object.values(BRANDS).flat());
 const BAIT = /nitro|gift|free|airdrop|giveaway|claim|promo|reward|verif|login|signin|auth|support|appeal|secur|bonus|drop/;
-// Well known sites that have a name and one of those words in them, and are what they say they are
+// real sites with a brand name and a bait word in them
 const KNOWN_SITES = new Set(["steamgifts.com", "steamtrades.com"]);
 // Two-part endings, so "evil.co.uk" counts as one site rather than as "co.uk"
 const SECOND_LEVEL = new Set(["co.uk", "org.uk", "ac.uk", "com.br", "com.tr", "com.au", "net.au", "co.jp", "co.kr", "com.mx", "com.ar", "co.in", "com.cn", "com.ru", "co.nz", "com.pl", "co.za"]);
@@ -186,7 +183,7 @@ function describe(w) {
 
 export default definePlugin({
     name: "SuspiciousLinks",
-    description: "Warns you under a message when a link in it only pretends to be a site like Discord or Steam: look-alike names, letters from other alphabets and links that hide where they go. Nothing is looked up online.",
+    description: "Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
@@ -196,7 +193,7 @@ export default definePlugin({
         const warn = message => {
             const { content } = message;
             if (typeof content !== "string" || !content.includes("http")) return;
-            // Not your own: Discord puts a message's text in the edit box, and an edit would save the warning into it
+            // skip your own, or editing it would save the warning into the text
             if (message.author?.id && message.author.id === ctx.discord.me()?.id) return;
             let warnings = cache.get(content);
             if (!warnings) {

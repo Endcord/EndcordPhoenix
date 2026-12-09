@@ -1,6 +1,5 @@
-// ToneIndicators: Endcord's ToneIndicators on Phoenix. Tone indicators in messages you receive (/j, /srs, /gen and the
-// rest, or your own) are spelled out next to them: "/j (Joking)". (Endcord shows the meaning as a tooltip; Phoenix draws
-// messages itself, so it is written into the message as it arrives.) Code is left alone.
+// Endcord shows the meaning as a tooltip. Phoenix draws messages itself, so it's written into the message as it
+// arrives, like "/j (Joking)".
 
 const defaultIndicators = new Map(
     Object.entries({
@@ -21,14 +20,14 @@ const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export default definePlugin({
     name: "ToneIndicators",
-    description: "Show tooltips for tone indicators like /srs, /gen, etc. in sent messages.",
+    description: "Spells out tone indicators like /srs and /gen in messages you receive",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
     settings: {
-        prefix: { type: "string", default: "/", description: "Prefix character(s) for tone indicators." },
-        customIndicators: { type: "string", default: "", description: "Custom tone indicators (format: jk=Joking; srs=Serious)" }
+        prefix: { type: "string", default: "/", description: "What tone indicators start with" },
+        customIndicators: { type: "string", default: "", description: "Your own tone indicators, like jk=Joking; srs=Serious" }
     },
     start(ctx) {
         const custom = () => {
@@ -61,11 +60,11 @@ export default definePlugin({
                 return desc ? `${space}${written} (${desc})` : match;
             });
         };
-        // Outside code: ```blocks``` and `spans` stay as they are
+        // code blocks and inline code are left alone
         const outsideCode = content => content.split(/(```[\s\S]*?```|`[^`\n]*`)/g).map((part, i) => (i % 2 ? part : spell(part))).join("");
         const received = message => {
             if (typeof message.content !== "string" || !message.content.includes(ctx.settings.prefix || "/")) return;
-            // Not your own: Discord puts a message's text in the edit box, and an edit would save the meanings into it
+            // skip your own, or editing it would save the meanings into the text
             if (message.author?.id && message.author.id === ctx.discord.me()?.id) return;
             const content = outsideCode(message.content);
             if (content !== message.content) return { ...message, content };

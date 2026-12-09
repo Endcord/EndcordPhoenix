@@ -1,25 +1,6 @@
-//! An "Endcord Settings" section in Discord's own user-settings sidebar with Endcord's tabs: Endcord, Plugins and
-//! Updater.
-//!
-//! On by default; `ENDCORD_SIDEBAR=0` leaves the sidebar untouched. Nothing here touches Discord's access checks.
-//!
-//! Where things are comes from [`crate::settings_map`], which maps a build by the shape of its code and caches the
-//! answer per build; every address is checked again (exception-table bounds, instruction bytes) before it is written,
-//! so a build that changed shape is left alone rather than patched blindly.
-//!
-//! How it works:
-//! - **The rows.** The sidebar reads its sections from a table of groups, each 0x40 bytes with a heading and a run of
-//!   section ids. A copy of the table with one more group (heading "Endcord Settings", our ids, where the config's
-//!   `settings_location` says: above Billing unless moved) is placed near the image; the walk's loop bound is raised by
-//!   one group and its table loads are repointed at the copy. Moving the group later rewrites the copy in place. The per-id
-//!   filter is hooked to list our ids, and the label lookup answers them with our labels. Each row's icon is copied from
-//!   a real section's (Developer, Connected Apps, Registered Games) through a relocated icon-flag table.
-//! - **The click.** A click stores the row's id as the selected section and calls the load path. The load path is
-//!   hooked: for our ids it puts the section that was showing back *before* Discord loads anything, so no code ever
-//!   sees an id Discord doesn't know, and then opens our page. The page is drawn inside Discord by
-//!   [`crate::native_page`]; on a build it doesn't know (or with `ENDCORD_NATIVE_PAGE=0`) a click opens Endcord's
-//!   folder in Explorer instead, where `config.json` and the settings files are.
-//! - **Safety net.** The section view is hooked too: should our id ever reach it, it draws the section that was showing.
+//! Adds an "Endcord Settings" group to Discord's user-settings sidebar. Addresses come from [`crate::settings_map`] and
+//! are re-checked (exception-table bounds, instruction bytes) before anything is written, so a build that changed shape
+//! is left alone. Nothing here touches Discord's access checks.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -45,23 +26,21 @@ use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
 
 /// `0` leaves Discord's sidebar as it is
 pub const SIDEBAR_VARIABLE: &str = "ENDCORD_SIDEBAR";
-/// `0` leaves the pages out of Discord: a click opens Endcord's folder instead
+/// `0` keeps the pages out of Discord, so a click opens Endcord's folder instead
 pub const NATIVE_VARIABLE: &str = "ENDCORD_NATIVE_PAGE";
-/// Turns the crash probe on: a vectored handler that logs where a fault happened, for debugging
+/// Enables a vectored handler that logs where a fault happened, for debugging
 pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
-/// The heading of our group, as it reads in the sidebar
 const HEADING: &str = "Endcord Settings";
 
-/// One sidebar row: its label, the title in the page's header bar, the real section whose icon it borrows, and the page
-/// it shows (`common::page::build`).
+/// One sidebar row. `title` goes in the page's header bar and `page` names a `common::page::build` page.
 pub struct Entry {
     pub label: &'static str,
     pub title: &'static str,
     /// A Discord section id whose icon fits. Phoenix is native, so only Discord's own icon set can be shown.
     pub icon_from: u8,
-    /// The icon itself, by its number in Discord's icon set: used when the set numbers icons as measured (see
-    /// [`ICONS_AS_MEASURED`]), else `icon_from`'s icon is borrowed
+    /// Number in Discord's icon set, used when the set is numbered as measured ([`ICONS_AS_MEASURED`]), else
+    /// `icon_from`'s icon is borrowed
     pub icon: u16,
     pub page: &'static str,
 }
@@ -69,20 +48,19 @@ pub struct Entry {
 pub const ENTRIES: [Entry; 4] = [
     // Developer `</>`
     Entry { label: "Endcord", title: "Endcord", icon_from: 0x10, icon: 0x0007, page: "overview" },
-    // Connected Apps; PuzzlePiece
+    // Connected Apps, or PuzzlePiece
     Entry { label: "Plugins", title: "Plugins", icon_from: 0x12, icon: 0x01fa, page: "plugins" },
-    // Developer's icon where the set isn't numbered as measured; Pencil
+    // Developer, or Pencil
     Entry { label: "Custom Profile", title: "Custom Profile", icon_from: 0x10, icon: 0x01e5, page: "profile" },
-    // Registered Games; Download
+    // Registered Games, or Download
     Entry { label: "Updater", title: "Updater", icon_from: 0x13, icon: 0x00a6, page: "updates" },
 ];
 
-/// Sections whose icons were measured with their numbers in Discord's icon set (the set is the icon names in
-/// alphabetical order: AngleBrackets is 7, Link 0x177, Keyboard 0x170). When the build's flags still say so, the set is
-/// numbered as measured and our own icons can be used.
+/// Measured (section, icon number) pairs. The set is sorted by icon name: AngleBrackets 7, Link 0x177, Keyboard 0x170.
+/// When the build's flags still match, the set is numbered as measured and our own icons can be used.
 const ICONS_AS_MEASURED: [(usize, u16); 3] = [(0x10, 0x0007), (0x12, 0x0177), (0x0e, 0x0170)];
 
-/// Our ids start here unless Discord already uses ids this high; then they start just above Discord's highest
+/// Our first id, unless Discord already uses ids this high and ours start just above its highest
 const PREFERRED_FIRST_ID: u8 = 0x20;
 /// The icon-flag table copy covers ids below this
 const FLAG_COUNT: usize = 0x40;
@@ -94,7 +72,7 @@ const REACH: usize = 0x7000_0000;
 /// A click opens the folder at most this often, in milliseconds
 const OPEN_DEBOUNCE: u64 = 800;
 
-/// A detour forwards these six argument words to the function it stands in for
+/// Detours forward all six argument words to the original
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -102,18 +80,18 @@ static LOG: OnceLock<Arc<Log>> = OnceLock::new();
 static PATHS: OnceLock<Paths> = OnceLock::new();
 /// Set once the group is listed, so the per-id hooks only act then
 static GROUP_ON: AtomicBool = AtomicBool::new(false);
-/// Our first entry id; the entries are consecutive from here
+/// Our first entry id, the rest following consecutively
 static FIRST_ID: AtomicU8 = AtomicU8::new(PREFERRED_FIRST_ID);
 /// Where the selected section byte sits in the settings state
 static SECTION_OFFSET: AtomicUsize = AtomicUsize::new(0);
 /// The last real section seen selected: what a click on our row puts back. Account until one is seen.
 static LAST_REAL: AtomicU8 = AtomicU8::new(0x01);
-/// The constant word a real label answer carries after its label; copied into ours
+/// The constant word a real label answer carries after its label, copied into ours
 static ANSWER_TAG: AtomicUsize = AtomicUsize::new(0);
 /// Unix milliseconds of the last folder open, for the debounce
 static LAST_OPEN: AtomicU64 = AtomicU64::new(0);
-/// When the sidebar group was switched on. Discord restores a selected section of ours at start-up, and that load must not
-/// open a window: only a click after this window does.
+/// When the group was switched on. Discord restores a selected section of ours at start-up, and that load must not open
+/// a window.
 static STARTED_AT: AtomicU64 = AtomicU64::new(0);
 const STARTUP_QUIET_MS: u64 = 45_000;
 
@@ -122,8 +100,7 @@ static SECTIONS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTION_VIEW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SECTION_LOAD_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
-/// Discord's group table, our copy with one more group, how many groups Discord's has, and our group's 0x40 bytes: what
-/// moving the group needs
+/// What moving the group needs: Discord's table, our copy with one more group, Discord's group count and our 0x40 bytes
 static GROUPS: OnceLock<GroupTables> = OnceLock::new();
 
 struct GroupTables {
@@ -137,7 +114,7 @@ struct GroupTables {
 
 /// Hide Endcord (F8) has taken the group out of the sidebar
 static HIDDEN: AtomicBool = AtomicBool::new(false);
-/// Whether CustomProfile is on, kept current by the watch thread and the settings page: its row shows only then
+/// CustomProfile's row shows only while it's on. Kept current by the watch thread and the settings page.
 static PROFILE_ON: AtomicBool = AtomicBool::new(false);
 /// Whether the Hide Endcord plugin is on, kept current by the watch thread
 static HIDE_ENDCORD: AtomicBool = AtomicBool::new(false);
@@ -160,8 +137,7 @@ fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
 }
 
-/// Installs everything the section needs. Each hook and patch is added to `hooks`/`statuses`; a failure of one is logged
-/// and skipped, never fatal.
+/// A hook or patch that fails is logged and skipped, never fatal.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before Discord's main thread runs its code.
@@ -198,8 +174,8 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     FIRST_ID.store(first, Ordering::Relaxed);
     SECTION_OFFSET.store(map.section_offset as usize, Ordering::Relaxed);
 
-    // The per-id hooks go in first, so they are live before the sidebar is ever built. The group is only listed if
-    // all four are in: a row whose click isn't caught would select an id Discord doesn't know.
+    // Per-id hooks go in first so they're live before the sidebar is built. The group is listed only if all four are
+    // in, since an uncaught click would select an id Discord doesn't know.
     let mut all = true;
     all &= unsafe { hook(image, "settings.filter", map.filter, filter_detour, &FILTER_ORIGINAL, hooks, statuses) };
     all &= unsafe { hook(image, "settings.sections", map.sections, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses) };
@@ -286,8 +262,8 @@ unsafe fn lea_points_at(base: usize, rva: u32, length: u32, target: u32) -> bool
     rex_w && bytes[1] == 0x8d && rip_relative && (rva as i64 + 7 + disp as i64) == target as i64
 }
 
-/// Relocates the per-id icon-flag table so our entry ids get an icon: the real table is copied near the image, each of
-/// our ids gets the flag of the real section it borrows from, and the one instruction that loads the table is repointed.
+/// Gives our ids icons: copies the icon-flag table near the image, gives each of our ids the flag of the section it
+/// borrows from, and repoints the one instruction that loads the table.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
@@ -332,9 +308,8 @@ pub(crate) fn displacement(target: usize, next: usize) -> Option<i32> {
     i32::try_from(target as i64 - next as i64).ok()
 }
 
-/// Hooks `name` at `(begin, end)` with `detour`, keeping the original in `original`. The bounds are checked against
-/// the exception table first (bounds only guessed, for a function the table doesn't list, aren't enough). Returns whether
-/// the hook is in.
+/// Checks `(begin, end)` against the exception table first, since guessed bounds aren't enough. Returns whether the
+/// hook is in.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init.
@@ -371,9 +346,8 @@ unsafe fn hook(
     }
 }
 
-/// The per-id filter: for our ids, whether the sidebar lists the row (every row, but Custom Profile only while
-/// CustomProfile is on); Discord's own answer for every other id. The id arrives as a pointer to its byte, the second
-/// argument.
+/// The per-id filter decides whether the sidebar lists an id. Ours go by [`listed`], the rest get Discord's answer. The
+/// second argument points at the id byte.
 unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     if GROUP_ON.load(Ordering::Relaxed)
         && byte != 0
@@ -385,8 +359,8 @@ unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize,
     unsafe { original(context, byte, c, d, e, f) }
 }
 
-/// The section lookup: for our ids, write the label answer into the return slot; for others, Discord's answer, and keep
-/// the constant tag a real answer carries so ours can copy it.
+/// The section label lookup. Ours get our label in the return slot. Discord's keep their answer, whose constant tag
+/// is saved so ours can copy it.
 unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     if GROUP_ON.load(Ordering::Relaxed)
         && out != 0
@@ -395,7 +369,7 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         unsafe { write_answer(out, ENTRIES[index].label) };
         return out;
     }
-    // While our page is open in Discord the selected section is 0, which no row uses: its label is the page title.
+    // While our page is open the selected section is 0, which no row uses, and its label becomes the page title.
     if out != 0
         && id & 0xff == 0
         && let Some(title) = crate::native_page::title()
@@ -429,8 +403,8 @@ fn section_slot(state: usize) -> Option<*mut u8> {
     (state >= 0x1_0000 && offset != 0).then(|| (state + offset) as *mut u8)
 }
 
-/// The section view. While our page is open natively it draws that; should our id ever be the selected section, it
-/// draws the section that was showing instead. Otherwise Discord's own view, untouched.
+/// Draws our page while it's open, and the previous section should one of our ids ever be selected. Discord's view
+/// otherwise.
 unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
@@ -456,8 +430,8 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
     unsafe { original(out, state, c, d, e, f) }
 }
 
-/// The load path, which runs right after a click stored the new section. For our ids, the section that was showing is
-/// put back before Discord loads anything, and then our page opens. A real section closes any page of ours.
+/// The load path runs right after a click stores the new section. For our ids it puts the previous section back before
+/// Discord loads anything, so no code sees an id it doesn't know, then opens our page. A real section closes ours.
 unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(SECTION_LOAD_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
@@ -467,7 +441,7 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     let current = unsafe { *slot };
     match entry_index(current) {
         Some(index) if crate::native_page::open(index) => {
-            // Drawn inside Discord: section 0 is selected (an empty page no row uses) and our page draws over it.
+            // Section 0 is a real but empty page no row uses, so any real row clicked next is a change. Ours draws over it.
             unsafe { *slot = 0 };
             unsafe { original(state, b, c, d, e, f) }
         }
@@ -488,12 +462,11 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     }
 }
 
-/// Where a click goes when the page can't be drawn inside Discord: Endcord's folder, which holds `config.json` and
-/// every settings file
+/// When the page can't be drawn inside Discord, a click opens Endcord's folder (`config.json` and the settings files)
 fn open_entry(_index: usize) {
     let now = now_millis();
     if now.saturating_sub(STARTED_AT.load(Ordering::Relaxed)) < STARTUP_QUIET_MS {
-        // Discord restores its selected section while it starts; that is not a click.
+        // Discord restores its selected section at start-up, which isn't a click
         return;
     }
     let last = LAST_OPEN.swap(now, Ordering::Relaxed);
@@ -506,8 +479,8 @@ fn open_entry(_index: usize) {
     }
 }
 
-/// Opens a folder or file in Explorer, or an `https://` address in the default browser, off Discord's UI thread
-/// (starting a process can take a moment)
+/// Opens a folder or file in Explorer, or an `https://` URL in the browser. Off the UI thread, since starting a process
+/// takes a moment.
 pub(crate) fn open_target(target: String) {
     let spawned = std::thread::Builder::new().name("endcord-open".into()).spawn(move || {
         // Explorer by full path, so an explorer.exe in Discord's working folder isn't the one run.
@@ -525,8 +498,7 @@ pub(crate) fn open_target(target: String) {
 /// Set once a relaunch has started, so a second click doesn't start a second one
 static RELAUNCHING: AtomicBool = AtomicBool::new(false);
 
-/// Closes Discord and starts it again through the `endcord-launch.exe` next to this DLL; `plain` starts it without
-/// Endcord (safe mode). The launcher runs on its own, out of Discord's process group and job, so it outlives Discord.
+/// Restarts Discord through `endcord-launch.exe`. `plain` starts it without Endcord (safe mode).
 pub(crate) fn relaunch(plain: bool) {
     if RELAUNCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -548,7 +520,7 @@ pub(crate) fn relaunch(plain: bool) {
 /// Set while a check started from the Updater page runs
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
-/// Asks `endcord-launch --check-update` to look for a newer release now and download it; Discord keeps running
+/// Runs `endcord-launch --check-update`, which downloads a newer release if there is one. Discord keeps running.
 pub(crate) fn check_updates() {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return;
@@ -557,15 +529,15 @@ pub(crate) fn check_updates() {
         CHECKING.store(false, Ordering::SeqCst);
         return;
     }
-    // The launcher is quick; let another check start after a short while either way.
+    // The launcher is quick, so allow another check after a short while either way
     _ = std::thread::Builder::new().name("endcord-check".into()).spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(20));
         CHECKING.store(false, Ordering::SeqCst);
     });
 }
 
-/// Starts the `endcord-launch.exe` next to the DLL with `args` and `--home`, on its own thread, out of Discord's process
-/// group and job and with no window, so it outlives the Discord it may close. Returns false when it can't be started.
+/// Starts the `endcord-launch.exe` beside the DLL with `args` and `--home`, windowless and outside Discord's process group
+/// and job, so it outlives the Discord it may close
 fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
     let spawned = std::thread::Builder::new().name("endcord-launch".into()).spawn(move || {
         use std::os::windows::process::CommandExt;
@@ -582,7 +554,7 @@ fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
         command.args(&args).arg("--home").arg(&paths.root);
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
-        // A job that doesn't allow breaking away refuses the flag; then the launcher starts inside it.
+        // A job that forbids breakaway refuses the flag, so start inside it instead
         let started = command.spawn().or_else(|_| {
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
             command.spawn()
@@ -610,7 +582,8 @@ fn module_dir() -> Option<std::path::PathBuf> {
     path.parent().map(std::path::Path::to_path_buf)
 }
 
-/// Builds the extra group and points the sidebar at it. Returns whether the group is now listed.
+/// The sidebar walks a table of 0x40-byte groups (heading and id run). Copies it near the image with our group added,
+/// raises the walk's loop bound by one group and repoints the table loads. Returns whether the group is now listed.
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
@@ -631,8 +604,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
         return false;
     }
 
-    // A real group with a VISIBLE heading is the template (discriminant 0; 1 hides the heading), so the new group's
-    // heading style and discriminant are valid and shown.
+    // The template is a real group with a visible heading (discriminant 0, 1 hides it), so ours gets a valid, shown one
     let Some(template) = (0..groups).find(|&group| {
         let entry = table + group * stride;
         let disc = unsafe { std::ptr::read_unaligned(entry as *const u32) };
@@ -648,8 +620,7 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
     let first = FIRST_ID.load(Ordering::Relaxed);
     let run: &'static [u8] = Box::leak((0..ENTRIES.len() as u8).map(|index| first + index).collect::<Vec<u8>>().into_boxed_slice());
 
-    // Our group, made from the template: a heading carries both the i18n key (+0x08) and the resolved display text
-    // (+0x18). Our key won't translate, so the display text is what shows; both are set to our heading.
+    // A heading holds the i18n key (+0x08) and the resolved text (+0x18). Our key won't translate, so both get our heading.
     let mut ours = [0u8; GROUP_STRIDE as usize];
     unsafe { std::ptr::copy_nonoverlapping((table + template * stride) as *const u8, ours.as_mut_ptr(), stride) };
     let mut word = |offset: usize, value: usize| ours[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
@@ -747,8 +718,7 @@ impl GroupTables {
 }
 
 impl GroupTables {
-    /// Takes our group out: Discord's own groups, and the loop's bound back to their count. The bound goes first, so
-    /// the walk never reaches a slot being rewritten.
+    /// Takes our group out. The loop bound drops first, so the walk never reaches a slot being rewritten.
     ///
     /// # Safety
     /// On Discord's UI thread, between frames.
@@ -761,7 +731,7 @@ impl GroupTables {
         true
     }
 
-    /// Puts our group back at `location`; the table first, then the bound
+    /// Puts our group back at `location`, table first, then the bound
     ///
     /// # Safety
     /// As [`Self::hide`].
@@ -771,9 +741,8 @@ impl GroupTables {
     }
 }
 
-/// Moves the Endcord Settings group to `location`. Runs on Discord's UI thread (a button on our page), between frames,
-/// so the sidebar is never read halfway through; it shows the new place when it draws next. While Hide Endcord keeps
-/// it out, the place is only kept for when it comes back.
+/// Runs on Discord's UI thread between frames (a button on our page), so the sidebar is never read mid-change. Does
+/// nothing while Hide Endcord has the group out, and the saved place applies when it comes back.
 pub(crate) fn move_group(location: SettingsLocation) {
     let Some(tables) = GROUPS.get() else { return };
     if HIDDEN.load(Ordering::Relaxed) {
@@ -783,21 +752,20 @@ pub(crate) fn move_group(location: SettingsLocation) {
     log_info(&format!("settings: Endcord Settings group moved to {location:?} (group {place})"));
 }
 
-/// Whether entry `index` is listed in the sidebar now: Custom Profile while CustomProfile is on, or while its page is open
-/// (CustomProfile's settings open it even while it is off, and the sidebar is then told that row is the selected one)
+/// Custom Profile is listed while CustomProfile is on or its page is open. Its settings can open the page while it's
+/// off, and the sidebar then shows that row as selected.
 fn listed(index: usize) -> bool {
     ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed) || crate::native_page::open_entry() == Some(index)
 }
 
-/// The page that edits CustomProfile's profile
 const PROFILE_PAGE: &str = "profile";
 
-/// Whether CustomProfile is on: the watch thread's word, and the settings page's when it is switched there
+/// Called by the watch thread, and by the settings page when it's switched there
 pub(crate) fn set_profile_on(on: bool) {
     PROFILE_ON.store(on, Ordering::Relaxed);
 }
 
-/// The watch thread's word on whether Hide Endcord is on
+/// Called by the watch thread
 pub(crate) fn set_hide_endcord(on: bool) {
     HIDE_ENDCORD.store(on, Ordering::Relaxed);
 }
@@ -806,8 +774,7 @@ pub(crate) fn hide_endcord_on() -> bool {
     HIDE_ENDCORD.load(Ordering::Relaxed)
 }
 
-/// F8 with Hide Endcord on: the Endcord Settings group leaves the sidebar, or comes back. On Discord's UI thread (the
-/// key hook), between frames.
+/// F8 with Hide Endcord on. Runs on Discord's UI thread from the key hook, between frames.
 pub(crate) fn toggle_hidden() {
     if !hide_endcord_on() {
         return;
@@ -815,8 +782,7 @@ pub(crate) fn toggle_hidden() {
     set_hidden(!HIDDEN.load(Ordering::Relaxed));
 }
 
-/// Brings the group back once Hide Endcord is turned off while it is hidden, as the plugin does when it stops. On
-/// Discord's UI thread (the key hook sees every message there).
+/// Brings the group back when Hide Endcord is turned off while hidden. Runs on Discord's UI thread from the key hook.
 pub(crate) fn keep_visibility() {
     if HIDDEN.load(Ordering::Relaxed) && !hide_endcord_on() {
         set_hidden(false);
@@ -839,13 +805,12 @@ fn set_hidden(hidden: bool) {
     }
 }
 
-/// Where Windows keeps what starts when the user signs in, and our entry's name there
+/// Sign-in startup entries, and the name of ours
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Endcord Phoenix";
 
-/// Makes the Run entry match the config: when Start with Windows is on, it starts `endcord-start.exe` (next to this
-/// DLL, no window) with this Discord and this home, `--minimized` when asked; when it's off, the entry goes. Run at
-/// start too, so the entry follows the install if it moved.
+/// Syncs the Run entry with Start with Windows: `endcord-start.exe` (beside this DLL) with this Discord and home, plus
+/// `--minimized` when asked. Also runs at start so the entry follows a moved install.
 pub(crate) fn apply_login() {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
 
@@ -884,7 +849,7 @@ pub(crate) fn apply_login() {
 /// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down.
 ///
 /// # Safety
-/// Only allocates; writes nothing.
+/// Only allocates, writes nothing.
 pub(crate) unsafe fn alloc_near(base: usize, size: usize) -> Option<usize> {
     const GRANULARITY: usize = 0x1_0000;
     let aligned = |at: usize| (at + GRANULARITY - 1) & !(GRANULARITY - 1);
@@ -931,7 +896,7 @@ pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
 /// Whether `length` bytes at `address` are committed and readable
 ///
 /// # Safety
-/// Only queries memory; reads nothing at `address`.
+/// Only queries memory, never reads `address`.
 pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
     if !(0x1_0000..=0x7fff_ffff_ffff).contains(&address) {
         return false;
@@ -944,7 +909,7 @@ pub(crate) unsafe fn readable(address: usize, length: usize) -> bool {
     info.State == MEM_COMMIT && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0 && address.saturating_add(length) <= end
 }
 
-/// A vectored exception handler that logs where a fault happened. It never handles the exception; it only looks.
+/// Logs where a fault happened and never handles the exception
 unsafe extern "system" fn crash_probe(pointers: *mut EXCEPTION_POINTERS) -> i32 {
     if let Some(log) = LOG.get()
         && let Some(pointers) = unsafe { pointers.as_ref() }

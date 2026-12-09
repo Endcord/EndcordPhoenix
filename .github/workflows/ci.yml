@@ -16,8 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows is the platform the loader, launcher and hook build for; the rest build and test on Linux too, which
-        # catches anything accidentally tied to Windows in the cross-platform crates.
+        # The loader and launcher are Windows-only. Linux checks that the other crates stay portable.
         os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +32,6 @@ jobs:
       - name: Clippy (Windows)
         if: runner.os == 'Windows'
         run: cargo clippy --workspace --all-targets
-      # On Linux the Windows-only crates can't build; test and lint the ones that don't need the client.
       - name: Test the portable crates (Linux)
         if: runner.os == 'Linux'
         run: cargo test -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
@@ -42,5 +40,5 @@ jobs:
         run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
       - name: Test the profiles mirror (Linux)
         if: runner.os == 'Linux'
-        # The file itself: from Node 21 on, a folder given to --test isn't searched
+        # Since Node 21, --test doesn't search a folder, so name the file
         run: node --test tools/profiles-mirror/mirror.test.mjs

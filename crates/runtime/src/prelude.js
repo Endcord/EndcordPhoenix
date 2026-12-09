@@ -1,5 +1,5 @@
-// Runs in every plugin's context before its module. `__native` is the engine's bridge for this plugin only; it's taken
-// off the global object here, so plugin code reaches the client through `ctx` alone.
+// Runs in every plugin's context before its module. `__native` is the engine's bridge for this plugin only. It's taken
+// off the global object here so plugins reach the client only through `ctx`.
 (() => {
     "use strict";
     const native = globalThis.__native;
@@ -25,14 +25,14 @@
     globalThis.console = Object.freeze({ log: log.info, info: log.info, debug: log.info, warn: log.warn, error: log.error });
     globalThis.definePlugin = definition => definition;
 
-    // What ctx.gateway.retype returns; only the prelude can make one, so a plugin can't forge the marker
+    // What ctx.gateway.retype returns. Only the prelude can make one, so a plugin can't forge the marker.
     const retyped = new WeakSet();
     const RETYPE = "\u0001";
 
     let definition = null;
     let schema = {};
     let values = {};
-    // Set while the plugin runs; stop() drops it, and with it every registration
+    // Set while the plugin runs. stop() drops it, and with it every registration.
     let hooks = null;
     let stored = null;
     // Whether this plugin set the window's title, so stopping puts Discord's back
@@ -193,7 +193,7 @@
                     const json = native.me();
                     return json ? JSON.parse(json) : null;
                 },
-                // The channel you last typed in: Endcord's best idea of the one you're looking at
+                // The channel you last typed in, the best guess at the one you're viewing
                 currentChannel: () => native.currentChannel() ?? null,
                 request: request => new Promise((resolve, reject) => {
                     try {
@@ -204,7 +204,7 @@
                 })
             }),
             net: Object.freeze({
-                // The answer right away, within a couple of seconds; for a request handler that can't wait for a promise
+                // Answers within a couple of seconds, for request handlers that can't wait for a promise
                 fetchSync: (url, init = {}) => {
                     running("net.fetchSync");
                     const answer = JSON.parse(native.fetchNow(JSON.stringify({
@@ -303,8 +303,8 @@
             }
             definition = exported;
             schema = exported.settings ?? {};
-            // A settings file edited by hand and broken (a byte-order mark first is fine) leaves every setting at its default
-            // rather than the plugin unable to load
+            // A broken hand-edited settings file leaves every setting at its default instead of failing the load. A
+            // leading byte-order mark is fine.
             let saved = {};
             try {
                 const parsed = savedSettings ? JSON.parse(savedSettings.replace(/^\uFEFF/, "")) : {};
@@ -334,7 +334,7 @@
         stop() {
             definition.stop?.();
         },
-        // After stop(), in a call of its own (one that runs out of time skips its finally): everything registered goes
+        // Runs after stop() as a separate call, since a call that runs out of time skips its finally
         release() {
             for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
             for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
@@ -378,8 +378,8 @@
             if (timer.every === null) {
                 hooks.timers.delete(id);
             } else {
-                // Armed again before the callback runs (one that runs out of time can't end the interval), and when it
-                // can't be, this run still happens
+                // Re-armed before the callback runs, so a callback that runs out of time can't end the interval. If
+                // re-arming fails, this run still happens.
                 try {
                     native.timer(id, timer.every);
                 } catch (error) {

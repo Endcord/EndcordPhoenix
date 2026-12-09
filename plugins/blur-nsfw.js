@@ -1,26 +1,24 @@
-// BlurNSFW: Endcord's BlurNSFW on Phoenix. Files posted in age-restricted channels arrive marked as spoilers, so Phoenix
-// shows them hidden until you click them. (Endcord blurs them with a style until hovered; Phoenix draws messages itself,
-// so its own spoiler cover is what hides them, and the blur amount has no counterpart.) Messages loaded from history
-// aren't reached.
+// Files in age-restricted channels arrive marked as spoilers. Endcord blurs them with CSS, but Phoenix draws messages
+// itself, so its spoiler cover does the hiding. Messages loaded from history aren't reached.
 
 const IS_SPOILER = 1 << 3;
 
 export default definePlugin({
     name: "BlurNSFW",
-    description: "Blur attachments in NSFW channels until hovered",
+    description: "Hide attachments in NSFW channels behind a spoiler until clicked",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Appearance"],
     start(ctx) {
         const nsfw = new Set();
-        // A thread has no age restriction of its own: it is as age-restricted as the channel it is in
+        // Threads take their parent channel's age restriction
         const learn = channel => {
             if (!channel?.id) return;
             if (channel.nsfw || (channel.parent_id && channel.nsfw === undefined && nsfw.has(String(channel.parent_id)))) nsfw.add(String(channel.id));
             else nsfw.delete(String(channel.id));
         };
-        // Channels first, so their threads find them
+        // Channels before threads, so each thread finds its parent
         const learnGuild = guild => {
             (guild.channels ?? []).forEach(learn);
             (guild.threads ?? []).forEach(learn);

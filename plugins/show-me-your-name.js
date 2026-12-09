@@ -1,7 +1,5 @@
-// ShowMeYourName: Endcord's ShowMeYourName on Phoenix. In servers, the people writing are named by username and nickname
-// as you choose ("username nickname", "nickname username" or the username alone), friend nicknames included. It is the
-// server nickname of each message as it arrives, so Phoenix's member list shows the same. (DMs keep Phoenix's names:
-// a DM has no nickname to carry it.)
+// The name goes in each server message's member nick, so Phoenix's member list matches. DMs keep Phoenix's names
+// because a DM message has no nick to carry it.
 
 export default definePlugin({
     name: "ShowMeYourName",
@@ -9,7 +7,7 @@ export default definePlugin({
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "appearance",
-    tags: ["Appearance", "Customisation"],
+    tags: ["Appearance", "Customization"],
     settings: {
         mode: {
             type: "select",
@@ -24,7 +22,7 @@ export default definePlugin({
         friendNicknames: {
             type: "select",
             default: "dms",
-            description: "How to prioritise friend nicknames over server nicknames",
+            description: "How to prioritize friend nicknames over server nicknames",
             options: [
                 { label: "Show friend nicknames only in direct messages", value: "dms" },
                 { label: "Prefer friend nicknames over server nicknames", value: "always" },
@@ -32,7 +30,7 @@ export default definePlugin({
             ]
         },
         displayNames: { type: "boolean", default: false, description: "Use display names in place of usernames" },
-        inReplies: { type: "boolean", default: false, description: "Also apply functionality to reply previews" }
+        inReplies: { type: "boolean", default: false, description: "Also rename people in reply previews" }
     },
     start(ctx) {
         const friendNicknames = new Map();
@@ -49,7 +47,7 @@ export default definePlugin({
         ctx.gateway.on("RELATIONSHIP_UPDATE", learn);
         ctx.gateway.on("RELATIONSHIP_REMOVE", relationship => friendNicknames.delete(String(relationship.id)));
 
-        // The name a server message's author goes by, or nothing to leave it
+        // null leaves the name as it is
         const named = message => {
             const user = message.author;
             if (!user?.username || !message.member || !message.guild_id) return null;

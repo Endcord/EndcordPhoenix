@@ -1,5 +1,5 @@
-//! Launches a stand-in for Discord with the real loader. The stand-in isn't Discord, so the gate must refuse it: the
-//! whole way in runs (suspend, inject, init, resume) and ends with a status that says why, and the program still runs.
+//! Launches a stand-in for Discord with the real loader. The gate must refuse it, yet the whole path (suspend, inject,
+//! init, resume) runs, the status says why, and the program keeps running.
 #![cfg(windows)]
 
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use endcord_common::{Paths, Status};
 use endcord_launcher::{Init, Launch, launch, running};
 
-/// Where cargo puts the workspace's debug artifacts: `endcord.dll`, and the examples
+/// The workspace's debug output, with `endcord.dll` and the examples
 fn build_dir() -> PathBuf {
     let target = option_env!("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
     target.join("debug")

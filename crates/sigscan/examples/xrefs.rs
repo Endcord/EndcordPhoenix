@@ -1,8 +1,6 @@
-//! Lists who points at an address: `cargo run --release --example xrefs -- <exe> <target>...`
-//!
-//! A target is an RVA (`0x1234`: every RIP-relative load/lea of it and every `call rel32` to it, with the containing
-//! function) or a range `0x1000-0x2000` (every RIP-relative reference landing inside it). Also reports 8-byte absolute
-//! pointers to the target found in data sections (relocated vtables/tables). Reads the file only.
+//! Lists who points at an address: `cargo run --release --example xrefs -- <exe> <target>...`. A target is an RVA
+//! (RIP-relative loads and `call rel32` to it) or a range `0x1000-0x2000` (RIP-relative references into it). Also
+//! reports 8-byte absolute pointers to it in data, such as relocated vtables.
 
 use endcord_sigscan::{Image, Layout, XrefIndex};
 

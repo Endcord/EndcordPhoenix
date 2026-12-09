@@ -1,17 +1,6 @@
-//! The updater's logic, with no network in it: what a release looks like, whether it is newer than this build, which
-//! of its files is ours, and how a downloaded update is staged and later put in place.
-//!
-//! `endcord-launch` fetches the release list and downloads the archive before it starts Discord (it owns the network;
-//! the loader inside Discord never does). It unpacks the archive into `updates\staged\`, writes
-//! `updates\staged\update.json`, and puts the files in place while Discord isn't running yet, so no file it replaces is
-//! in use; a file that still is (the launcher itself) is renamed aside first, which Windows allows for a running
-//! program, and the leftover is removed on the start after.
-//!
-//! ```text
-//! updates\
-//!   staged\update.json        the version staged and the files in it
-//!   staged\<file>             the new files, flat
-//! ```
+//! The updater's logic without the network: versions, picking a release's Windows archive, staging and applying.
+//! `endcord-launch` does the downloading and applies a staged update before Discord starts, so the loader never touches
+//! the network.
 
 use std::cmp::Ordering;
 use std::fs;
@@ -22,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Config, Paths, write_atomic};
 
-/// Where releases are published, from the workspace manifest: `owner/name` on GitHub
+/// `owner/name` on GitHub, matching the workspace manifest
 pub const DEFAULT_REPOSITORY: &str = "Endcord/EndcordPhoenix";
-/// The repository releases came from before the rename; a config still naming it means the default
+/// The name before the rename. A config still naming it gets the default.
 const OLD_REPOSITORY: &str = "Endcord/EndcordNative";
 
 /// `owner/name`, each part letters, digits, dots, dashes or underscores
@@ -51,8 +40,8 @@ pub fn repository(config: &Config) -> String {
 /// into the install folder.
 pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe", "endcord-start.exe"];
 
-/// Files earlier releases installed that Endcord no longer ships (the old control panel). An update removes them from
-/// the install folder; one still in use stays until a later update.
+/// Files from earlier releases (the old control panel) that an update removes. One still in use stays until a later
+/// update.
 pub const RETIRED: &[&str] = &["endcord.exe", "WebView2Loader.dll"];
 
 /// A version as `major.minor.patch`, with an optional pre-release after a dash. A leading `v` is accepted.
@@ -61,7 +50,7 @@ pub struct Version {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
-    /// Empty for a release; a pre-release sorts before the release with the same numbers
+    /// Empty for a release. A pre-release sorts before its release.
     pub pre: String,
 }
 
@@ -69,7 +58,7 @@ impl Version {
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let text = text.strip_prefix('v').or_else(|| text.strip_prefix('V')).unwrap_or(text);
-        // Build metadata (`+…`) says nothing about the order, and may hold dashes of its own
+        // Build metadata (`+…`) doesn't affect order and may contain dashes
         let text = text.split('+').next().unwrap_or("");
         let (numbers, pre) = match text.split_once('-') {
             Some((numbers, pre)) => (numbers, pre.to_owned()),
@@ -103,8 +92,7 @@ impl Ord for Version {
     }
 }
 
-/// Two pre-release tags in semver's order: part by part, numbers as numbers (beta.10 after beta.2) and before words,
-/// and a tag that runs out first comes first
+/// Semver pre-release order: part by part, numbers numerically and before words, a shorter tag first
 fn pre_order(a: &str, b: &str) -> Ordering {
     let mut left = a.split('.');
     let mut right = b.split('.');
@@ -173,8 +161,8 @@ impl Release {
         Version::parse(&self.tag_name)
     }
 
-    /// The Windows archive of this release: a `.zip` whose name says Windows (or x64) and names Endcord, else the only
-    /// `.zip` there is. None when nothing fits, so a release without a Windows build is reported, not guessed at.
+    /// A `.zip` naming Endcord and Windows or x64, else the only `.zip`. None when nothing fits, so a missing Windows
+    /// build is reported rather than guessed.
     pub fn windows_archive(&self) -> Option<&Asset> {
         let zips: Vec<&Asset> = self.assets.iter().filter(|asset| asset.name.to_ascii_lowercase().ends_with(".zip")).collect();
         let named = zips.iter().copied().find(|asset| {
@@ -185,8 +173,7 @@ impl Release {
     }
 }
 
-/// The newest usable release from a list (GitHub's `releases` endpoint): drafts are skipped, and pre-releases are
-/// skipped unless `pre` is set
+/// The newest release in GitHub's `releases` list, skipping drafts, and pre-releases unless `pre` is set
 pub fn newest(releases: &[Release], pre: bool) -> Option<&Release> {
     releases
         .iter()
@@ -205,14 +192,12 @@ pub struct Check {
     pub available: bool,
     pub notes: Option<String>,
     pub page: Option<String>,
-    /// The archive to download, when there is one
     pub archive: Option<Asset>,
     /// Unix milliseconds
     pub checked_at: u64,
     pub problem: Option<String>,
 }
 
-/// Compares the running version with a release
 pub fn compare(current: &str, release: &Release, checked_at: u64) -> Check {
     let mut check = Check {
         current: current.to_owned(),
@@ -268,8 +253,8 @@ pub fn staged(paths: &Paths) -> Option<Staged> {
     staged.files.iter().all(|file| UPDATABLE.contains(&file.as_str()) && paths.staged().join(file).is_file()).then_some(staged)
 }
 
-/// Stages the updatable files found in `unpacked` (an unpacked archive, searched one folder deep so an archive with a
-/// top-level folder works). Returns what was staged. Refuses an archive with none of our files.
+/// Copies the updatable files from an unpacked archive into `updates\staged\`, looking one folder deep for archives
+/// with a top-level folder. Refuses an archive without `endcord.dll`.
 pub fn stage(paths: &Paths, unpacked: &Path, version: &str, now: u64) -> io::Result<Staged> {
     let target = paths.staged();
     _ = fs::remove_dir_all(&target);
@@ -302,11 +287,9 @@ fn find_file(folder: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     entries.into_iter().find_map(|sub| find_file(&sub, name, depth - 1))
 }
 
-/// Puts a staged update in place in `install` (the folder holding `endcord-launch.exe` and the rest). A file that is
-/// in use is renamed to `<name>.old` first, which Windows allows for a running program; `.old` files from a previous
-/// apply are removed. The staged folder is removed once every file is in. One that isn't newer than `current` (the
-/// version installed, as a newer one may have been put in by hand since) is thrown away instead. Returns the version
-/// applied, or None when nothing was.
+/// Puts a staged update into `install`. A file in use is renamed to `<name>.old` first, which Windows allows for a
+/// running program. A staged version not newer than `current` (one may have been installed by hand) is discarded.
+/// Returns the version applied.
 pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<Option<String>> {
     cleanup_old(install);
     let Some(staged) = staged(paths) else { return Ok(None) };
@@ -334,13 +317,12 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
     Ok(Some(staged.version))
 }
 
-/// Whether version `candidate` is newer than `current` (both as tags may have them, `v` optional); false when either
-/// doesn't read as a version
+/// Whether `candidate` is newer than `current`, `v` optional. False when either isn't a version.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     matches!((Version::parse(candidate), Version::parse(current)), (Some(candidate), Some(current)) if candidate > current)
 }
 
-/// Removes `.old` files a previous apply left behind; one still in use stays until the next time
+/// Removes `.old` files left by a previous apply. One still in use stays until next time.
 pub fn cleanup_old(install: &Path) {
     for file in UPDATABLE {
         _ = fs::remove_file(install.join(format!("{file}.old")));

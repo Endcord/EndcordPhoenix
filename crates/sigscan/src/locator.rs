@@ -34,10 +34,10 @@ pub struct Locator {
     /// NUL-free byte runs in read-only data the function references, length not checked
     #[serde(default)]
     pub uses_string: Vec<String>,
-    /// a source path that one of the function's panic locations ends with
+    /// A source path that one of the function's panic locations ends with
     #[serde(default)]
     pub in_file: Option<String>,
-    /// the function a named caller reaches through a small stub
+    /// The function a named caller reaches through a small stub
     #[serde(default)]
     pub via_stub: Option<ViaStub>,
 }

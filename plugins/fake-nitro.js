@@ -1,9 +1,6 @@
-// FakeNitro: Endcord's FakeNitro on Phoenix. Discord is told you have Nitro (your own user, as Discord receives it), so
-// its pickers let you choose any emoji and its stream settings any quality. When you send a message, every custom emoji
-// you couldn't really use becomes a link to its picture, as Endcord's does; everyone sees the picture, and Endcord users
-// see the emoji again. Received fake emoji and sticker links become real emojis and stickers for you.
-//
-// Not here: sending fake stickers (Discord's sticker field isn't reached yet) and the embed-permission notice.
+// Discord is told your account has Nitro, so its pickers and stream settings open up. Emojis you can't really use go out
+// as image links that Endcord users see as emojis again.
+// TODO: sending fake stickers (Discord's sticker field isn't reached yet) and the embed-permission notice.
 
 const SIZES = [32, 48, 64, 96, 128, 160, 256, 512];
 const EMOJI_LINK = /\/emojis\/(\d+?)\.(png|webp|gif)/;
@@ -14,30 +11,30 @@ const wordBoundary = (text, offset) => (!text[offset] || /\s/.test(text[offset])
 
 export default definePlugin({
     name: "FakeNitro",
-    description: "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
+    description: "Send any emoji as a link and stream in Nitro quality without Nitro",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "messages",
-    tags: ["popular", "Emotes", "Customisation"],
-    // What it changes comes with users and profiles as Discord loads them: ones already loaded change after a restart
+    tags: ["popular", "Emotes", "Customization"],
+    // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
-    warning: "Sending emojis as links and claiming Nitro goes against Discord's terms; Endcord marks it as a risk.",
+    warning: "Faking Nitro and sending emojis as links go against Discord's terms",
     settings: {
-        enableEmojiBypass: { type: "boolean", default: true, description: "Allows sending fake emojis (also bypasses missing permission to use custom emojis)" },
-        emojiSize: { type: "select", default: 48, description: "Size of the emojis when sending", options: SIZES.map(size => ({ label: String(size), value: size })) },
-        transformEmojis: { type: "boolean", default: true, description: "Whether to transform fake emojis into real ones" },
-        transformStickers: { type: "boolean", default: true, description: "Whether to transform fake stickers into real ones" },
+        enableEmojiBypass: { type: "boolean", default: true, description: "Send emojis you can't use as image links" },
+        emojiSize: { type: "select", default: 48, description: "Emoji size when sending", options: SIZES.map(size => ({ label: String(size), value: size })) },
+        transformEmojis: { type: "boolean", default: true, description: "Show received fake emojis as real ones" },
+        transformStickers: { type: "boolean", default: true, description: "Show received fake stickers as real ones" },
         transformCompoundSentence: {
             type: "boolean",
             default: false,
-            description: "Whether to transform fake stickers and emojis in compound sentences (sentences with more content than just the fake emoji or sticker link)"
+            description: "Also show them as real ones in messages with other text"
         },
-        enableStreamQualityBypass: { type: "boolean", default: true, description: "Allow streaming in nitro quality" },
-        useHyperLinks: { type: "boolean", default: true, description: "Whether to use hyperlinks when sending fake emojis and stickers" },
-        hyperLinkText: { type: "string", default: "{{NAME}}", description: "What text the hyperlink should use. {{NAME}} will be replaced with the emoji/sticker name." }
+        enableStreamQualityBypass: { type: "boolean", default: true, description: "Stream in Nitro quality" },
+        useHyperLinks: { type: "boolean", default: true, description: "Send fake emojis as masked links" },
+        hyperLinkText: { type: "string", default: "{{NAME}}", description: "Link text, where {{NAME}} is the emoji's name" }
     },
     start(ctx) {
-        // emoji id -> { guildId, animated, available }, channel id -> guild id
+        // emoji id -> { guildId, animated, available, name }, channel id -> guild id
         const emojis = new Map();
         const channelGuild = new Map();
 
@@ -72,7 +69,7 @@ export default definePlugin({
         ctx.gateway.on("READY", followNitro);
         ctx.onSettingsChange(followNitro);
 
-        // Endcord's rule: without Nitro, only this server's still emojis; with it, any you may use here
+        // Endcord's rule. Without Nitro only this server's non-animated emojis are usable.
         const canUseEmote = (emoji, guildId) => {
             if (!emoji || !emoji.available) return false;
             if (realPremium() > 0) return true;
@@ -98,7 +95,7 @@ export default definePlugin({
             return { ...request, body: { ...request.body, content } };
         });
 
-        // Received: a message that is only fake emoji and sticker links (or any message, with compound sentences on)
+        // Received messages made only of fake emoji and sticker links, or any message with compound sentences on
         const transform = message => {
             if (typeof message?.content !== "string" || !message.content) return;
             const { transformEmojis, transformStickers, transformCompoundSentence } = ctx.settings;

@@ -1,5 +1,4 @@
-//! The engine's view of Phoenix: plugin files under Endcord's folder, the log, who is signed in, notifications and
-//! pets.
+//! The plugin engine's host on Phoenix: plugin files, the log, the signed-in user, notifications and pets.
 
 use std::collections::HashMap;
 use std::fs;
@@ -14,7 +13,7 @@ pub struct PhoenixHost {
     paths: Paths,
     log: Arc<Log>,
     me: RwLock<Option<String>>,
-    /// Each plugin's name, for its notifications' title
+    /// Plugin display names, used as notification titles
     names: RwLock<HashMap<String, String>>,
 }
 
@@ -23,7 +22,6 @@ impl PhoenixHost {
         Self { paths, log, me: RwLock::default(), names: RwLock::default() }
     }
 
-    /// The plugins' names, as they call themselves
     pub fn set_names(&self, names: impl IntoIterator<Item = (String, String)>) {
         *self.names.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = names.into_iter().collect();
     }
@@ -206,7 +204,6 @@ impl Host for PhoenixHost {
     }
 }
 
-/// Puts `text` on the clipboard as Unicode text
 #[cfg(windows)]
 fn copy_to_clipboard(text: &str) -> bool {
     use windows_sys::Win32::Foundation::GlobalFree;

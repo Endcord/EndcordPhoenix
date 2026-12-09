@@ -1,12 +1,10 @@
-// KeywordNotify: Endcord's KeywordNotify on Phoenix. A message that matches one of your keywords or expressions (in its
-// text or its previews) sends you a Windows notification, and is kept in a log of the last ones. Bots are ignored unless
-// you say otherwise; the lists narrow it to some servers, channels or people, or leave them out.
+// Matches a message's text and its previews' titles and descriptions. A user on the whitelist counts even as a bot.
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export default definePlugin({
     name: "KeywordNotify",
-    description: "Sends a notification if a given message matches certain keywords or regexes",
+    description: "Notifies you when a message matches your keywords or regexes",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
@@ -16,9 +14,9 @@ export default definePlugin({
         regex: { type: "boolean", default: false, description: "Read each one as a regular expression" },
         caseSensitive: { type: "boolean", default: false, description: "Case sensitive" },
         ignoreBots: { type: "boolean", default: true, description: "Ignore messages from bots" },
-        whitelist: { type: "string", default: "", description: "Only in these servers, channels or from these users (ids, comma separated)" },
-        blacklist: { type: "string", default: "", description: "Never in these servers, channels or from these users (ids, comma separated)" },
-        amountToKeep: { type: "number", default: 50, min: 1, max: 1000, description: "Amount of messages to keep in the log" }
+        whitelist: { type: "string", default: "", description: "Only in these servers, channels or from these users (IDs, comma separated)" },
+        blacklist: { type: "string", default: "", description: "Never in these servers, channels or from these users (IDs, comma separated)" },
+        amountToKeep: { type: "number", default: 50, min: 1, max: 1000, description: "Messages to keep in the log" }
     },
     actions: {
         copy: { label: "Copy log", description: "Copy the messages that matched" },
@@ -93,7 +91,7 @@ export default definePlugin({
         });
         ctx.ui.onAction("clear", () => {
             ctx.storage.delete("log");
-            ctx.ui.toast("The log is empty");
+            ctx.ui.toast("Log cleared");
         });
     }
 });

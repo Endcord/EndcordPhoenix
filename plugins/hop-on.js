@@ -1,12 +1,10 @@
-// HopOn: Endcord's HopOn on Phoenix. When a message in the channel you last typed in matches your expression, the
-// address you set opens (a game launcher's link by default), at most once a minute. Not for your own messages or people
-// you blocked.
+// Watches the channel you last typed in. Your own messages and people you blocked don't count.
 
 const COOLDOWN_MS = 60000;
 
 export default definePlugin({
     name: "HopOn",
-    description: "Hop on! Opens a configurable URL when a message matches a custom regex in the current channel.",
+    description: "Opens a link, Fortnite by default, when a message in your channel matches a regex",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",

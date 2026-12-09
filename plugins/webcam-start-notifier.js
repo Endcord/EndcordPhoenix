@@ -1,6 +1,3 @@
-// WebcamStartNotifier: Endcord's WebcamStartNotifier on Phoenix. A chime when someone in your voice channel turns their
-// camera on, another when they turn it off, the same sounds Endcord plays.
-
 const START = "https://raw.githubusercontent.com/redbaron2k7/videoStartNotifier/117738bff76699a89531a067e321b6406bffbc88/start.mp3";
 const STOP = "https://raw.githubusercontent.com/redbaron2k7/videoStartNotifier/117738bff76699a89531a067e321b6406bffbc88/stop.mp3";
 
@@ -16,8 +13,7 @@ export default definePlugin({
         playInServer: { type: "boolean", default: true, description: "Play notification sound in server voice channels" }
     },
     start(ctx) {
-        // Each user's camera as last seen: from the voice states Discord sends with the servers, then from each change, so
-        // the first camera turned on after you join is heard too. Your own changes (muting) leave them alone.
+        // user -> camera on, seeded from the servers' voice states so the first camera turned on after you join is heard
         const video = new Map();
         let myChannel = null;
         let myGuild = null;

@@ -1,5 +1,3 @@
-// GoogleThat: Endcord's GoogleThat on Phoenix. Typed as a message, "/googlethat …" is sent as what the command makes of it (Phoenix's own command list doesn't take Endcord's, so the command is read from the message as you send it).
-
 const ENGINES = {
     Google: "https://www.google.com/search?q=",
     Bing: "https://www.bing.com/search?q=",
@@ -15,21 +13,21 @@ const ENGINES = {
 
 export default definePlugin({
     name: "GoogleThat",
-    description: "Adds a command to send a internet search link",
+    description: "/googlethat sends a search link for your query",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Commands", "Utility"],
     settings: {
-        hyperlink: { type: "boolean", default: false, description: "If the sent link should hyperlink with the query as the label" },
-        embed: { type: "boolean", default: true, description: "If the sent link should render an embed" },
-        defaultEngine: { type: "select", default: "Google", description: "The search engine to use", options: Object.keys(ENGINES).map(key => ({ label: key, value: key })) },
-        customEngineURL: { type: "string", default: "", description: "The URL of the Engine you wish to use" }
+        hyperlink: { type: "boolean", default: false, description: "Send a masked link with the query as its text" },
+        embed: { type: "boolean", default: true, description: "Show the link's preview" },
+        defaultEngine: { type: "select", default: "Google", description: "Search engine", options: Object.keys(ENGINES).map(key => ({ label: key, value: key })) },
+        customEngineURL: { type: "string", default: "", description: "Custom search URL to use instead (the query goes at the end)" }
     },
     start(ctx) {
         ctx.commands.register({
             name: "googlethat",
-            description: "send a search engine link",
+            description: "Send a search link",
             options: [{ name: "input", description: "The search query", type: "string", required: true }],
             execute: args => {
                 const s = ctx.settings;

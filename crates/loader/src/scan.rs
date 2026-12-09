@@ -1,9 +1,6 @@
-//! Finding the functions the loader hooks, in the Discord image as it sits in memory.
-//!
-//! The manifest is resolved once per Discord build. The answer is cached under the build's fingerprint with the first
-//! bytes of each function, so the next start of the same build skips the scan, and a cache that doesn't match what is
-//! in memory is ignored rather than trusted. Gate locators are optional: a build where one misses still runs the plugin
-//! engine, and only that gate patch stays off.
+//! Finds the functions the loader hooks in Discord's in-memory image. Results are cached per build fingerprint with each
+//! function's first bytes, and a cache that doesn't match memory is ignored. Gate locators are optional: a build where
+//! one misses still runs the plugin engine, and only that gate patch stays off.
 
 use std::fs;
 use std::path::Path;
@@ -15,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MANIFEST: &str = include_str!("../../../manifests/phoenix.json");
 
-/// How many bytes of each function the cache keeps to check it against memory
+/// Bytes per function kept in the cache to check against memory
 const HEAD: usize = 32;
 
 /// A manifest name and the function it resolved to
@@ -82,8 +79,7 @@ fn read_cached(entries: Vec<CachedFunction>, image: &Image<'_>) -> Option<NamedF
         .into_iter()
         .map(|entry| {
             let head = image.read(entry.begin, HEAD)?;
-            // Whether the bounds come from the exception table is asked again: they were only guessed if it doesn't list
-            // a function starting there
+            // The bounds were guessed unless the exception table lists a function starting here
             let guessed = image.function_containing(entry.begin).is_none_or(|function| function.guessed || function.begin != entry.begin);
             (hex(head) == entry.head).then_some((entry.name, Function { begin: entry.begin, end: entry.end, guessed }))
         })
@@ -171,8 +167,7 @@ fn missing(name: &str, why: &str) -> LocatorStatus {
     LocatorStatus { name: name.into(), found: None, problem: Some(why.into()) }
 }
 
-/// The image's xref index and `&str` table, built the first time something needs them. A start where the sidebar map
-/// comes from its cache never builds it.
+/// The image's xref index and `&str` table, built on first use. Never built when the sidebar map comes from cache.
 pub struct LazyIndex<'i, 'a> {
     image: &'i Image<'a>,
     cell: std::sync::OnceLock<(XrefIndex, Vec<endcord_sigscan::StrRef>)>,

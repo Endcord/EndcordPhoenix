@@ -1,21 +1,15 @@
-//! Pictures a plugin chooses, shown where Discord draws an avatar, a banner or a badge (`ui.image`).
-//!
-//! Phoenix builds those addresses itself from a hash (`…/avatars/{user}/{hash}.png`, `…/badge-icons/{hash}.png`), so a
-//! plugin gets a stand-in hash for its picture: hex, starting with [`MARK`], derived from the address and at least as
-//! long as it. The plugin puts it where the hash goes (an avatar override, a badge's icon); Phoenix builds its address
-//! around it and hands that to its media loader, whose entry is hooked: an address holding a stand-in gets the picture's
-//! own address written over it, in the same buffer (the stand-in makes the buffer long enough), so nothing is allocated
-//! or freed on Discord's heap.
+//! `ui.image`: plugin pictures where Discord draws an avatar, banner or badge. Phoenix builds those URLs from a hash
+//! (`…/avatars/{user}/{hash}.png`), so a plugin gets a hex stand-in hash at least as long as its picture's URL. The hooked
+//! media loader writes the real URL over a URL holding a stand-in, in the same buffer, so Discord's heap is never touched.
 
 use std::collections::HashMap;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// What every stand-in starts with: hex, so it reads as a hash, and longer than Discord's own 32-digit ones
+/// Every stand-in starts with this. Hex, so it still reads as a hash.
 pub const MARK: &str = "ecec";
-/// The shortest stand-in, longer than any hash Discord makes (32 digits, or "a_" and 32)
+/// Longer than any Discord hash (32 digits, or "a_" and 32)
 const SHORTEST: usize = 40;
-/// The longest address a picture may have
 const LONGEST: usize = 1000;
 
 struct Picture {
@@ -24,7 +18,7 @@ struct Picture {
 }
 
 static PICTURES: RwLock<Option<HashMap<String, Picture>>> = RwLock::new(None);
-/// Whether any picture is registered: the hook's fast way out
+/// Lets the hook return early when nothing is registered
 static ANY: AtomicBool = AtomicBool::new(false);
 
 pub fn any() -> bool {
@@ -35,7 +29,7 @@ fn fnv(seed: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(seed, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
 }
 
-/// The stand-in hash for an address: the same address always gets the same one
+/// The same URL always gets the same stand-in
 pub fn key_for(url: &str) -> String {
     let length = url.len().max(SHORTEST);
     let mut key = String::from(MARK);
@@ -48,14 +42,14 @@ pub fn key_for(url: &str) -> String {
     key
 }
 
-/// An address a picture may come from: https, plain ASCII, no spaces, quotes or control characters
+/// https, plain ASCII, no spaces, quotes or control characters
 fn acceptable(url: &str) -> bool {
     url.len() <= LONGEST
         && url.strip_prefix("https://").is_some_and(|rest| rest.split('/').next().is_some_and(|host| !host.is_empty() && !host.contains('@')))
         && url.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`'))
 }
 
-/// Registers `url` for `plugin`; the stand-in hash to use for it, or None for an address that can't be a picture
+/// Returns the stand-in hash for `url`, or None if the URL isn't acceptable
 pub fn add(plugin: &str, url: &str) -> Option<String> {
     if !acceptable(url) {
         return None;
@@ -70,7 +64,7 @@ pub fn add(plugin: &str, url: &str) -> Option<String> {
     Some(key)
 }
 
-/// Forgets every picture `plugin` registered (it stopped)
+/// Called when `plugin` stops
 pub fn release(plugin: &str) {
     let mut pictures = PICTURES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(map) = pictures.as_mut() else { return };
@@ -81,12 +75,12 @@ pub fn release(plugin: &str) {
     ANY.store(!map.is_empty(), Ordering::Relaxed);
 }
 
-/// The picture an address Phoenix built stands for, if it holds a stand-in
+/// The real URL behind a Phoenix-built URL that holds a stand-in
 pub fn target(url: &[u8]) -> Option<String> {
     let mark = MARK.as_bytes();
     let pictures = PICTURES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     let map = pictures.as_ref()?;
-    // A stand-in starts where a hex run does; a real hash can hold the mark too, so each place it shows is tried
+    // A stand-in starts a hex run. A real hash can contain the mark too, so every match is tried.
     let starts = (0..url.len().saturating_sub(mark.len() - 1)).filter(|&at| url[at..].starts_with(mark) && (at == 0 || !url[at - 1].is_ascii_hexdigit()));
     starts.into_iter().find_map(|start| {
         let run = url[start..].iter().take_while(|byte| byte.is_ascii_hexdigit()).count();
@@ -95,11 +89,11 @@ pub fn target(url: &[u8]) -> Option<String> {
     })
 }
 
-/// Writes the picture's address over the `String` at `field` (capacity, pointer, length) when it holds a stand-in and
-/// the picture's address fits in its buffer. Returns whether it did.
+/// Overwrites the `String` at `field` (capacity, pointer, length) with the real URL if it holds a stand-in and the URL
+/// fits. Returns whether it did.
 ///
 /// # Safety
-/// `field` is a `String` Discord's media loader owns and nothing else is using for the call.
+/// `field` is a `String` owned by Discord's media loader and not used elsewhere during the call.
 pub unsafe fn rewrite_in_place(field: usize) -> bool {
     if !unsafe { crate::settings::readable(field, 24) } {
         return false;

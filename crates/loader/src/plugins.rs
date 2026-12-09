@@ -1,5 +1,5 @@
-//! Keeps the engine in step with Endcord's folder: loads every plugin, runs the ones the config turns on, and applies
-//! changes while Discord runs — a plugin switched on or off, a setting changed, a plugin file edited or added.
+//! Keeps the engine in step with Endcord's folder. Loads every plugin, runs the enabled ones, and picks up toggles,
+//! setting changes and edited or added plugin files while Discord runs.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
@@ -16,13 +16,12 @@ struct Known {
     hash: u64,
     name: String,
     description: String,
-    /// The settings schema the plugin declared
     schema: Value,
     /// The plugin's own buttons
     actions: Value,
     /// `popular`, `new`, …
     tags: Vec<String>,
-    /// It shows fully only after Discord restarts
+    /// Takes full effect only after Discord restarts
     restart: bool,
     loaded: bool,
     running: bool,
@@ -49,14 +48,14 @@ fn values(text: Option<&str>) -> Map<String, Value> {
     text.and_then(object).unwrap_or_default()
 }
 
-/// A settings file's text as its values; None when it isn't a JSON object (a byte-order mark first is fine)
+/// None unless the text is a JSON object. A leading byte-order mark is fine.
 fn object(text: &str) -> Option<Map<String, Value>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     serde_json::from_str::<Value>(text).ok().and_then(|value| value.as_object().cloned())
 }
 
-/// Hands a plugin the settings in its file that it doesn't have yet. A setting left out of the file (Reset) goes back
-/// to its default; one equal to what the plugin has (or to its default, never set) is skipped.
+/// Sends a plugin the settings from its file that it doesn't have yet. A setting missing from the file (Reset) goes back
+/// to its default. One equal to the current value, or to the default if never set, is skipped.
 fn apply_settings(id: &str, known: &mut Known, fresh: Map<String, Value>, engine: &EngineThread, log: &Log) {
     let default_of = |schema: &Value, key: &str| schema.get(key).and_then(|setting| setting.get("default")).cloned();
     let dropped: Vec<String> = known.applied.keys().filter(|key| !fresh.contains_key(*key)).cloned().collect();
@@ -96,7 +95,7 @@ impl Plugins {
 
         let gone: Vec<String> = self.known.keys().filter(|id| !sources.iter().any(|(source_id, _, _)| source_id == *id)).cloned().collect();
         for id in gone {
-            // Unloaded even when it didn't seem loaded: a load that ran past its wait may still have gone in
+            // Unload even if it didn't seem loaded, since a load that timed out may still have landed
             if self.known.remove(&id).is_some() {
                 _ = engine.unload(id.clone());
                 log.info(&format!("{id} was removed"));
@@ -108,8 +107,7 @@ impl Plugins {
             let source_hash = hash(source);
             if self.known.get(id).is_none_or(|known| known.hash != source_hash) {
                 if let Some(known) = self.known.get(id) {
-                    // Even one that didn't seem loaded: a load that ran past its wait may still have gone in, and the
-                    // engine would refuse this one as already loaded
+                    // A load that timed out may still have landed, and the engine would refuse this one as a duplicate
                     _ = engine.unload(id.clone());
                     if known.loaded {
                         log.info(&format!("{id} changed on disk, reloading"));
@@ -173,7 +171,7 @@ impl Plugins {
                 }
                 changed = true;
             } else if !wanted && (known.running || known.error.is_some()) {
-                // A start that failed may only have run past its wait, and be running in the engine after all
+                // A start that timed out may be running after all
                 if let Err(error) = engine.stop(id.clone()) {
                     log.warn(&format!("{id} stopped with an error: {error}"));
                 }
@@ -187,8 +185,7 @@ impl Plugins {
 
             let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
             if settings_text != known.settings_text {
-                // No file: every setting at its default. A file that doesn't read is left alone, rather than every
-                // setting reset (and the file written over with the defaults by the plugin)
+                // No file means defaults. An unreadable file is left alone, or the plugin would overwrite it with defaults.
                 let fresh = match settings_text.as_deref() {
                     None => Some(Map::new()),
                     Some(text) => object(text),
@@ -200,25 +197,24 @@ impl Plugins {
                     }
                     None => log.warn(&format!("{id}: its settings file doesn't read as JSON, so its settings stay as they are")),
                 }
-                // Compared with what was read, not with what the plugin writes back: the plugin's write comes as news
-                // next time, and finds every value already applied, while a change made in between is still seen
+                // Track what was read, not what the plugin writes back. Its write-back then finds every value already
+                // applied, and a change made in between is still seen.
                 known.settings_text = settings_text;
             }
         }
         changed
     }
 
-    /// Makes the next [`Plugins::sync`] load every plugin again from its file, and start again the ones that are on
-    /// The plugins started since this was last asked
     pub fn take_started(&mut self) -> Vec<String> {
         std::mem::take(&mut self.started)
     }
 
-    /// Each plugin's name as it calls itself
+    /// (id, display name)
     pub fn names(&self) -> Vec<(String, String)> {
         self.known.iter().map(|(id, known)| (id.clone(), known.name.clone())).collect()
     }
 
+    /// Makes the next [`Plugins::sync`] reload every plugin from its file and restart the enabled ones
     pub fn forget(&mut self) {
         for known in self.known.values_mut() {
             known.hash = 0;

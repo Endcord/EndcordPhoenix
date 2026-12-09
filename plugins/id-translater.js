@@ -1,10 +1,8 @@
-// ID Translater: Endcord's ID Translater on Phoenix. Bare Discord ids in messages you receive become mentions of the
-// user, channel or role they are (as far as Discord has told this session), or with the option on, links to the
-// message. Messages that already mention someone are left as they are.
+// Only IDs this session has seen from Discord become mentions. Messages that already have a mention are left alone.
 
 export default definePlugin({
     name: "ID Translater",
-    description: "Automatically translates Discord IDs to clickable @ mentions or # references",
+    description: "Turns Discord IDs in messages into clickable mentions",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
@@ -14,7 +12,7 @@ export default definePlugin({
         translateChannelIds: { type: "boolean", default: true, description: "Convert channel IDs to clickable # references" },
         translateRoleIds: { type: "boolean", default: true, description: "Convert role IDs to clickable @& mentions" },
         translateMessageIds: { type: "boolean", default: false, description: "Convert message IDs to clickable links" },
-        translateOwnMessages: { type: "boolean", default: false, description: "Translate IDs in your own sent messages" },
+        translateOwnMessages: { type: "boolean", default: false, description: "Also translate IDs in your own messages" },
         minIdLength: { type: "number", default: 17, min: 1, max: 30, description: "Minimum ID length to convert (Discord: 17-19 digits)" },
         maxIdLength: { type: "number", default: 19, min: 1, max: 30, description: "Maximum ID length to convert" }
     },
@@ -57,7 +55,7 @@ export default definePlugin({
         const translate = (content, channelId) => {
             const s = ctx.settings;
             if (!s.translateUserIds && !s.translateChannelIds && !s.translateRoleIds && !s.translateMessageIds) return content;
-            // Each setting is checked on its own, so the two may come the wrong way round
+            // The two are separate settings, so they can be swapped
             const shortest = Math.max(1, Math.floor(Math.min(s.minIdLength, s.maxIdLength)));
             const longest = Math.max(shortest, Math.floor(Math.max(s.minIdLength, s.maxIdLength)));
             const regex = new RegExp(`\\b\\d{${shortest},${longest}}\\b`, "g");

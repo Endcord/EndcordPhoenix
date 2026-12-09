@@ -1,24 +1,16 @@
-// Message Logger: a message someone deletes stays where it was, in red (Endcord's "Red text": Phoenix colours an ansi
-// code block) and marked "(deleted)", and an edited message keeps what it said before above it, each earlier version
-// marked "(edited)". Everyone's messages, your own included. Discord draws the messages, so the marks are part of the
-// message. It knows the messages that arrived while Discord was open; older history loaded later isn't known to it.
-//
-// Your own messages: Phoenix takes a message you delete off the screen itself, before Discord says it was deleted, so
-// yours come back as a message again rather than as a change to one. What your own edited messages said before goes
-// in a small card under them instead of in their text, which Discord would put in the edit box the next time you edit.
+// The marks are written into the message text, since Phoenix draws messages itself. Only messages that arrived while
+// Discord was open are known. Phoenix removes your own deleted messages before the event comes, so those are sent back
+// as new messages, and your own edit history goes in a card so it stays out of the edit box.
 
-/** Messages kept in memory, to know what a deleted message said */
 const REMEMBER = 5000;
-/** Deleted messages kept in the plugin's storage */
 const LOGGED = 200;
-/** Earlier versions kept per message */
 const VERSIONS = 10;
-/** Discord's flag for a message only you can see, which it removes itself */
+// messages only you can see, which Discord removes by itself
 const EPHEMERAL = 64;
 
 export default definePlugin({
     name: "Message Logger",
-    description: "Keeps deleted messages on screen and shows what edited messages said before.",
+    description: "Keeps deleted messages on screen and shows what edited messages said before",
     authors: [{ name: "Endcord" }],
     version: "2.0.0",
     category: "messages",
@@ -28,7 +20,7 @@ export default definePlugin({
         deleteStyle: {
             type: "select",
             default: "text",
-            description: "The style of deleted messages",
+            description: "How deleted messages look",
             options: [
                 { label: "Red text", value: "text" },
                 { label: "Marked", value: "label" },
@@ -40,14 +32,14 @@ export default definePlugin({
         ignoreSelf: { type: "boolean", default: false, description: "Ignore your own messages" },
         ignoreUsers: { type: "string", default: "", description: "Comma-separated list of user IDs to ignore" },
         ignoreChannels: { type: "string", default: "", description: "Comma-separated list of channel IDs to ignore" },
-        ignoreGuilds: { type: "string", default: "", description: "Comma-separated list of guild IDs to ignore" }
+        ignoreGuilds: { type: "string", default: "", description: "Comma-separated list of server IDs to ignore" }
     },
     start(ctx) {
-        // id -> the message as Discord last sent it, never with our marks in it
+        // id -> message as Discord last sent it, without our marks
         const messages = new Map();
-        // id -> what it said before, oldest first
+        // id -> earlier texts, oldest first
         const versions = new Map();
-        // thread id -> the channel it is in, so ignoring a channel ignores its threads too
+        // thread id -> parent channel, so ignoring a channel covers its threads
         const parents = new Map();
         let me = null;
 
@@ -64,7 +56,7 @@ export default definePlugin({
             me ??= ctx.discord.me();
             return Boolean(me && message?.author?.id === me.id);
         };
-        // The lists are read as Endcord reads them: an id anywhere in the text counts
+        // an id anywhere in the list text counts, as in Endcord
         const listed = (list, id) => Boolean(id) && list.includes(id);
         const ignored = message => {
             if (!message?.author) return true;
@@ -79,14 +71,14 @@ export default definePlugin({
         };
 
         const oneLine = text => (text ?? "").split("\n").map(line => line.trim()).filter(Boolean).join(" ").slice(0, 400);
-        // Earlier versions over the text, small and grey like Discord's own "(edited)"
+        // earlier versions above the text, as small subtext
         const withVersions = (id, text) => {
             const earlier = (versions.get(id) ?? []).map(oneLine).filter(Boolean).map(old => `-# ${old} (edited)`);
             return [...earlier, text].filter(Boolean).join("\n");
         };
-        // Each line struck through; a message with a code block stays as it is, since the marks would break it
+        // a message with a code block is left alone, the marks would break it
         const crossed = text => (text.includes("```") ? text : text.split("\n").map(line => (line.trim() ? `~~${line}~~` : line)).join("\n"));
-        // Red: the text in an ansi code block, every line in red. A fence inside it would end the block, so it is broken up
+        // "Red text" is an ansi code block. A fence inside would end the block, so it gets zero-width spaces.
         const RED = "\u001b[0;31m";
         const red = text => {
             const lines = text.replace(/```/g, "`\u200b`\u200b`").replace(/\u001b/g, "").split("\n");
@@ -99,7 +91,7 @@ export default definePlugin({
             return red(text);
         };
         const deleted = message => ({ ...message, content: [withVersions(message.id, styled(message.content)), "-# (deleted)"].filter(Boolean).join("\n") });
-        // Your own edited message's earlier versions, in a small card under it: the text stays yours to edit
+        // your own history goes in a card, since Discord puts your message's text in the edit box
         const historyCard = id => ({
             type: "rich",
             color: 0x80848e,
@@ -107,7 +99,7 @@ export default definePlugin({
             footer: { text: "Message Logger" }
         });
         const withHistoryCard = (id, embeds) => [...(embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger"), historyCard(id)];
-        // Written once per event, however many messages it deleted
+        // one storage write per event, however many messages it deleted
         const log = gone => {
             const kept = ctx.storage.get("deleted") ?? [];
             for (const message of gone) {
@@ -123,8 +115,8 @@ export default definePlugin({
             }
             ctx.storage.set("deleted", kept.slice(-LOGGED));
         };
-        // A deleted message as it goes on. Phoenix already took your own off the screen: it comes back as a message,
-        // without the nonce that would tie it to one being sent
+        // Phoenix already removed your own, so it comes back as a new message, without the nonce that would tie it to a
+        // pending send
         const comeBack = message => {
             if (mine(message)) {
                 const { nonce: _nonce, ...kept } = deleted(message);
@@ -133,8 +125,7 @@ export default definePlugin({
             return ctx.gateway.retype("MESSAGE_UPDATE", deleted(message));
         };
 
-        // Remembered where edits are compared, among the intercepts: plugins after this one change both alike, so a
-        // message they changed doesn't read as edited
+        // Cached in an intercept, the same stage edits are compared at, so later plugins' changes don't look like edits
         ctx.gateway.intercept("MESSAGE_CREATE", message => {
             remember(message);
         });
@@ -159,10 +150,10 @@ export default definePlugin({
             }
             if (!versions.has(update.id)) return;
             if (mine(before)) {
-                // An update without the embeds would leave Discord's as they were; the card goes with the ones it had
+                // an update without embeds keeps the old ones, so the card goes with those
                 return { ...update, embeds: withHistoryCard(update.id, update.embeds ?? before.embeds) };
             }
-            // An update that carries the text (an edit, or an embed arriving) would put the plain text back
+            // an update with content (an edit, or an embed arriving) would put the plain text back
             if (update.content === undefined) return;
             return { ...update, content: withVersions(update.id, update.content) };
         });
@@ -181,7 +172,7 @@ export default definePlugin({
             if (!kept.length) return;
             log(kept.map(id => messages.get(id)));
             const rest = bulk.ids.filter(id => !kept.includes(id));
-            // One event goes on per event that came: a lone message is marked like any other; several stay as they were
+            // One event in gives one event out, so only a lone message can be marked. Several are just kept.
             if (!rest.length && kept.length === 1) return comeBack(messages.get(kept[0]));
             return rest.length ? { ...bulk, ids: rest } : null;
         });

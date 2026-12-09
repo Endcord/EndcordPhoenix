@@ -1,5 +1,5 @@
-//! The loader's log file. Lines are `time [source] LEVEL message`. The loader itself never writes what people say:
-//! event names and counts, never payloads. A plugin's own log lines are its author's responsibility.
+//! The loader's log file, lines of `time [source] LEVEL message`.
+//! The loader logs event names and counts, never payloads. What a plugin logs is up to its author.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use endcord_runtime::Level;
 
-/// Past this, the log moves to `endcord.old.log` when Discord next starts
+/// Past this size the log moves to `endcord.old.log` at the next start
 const ROTATE_AT: u64 = 2 << 20;
 
 pub struct Log {

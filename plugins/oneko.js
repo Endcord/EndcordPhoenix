@@ -1,12 +1,8 @@
-// oneko: the Endcord panda follows your mouse; a cat and a puppy can join it from the settings. Endcord's oneko, on
-// Phoenix: each pet is drawn over Discord's window by the loader (ui.pet), moving as it does in Endcord, ten times a
-// second, only while the pointer is over Discord, and not while Discord is minimised or in the tray.
-//
-// The cat is oneko.js's (github.com/adryd325/oneko.js): its sprite sheet is fetched once, from the commit Endcord uses.
-// Offline, there is no cat that time, but the panda and the puppy still show; turning the cat off and on tries again.
-// The panda follows the puppy (or the cat, or your mouse) and the puppy follows the cat (or your mouse).
+// The loader draws the pets over Discord's window (ui.pet), ten times a second while the pointer is over it. The cat's
+// sprite sheet is fetched once from oneko.js (github.com/adryd325/oneko.js) at the commit Endcord uses. If that fails,
+// turning the cat off and on tries again.
 
-// The panda from Endcord's logo. Follows the puppy, and falls asleep first
+// the panda from Endcord's logo
 const PANDA = {
     palette: {
         o: "#0e1220",
@@ -110,7 +106,6 @@ const PANDA = {
     }
 };
 
-// A puppy that trots after the cat
 const PUPPY = {
     palette: {
         o: "#3a2414",
@@ -223,13 +218,12 @@ const PETS = {
 
 export default definePlugin({
     name: "oneko",
-    description: "The Endcord panda follows your mouse. A cat and a puppy can join it from the settings",
+    description: "The Endcord panda follows your mouse. A cat and a puppy can join it from the settings.",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "utility",
     tags: ["popular", "Fun", "Appearance"],
     settings: {
-        // Only the panda is on by default; the cat and the puppy are opt-in
         cat: { type: "boolean", default: false, description: "The cat follows your mouse" },
         puppy: { type: "boolean", default: false, description: "A puppy follows the cat, or your mouse when the cat is off" },
         panda: { type: "boolean", default: true, description: "The Endcord panda follows your mouse, or the others when they're on, and naps whenever it can" }

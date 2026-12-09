@@ -1,7 +1,5 @@
-// FakeProfileThemes: Endcord's FakeProfileThemes on Phoenix. Profile theme colours hidden in a bio as invisible "3y3"
-// text show as that profile's theme, as they do for everyone with the plugin. To set yours: put your two colours below,
-// press "Copy 3y3", and paste the invisible text anywhere in your bio. (Endcord has colour pickers and a preview; here the
-// colours are typed as #rrggbb.)
+// Theme colours hidden in a bio as invisible "3y3" text show as that profile's theme. Endcord's colour pickers and
+// preview aren't ported, so the colours are typed.
 
 function encode(primary, accent) {
     const message = `[#${primary.toString(16).padStart(6, "0")},#${accent.toString(16).padStart(6, "0")}]`;
@@ -13,7 +11,7 @@ function encode(primary, accent) {
     return ` ${encoded}`;
 }
 
-// The hidden "[#rrggbb,#rrggbb]", each character moved up to the tag block
+// "[#rrggbb,#rrggbb]" shifted into the Unicode tag block (U+E0000)
 const HIDDEN = (() => {
     const tag = code => String.fromCodePoint(0xe0000 + code);
     const hex = `[${tag(0x61)}-${tag(0x66)}${tag(0x41)}-${tag(0x46)}${tag(0x30)}-${tag(0x39)}]{1,6}`;
@@ -38,25 +36,25 @@ const colour = text => {
 
 export default definePlugin({
     name: "FakeProfileThemes",
-    description: "Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding",
+    description: "Profile theme colors without Nitro, hidden in your bio as invisible text",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "appearance",
-    tags: ["Appearance", "Customisation"],
-    // What it changes comes with users and profiles as Discord loads them: ones already loaded change after a restart
+    tags: ["Appearance", "Customization"],
+    // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
     settings: {
         nitroFirst: {
             type: "select",
             default: true,
-            description: "Default color source if both are present",
+            description: "Colors to show when a profile has both",
             options: [{ label: "Nitro colors", value: true }, { label: "Fake colors", value: false }]
         },
-        primary: { type: "string", default: "#000000", description: "Primary colour, for Copy 3y3" },
-        accent: { type: "string", default: "#000000", description: "Accent colour, for Copy 3y3" }
+        primary: { type: "string", default: "#000000", description: "Primary color for Copy 3y3, as #rrggbb" },
+        accent: { type: "string", default: "#000000", description: "Accent color for Copy 3y3, as #rrggbb" }
     },
     actions: {
-        copy: { label: "Copy 3y3", description: "Copy your colours as invisible text to paste in your bio" }
+        copy: { label: "Copy 3y3", description: "Copy your colors as invisible text to paste anywhere in your bio" }
     },
     start(ctx) {
         ctx.http.onResponse({ method: "GET", path: "/users/:id/profile" }, response => {
@@ -73,11 +71,11 @@ export default definePlugin({
             const primary = colour(ctx.settings.primary);
             const accent = colour(ctx.settings.accent);
             if (primary === null || accent === null) {
-                ctx.ui.toast("Write both colours as #rrggbb first.");
+                ctx.ui.toast("Write both colors as #rrggbb first.");
                 return;
             }
             ctx.ui.copy(encode(primary, accent));
-            ctx.ui.toast("Copied: paste it anywhere in your bio.");
+            ctx.ui.toast("Copied. Paste it anywhere in your bio.");
         });
     }
 });

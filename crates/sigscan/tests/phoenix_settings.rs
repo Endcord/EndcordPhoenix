@@ -1,10 +1,6 @@
-//! Real-build check for `manifests/phoenix-settings.json`: every settings locator must resolve to exactly the function it
-//! was measured at on the installed Phoenix build. The build isn't in CI, so the test is ignored by default:
-//!
-//! `cargo test -p endcord-sigscan --test phoenix_settings -- --ignored`
-//!
-//! `ENDCORD_PHOENIX_EXE` points it at another Discord.exe; the default is the usual Phoenix install. A build that
-//! doesn't match these ranges fails here on purpose: the locators are per build, and the page must turn itself off then.
+//! Every locator in `manifests/phoenix-settings.json` must resolve to the function measured on the installed Phoenix
+//! build. Ignored by default since CI has no build: `cargo test -p endcord-sigscan --test phoenix_settings -- --ignored`,
+//! with `ENDCORD_PHOENIX_EXE` for another Discord.exe. Another build fails on purpose, since locators are per build.
 #![cfg(windows)]
 
 use endcord_sigscan::{Image, Layout, Manifest, Outcome, XrefIndex};

@@ -1,21 +1,6 @@
-//! Endcord's pages drawn inside Discord's own settings view, with Discord's own components. This is Endcord's only
-//! settings screen (`ENDCORD_NATIVE_PAGE=0` turns it off). Written from reading the build's code, so it only turns on
-//! for the build its functions were measured on (`native_map`), after every one checks out; on any other build the
-//! rows open Endcord's folder instead.
-//!
-//! - **Opening.** A click on an Endcord row sets the selected section to 0 — a real section Discord draws as an empty
-//!   page and that no sidebar row uses, so a click on any real row afterwards is always a change — and marks our page
-//!   open. The sidebar's selected-section mapping is redirected so our row is the highlighted one while it is open, and
-//!   the label lookup answers section 0 with our title.
-//! - **Drawing.** While open, the section view draws [`endcord_common::page`]'s page the way Discord draws its own
-//!   settings: a header card (title, a line under it, buttons), then each section's small title over a card of items
-//!   with dividers between them. Items are Discord's settings switch rows, rows with a button at the end, and lines of
-//!   text. If anything isn't ready, Discord's own (empty) section 0 draws.
-//! - **Callbacks.** Each switch's change callback and each button's click callback is an `Rc<dyn Fn>` whose box is ours
-//!   and never freed (its count starts high), and whose vtable calls [`on_switch`] or [`on_button`]: the change is
-//!   written to the files the loader watches (or the folder opens, or Discord relaunches), and the settings view is
-//!   asked to redraw.
-//! - **Closing.** Any real section being loaded closes our page.
+//! Endcord's settings pages, drawn inside Discord's settings view with Discord's own components. Only enabled on the
+//! build `native_map` was measured on, after every builder checks out, and off with `ENDCORD_NATIVE_PAGE=0`. Elsewhere
+//! the rows open Endcord's folder.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -46,7 +31,7 @@ use crate::settings_map::SettingsMap;
 
 /// Set once every builder is found and checked
 static READY: AtomicBool = AtomicBool::new(false);
-/// The open entry plus one; 0 when none is open
+/// The open entry plus one, or 0
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 /// Our first sidebar id, so the highlight can name our row
 static FIRST_ID: AtomicU8 = AtomicU8::new(0);
@@ -77,9 +62,9 @@ static VIEW: Mutex<View> = Mutex::new(View {
     find: String::new(),
     finding: false,
 });
-/// `VIEW.searching`, readable without the lock: whether keys go into the search box
+/// Mirrors `VIEW.searching` without the lock
 static SEARCHING: AtomicBool = AtomicBool::new(false);
-/// The colour picker's eyedropper is out: the next left click in Discord picks the colour under the mouse
+/// The eyedropper is out, so the next left click in Discord picks the colour under the mouse
 static DROPPING: AtomicBool = AtomicBool::new(false);
 /// That click's button-up is held back too, so nothing under the mouse sees half a click
 static SWALLOW_UP: AtomicBool = AtomicBool::new(false);
@@ -89,10 +74,10 @@ static KEY_HOOK: AtomicUsize = AtomicUsize::new(0);
 static HIGH_SURROGATE: AtomicU32 = AtomicU32::new(0);
 /// Discord's `&mut App`, as last seen while drawing
 static APP: AtomicUsize = AtomicUsize::new(0);
-/// Set once the App was seen inside a `RefCell` borrowed for drawing: the borrow flag just before it read -1. Only then
-/// is that flag trusted to say when nobody holds the App, so a redraw can be asked for from a key.
+/// Set once the borrow flag just before the App read -1 while drawing, which shows the App sits in a `RefCell`. Only
+/// then is that flag trusted to say a key may ask for a redraw.
 static APP_CELL_SEEN: AtomicBool = AtomicBool::new(false);
-/// The most switches and buttons a page holds; each has its own callback box and element id
+/// Switches and buttons per page, each with its own callback box and element id
 const MAX_CONTROLS: usize = 1024;
 /// How long a built page is reused before the files are read again
 const REFRESH: Duration = Duration::from_millis(1500);
@@ -100,6 +85,10 @@ const REFRESH: Duration = Duration::from_millis(1500);
 const PAGE_GAP: f32 = 24.0;
 /// Space between a section's title and its card
 const SECTION_GAP: f32 = 8.0;
+/// The narrowest the header's title and subtitle get with buttons beside them
+const HEADER_TEXT_MIN: f32 = 200.0;
+/// The narrowest a row's label gets next to its button or drop-down (a popup leaves about 107 px beside a drop-down)
+const ROW_TEXT_MIN: f32 = 100.0;
 /// Space between the items in a card, either side of a divider
 const ITEM_GAP: f32 = 12.0;
 /// Space inside a card, on every side
@@ -113,7 +102,6 @@ const POPUP_WIDTH: f32 = 440.0;
 const POPUP_TOP: f32 = 44.0;
 /// A drop-down's width at the end of a row, as Endcord's own settings draw it
 const DROPDOWN_WIDTH: f32 = 285.0;
-/// A colour setting's field
 const COLOR_FIELD_WIDTH: f32 = 200.0;
 /// One cell of a colour picker's square, in pixels
 const PICKER_CELL: f32 = 12.0;
@@ -123,9 +111,9 @@ const PICKER_CELL: f32 = 12.0;
 struct Look {
     /// Discord's divider between each two items
     dividers: bool,
-    /// Between the items; 12 px when None
+    /// Between the items, 12 px when None
     gap: Option<f32>,
-    /// An equal share of its row (a grid cell); otherwise it stretches across its column
+    /// An equal share of its row (a grid cell), else it stretches across its column
     shared: bool,
     /// Shown faintly, behind a popup
     dim: bool,
@@ -144,8 +132,8 @@ struct Cached {
     catalog: Catalog,
 }
 
-/// `mutex`'s guard unless someone holds it; one a panic left poisoned is used as it is, since what it guards is plain
-/// data that is always whole (a poisoned lock read as busy left the page and the keyboard dead until Discord restarted)
+/// None while someone holds the lock. A poisoned lock is used as is, since it guards plain data. Treating it as busy left
+/// the page and keyboard dead until Discord restarted.
 fn take<T>(mutex: &'static Mutex<T>) -> Option<std::sync::MutexGuard<'static, T>> {
     match mutex.try_lock() {
         Ok(guard) => Some(guard),
@@ -154,7 +142,7 @@ fn take<T>(mutex: &'static Mutex<T>) -> Option<std::sync::MutexGuard<'static, T>
     }
 }
 
-/// The page is drawn from the files again next time; the last catalog is kept, for a moment the plugins are busy
+/// Rebuilds the page from the files next time. The last catalog is kept for when the plugins are busy.
 fn invalidate() {
     if let Some(mut cache) = take(&CACHE)
         && let Some(cached) = cache.as_mut()
@@ -175,7 +163,8 @@ struct Location {
 unsafe impl Sync for Location {}
 static LOCATION: Location = Location { file: b"endcord/native_page.rs".as_ptr(), length: 22, line: 1, column: 1 };
 
-/// The box an `Rc<dyn Fn>` points at: counts, then the value (the control's index)
+/// The box an `Rc<dyn Fn>` points at: counts, then the value (the control's index). Each switch and button callback
+/// gets one of ours, never freed because its counts start high, with a vtable calling [`on_switch`] or [`on_button`].
 #[repr(C)]
 struct RcBox {
     strong: usize,
@@ -255,7 +244,7 @@ impl<const N: usize> Buf<N> {
 /// A finished element, ready to be a child
 type Element = Box<Buf<ANY_SIZE>>;
 
-/// Finds and checks what drawing needs, and redirects the sidebar's highlight. Returns why not when something is off.
+/// Checks the builders and redirects the sidebar's highlight. Err says what is off.
 ///
 /// # Safety
 /// `image` must be Discord's live module, in init, before Discord's main thread runs.
@@ -342,12 +331,11 @@ pub fn ready() -> bool {
     READY.load(Ordering::Relaxed)
 }
 
-/// The open entry, if any
 pub fn open_entry() -> Option<usize> {
     OPEN.load(Ordering::Relaxed).checked_sub(1)
 }
 
-/// Opens entry `index` inside Discord. False when the page isn't ready, so the caller opens Endcord's folder instead.
+/// False when the page isn't ready, and the caller opens Endcord's folder instead
 pub fn open(index: usize) -> bool {
     if !ready() || index >= ENTRIES.len() {
         return false;
@@ -359,15 +347,15 @@ pub fn open(index: usize) -> bool {
     true
 }
 
-/// Closes our page; a real section was chosen
+/// Called when a real section is chosen
 pub fn close() {
     if OPEN.swap(0, Ordering::Relaxed) != 0 {
         stop_search(true);
     }
 }
 
-/// Keys stop going into the search box, a drop-down's search and the setting being typed into (which keeps what was
-/// typed), and the eyedropper is put away; `clear` empties the search box too
+/// Stops sending keys to the search box, a drop-down's search or the setting being typed into (which keeps its text),
+/// and puts the eyedropper away. `clear` also empties the search box.
 fn stop_search(clear: bool) {
     SEARCHING.store(false, Ordering::Relaxed);
     DROPPING.store(false, Ordering::Relaxed);
@@ -398,8 +386,8 @@ pub fn title() -> Option<&'static str> {
     open_entry().map(|index| ENTRIES[index].title)
 }
 
-/// Draws our page into the section view's output while one is open. None: Discord draws its own. `cx` is the view's
-/// `&mut Context<_>`: the app, then the entity's index and version.
+/// Draws our page into the section view's output while one is open, or None to let Discord draw its own. `cx` is the
+/// view's `&mut Context<_>`: the app, then the entity's index and version.
 ///
 /// # Safety
 /// `out` must be the section view's output slot, on Discord's UI thread inside its render.
@@ -456,8 +444,6 @@ fn current_page(index: usize) -> Option<Page> {
     Some(cache.as_ref()?.page.clone())
 }
 
-/// Writes `value` at `offset` in a style
-///
 /// # Safety
 /// `style` is a live `StyleRefinement` and `offset` one of `native_map::style`'s fields, of `T`'s size.
 unsafe fn set<T>(style: *mut u8, offset: usize, value: T) {
@@ -474,8 +460,6 @@ fn pixels(value: f32) -> u64 {
     u64::from(value.to_bits()) << 32
 }
 
-/// Gives a style padding on every side
-///
 /// # Safety
 /// As [`set`].
 unsafe fn pad(style: *mut u8, value: f32) {
@@ -494,6 +478,14 @@ unsafe fn share(style: *mut u8) {
         set(style, style::FLEX_SHRINK, some(1.0));
         set(style, style::FLEX_BASIS, style::RELATIVE_ZERO);
         set(style, style::MIN_WIDTH, 0u64);
+    }
+}
+
+/// [`share`], but never narrower than `min` pixels, so a long button next to it can't squeeze the text into a sliver
+unsafe fn share_at_least(style: *mut u8, min: f32) {
+    unsafe {
+        share(style);
+        set(style, style::MIN_WIDTH, pixels(min));
     }
 }
 
@@ -531,7 +523,7 @@ fn tone_color(tone: Tone) -> Option<[f32; 3]> {
 struct Ui<'b> {
     b: &'b Builders,
     next: usize,
-    /// Discord's `&mut App`, for the theme; 0 when it wasn't read
+    /// Discord's `&mut App`, for the theme, or 0 when it wasn't read
     app: usize,
 }
 
@@ -539,7 +531,7 @@ impl Ui<'_> {
     /// Builds `page` and writes it to `out` as one element
     ///
     /// # Safety
-    /// On Discord's UI thread, inside a render; `out` is a 0x20-byte element slot.
+    /// On Discord's UI thread inside a render, with `out` a 0x20-byte element slot.
     unsafe fn page(mut self, page: &Page, out: *mut u8) {
         unsafe {
             let mut root = self.column(PAGE_GAP);
@@ -558,12 +550,15 @@ impl Ui<'_> {
         }
     }
 
-    /// The card at the top: title, the lines under it and the buttons on the right, then the counts
+    /// The top card: title, the lines under it and its buttons, then the counts. One or two buttons sit on the right.
+    /// More go on their own line under the title, since a long row would crush it.
     unsafe fn header(&mut self, header: &Header) -> Element {
         unsafe {
-            let mut top = self.row(16.0, true);
+            let beside = !header.buttons.is_empty() && header.buttons.len() <= 2;
             let mut left = self.column(4.0);
-            share(self.style(&mut left));
+            if beside {
+                share_at_least(self.style(&mut left), HEADER_TEXT_MIN);
+            }
             self.push(&mut left, self.text(TEXT_TITLE, &header.title, Tone::Plain));
             if !header.subtitle.is_empty() {
                 self.push(&mut left, self.text(TEXT_SMALL, &header.subtitle, Tone::Muted));
@@ -572,12 +567,19 @@ impl Ui<'_> {
                 self.push(&mut left, self.text(TEXT_SMALL_STRONG, &status.text, status.tone));
             }
             let left = self.finish(&mut left);
-            self.push(&mut top, left);
-            if !header.buttons.is_empty() {
+            let mut children = Vec::new();
+            if beside {
+                let mut top = self.row(16.0, true);
+                self.push(&mut top, left);
                 let buttons = self.buttons(&header.buttons, false);
                 self.push(&mut top, buttons);
+                children.push(self.finish(&mut top));
+            } else {
+                children.push(left);
+                if !header.buttons.is_empty() {
+                    children.push(self.buttons(&header.buttons, true));
+                }
             }
-            let mut children = vec![self.finish(&mut top)];
             if !header.filters.is_empty() {
                 children.push(self.buttons(&header.filters, true));
             }
@@ -585,7 +587,7 @@ impl Ui<'_> {
         }
     }
 
-    /// A row of buttons that keeps its width; `wrap` lets them flow onto more lines instead
+    /// A row of buttons that keeps its width, or flows onto more lines with `wrap`
     unsafe fn buttons(&mut self, buttons: &[PageButton], wrap: bool) -> Element {
         unsafe {
             let mut row = self.row(8.0, true);
@@ -628,8 +630,8 @@ impl Ui<'_> {
         }
     }
 
-    /// Cards side by side, `columns` to a row, each the same width; a short last row is filled with empty space. An open
-    /// popup is drawn in the row of the card it belongs to, over the rows under it, and the cards behind it are dimmed.
+    /// Equal-width cards, `columns` to a row, with empty space filling a short last row. An open popup draws in its
+    /// card's row over the rows below, and the cards behind it are dimmed.
     unsafe fn grid(&mut self, grid: &Grid) -> Element {
         unsafe {
             let columns = grid.columns.max(1);
@@ -658,9 +660,8 @@ impl Ui<'_> {
             }
             let mut rows = self.column(GRID_GAP);
             if dim {
-                // Discord paints children in the order they were added. With the rows added bottom row first and laid
-                // out bottom to top, every row paints over the rows under it, so the popup lies over them; room is
-                // left under the last row so a popup opened low down isn't cut off.
+                // Discord paints children in the order added. Rows go in bottom first and lay out bottom to top, so each
+                // paints over the ones below and the popup covers them. Room under the last row keeps a low popup whole.
                 let style = self.style(&mut rows);
                 set(style, style::DIRECTION, style::COLUMN_REVERSE);
                 set(style, style::PADDING + 16, pixels(popup_height));
@@ -674,8 +675,8 @@ impl Ui<'_> {
         }
     }
 
-    /// A plugin's settings as a small panel over the cards: placed out of the row's flow just under the cards' title
-    /// line, centred, and taking the mouse for what is under it
+    /// A plugin's settings as a panel over the cards, positioned absolutely under the cards' title line, centred, and
+    /// blocking the mouse
     unsafe fn popup(&mut self, popup: &Popup) -> Element {
         unsafe {
             let mut head = self.row(12.0, true);
@@ -696,8 +697,8 @@ impl Ui<'_> {
             }
             let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), ..Look::default() });
 
-            // The card in a box that blocks clicks, so a click on the panel never reaches a card under it, but lets the
-            // scroll wheel through: a panel taller than the window scrolls with the page under the mouse
+            // Block clicks from reaching the cards underneath but let the wheel through, so a panel taller than the
+            // window still scrolls with the page
             let mut shield = self.row(0.0, false);
             set(self.style(&mut shield), style::FLEX_SHRINK, some(0.0));
             *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
@@ -716,13 +717,13 @@ impl Ui<'_> {
         }
     }
 
-    /// One card of a grid, taking its share of the row; `dim` while a popup is open over the grid
+    /// One grid card taking its share of the row, dimmed while a popup is open over the grid
     unsafe fn grid_card(&mut self, card: &PageCard, dim: bool) -> Element {
         unsafe {
             match card {
                 PageCard::Plugin { name, description, on, tags, settings, .. } => {
-                    // The name and its tags (wrapping under the name when they don't fit), then the gear and the switch
-                    // at the end; the description under them
+                    // The name and its tags (wrapping under it when they don't fit), the gear and switch at the end, and
+                    // the description below
                     let mut top = self.row(8.0, true);
                     let mut title = self.row(6.0, true);
                     let style = self.style(&mut title);
@@ -794,7 +795,7 @@ impl Ui<'_> {
                     let icon = self.icon(ICON_WARNING);
                     self.push(&mut row, icon);
                     let mut left = self.column(2.0);
-                    share(self.style(&mut left));
+                    share_at_least(self.style(&mut left), ROW_TEXT_MIN);
                     self.push(&mut left, self.text(TEXT_NAME, title, Tone::Warning));
                     if !text.is_empty() {
                         self.push(&mut left, self.text(TEXT_SMALL, text, Tone::Muted));
@@ -846,7 +847,7 @@ impl Ui<'_> {
                 Item::Button { label, description, button } => {
                     let mut row = self.row(16.0, true);
                     let mut left = self.column(2.0);
-                    share(self.style(&mut left));
+                    share_at_least(self.style(&mut left), ROW_TEXT_MIN);
                     self.push(&mut left, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
                         self.push(&mut left, self.text(TEXT_SMALL, description, Tone::Muted));
@@ -871,10 +872,10 @@ impl Ui<'_> {
                     Some(self.finish(&mut column))
                 }
                 Item::Dropdown { label, description, dropdown } => {
-                    // Label and description on the left, the field at the end; open, the choices under the field
+                    // Label and description on the left, the field at the end, and the choices under it when open
                     let mut top = self.row(16.0, true);
                     let mut titles = self.column(2.0);
-                    share(self.style(&mut titles));
+                    share_at_least(self.style(&mut titles), ROW_TEXT_MIN);
                     self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
                         self.push(&mut titles, self.text(TEXT_SMALL, description, Tone::Muted));
@@ -903,7 +904,7 @@ impl Ui<'_> {
                     Some(self.finish(&mut column))
                 }
                 Item::Text { label, description, text, placeholder, active, .. } => {
-                    // Label (and description) over the field: what it holds, or a faint placeholder; a caret while typing
+                    // Label and description over the field (its text or a faint placeholder, a caret while typing)
                     let mut column = self.column(6.0);
                     self.push(&mut column, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
@@ -934,8 +935,7 @@ impl Ui<'_> {
         }
     }
 
-    /// The search box across the page, then its drop-downs side by side, each an equal share; open, a drop-down's
-    /// choices show under its own field. Not in a card: it lies on the page like Endcord's own plugin search.
+    /// Not in a card: the search box across the page, then its drop-downs in equal shares, each opening under its field
     unsafe fn search_block(&mut self, search: &Search, dropdowns: &[Dropdown]) -> Element {
         unsafe {
             let mut column = self.column(8.0);
@@ -993,8 +993,7 @@ impl Ui<'_> {
         }
     }
 
-    /// A drop-down's field: what is picked (or its faint placeholder) and a chevron at the end, a click opening or
-    /// closing its choices. It fills the box it is put in.
+    /// The pick (or a faint placeholder) and a chevron. A click toggles the choices. Fills its box.
     unsafe fn dropdown_field(&mut self, dropdown: &Dropdown) -> Element {
         unsafe {
             let mut text = self.column(0.0);
@@ -1010,9 +1009,8 @@ impl Ui<'_> {
         }
     }
 
-    /// A drop-down's choices in a rounded list, the picked ones washed in the brand colour with a check at their end.
-    /// One with a search has it on top (a magnifier, what is typed or a faint placeholder, a caret while typing), and
-    /// under the choices a line saying how many more match.
+    /// The choices in a rounded list, picked ones tinted in the brand colour and checked. A searchable one has its search
+    /// on top and a count of further matches at the bottom.
     unsafe fn dropdown_menu(&mut self, dropdown: &Dropdown) -> Element {
         unsafe {
             let mut list = self.column(2.0);
@@ -1111,7 +1109,7 @@ impl Ui<'_> {
         unsafe { (self.b.style_of)(div.ptr()) }
     }
 
-    /// Moves `element` into `div`; its box is freed afterwards, the element itself now belongs to the div
+    /// Moves `element` into `div`. Only its box is freed here.
     #[allow(clippy::boxed_local, reason = "elements are always built in a box, and this one is spent here")]
     unsafe fn push(&self, div: &mut Buf<DIV_SIZE>, mut element: Element) {
         unsafe { (self.b.push_child)(div.ptr(), element.ptr()) };
@@ -1187,7 +1185,7 @@ impl Ui<'_> {
         }
     }
 
-    /// The next control's number, id and callback box; None once they run out
+    /// The next control's number, id and callback box, or None once they run out
     fn control(&mut self) -> Option<(&'static str, &'static RcBox)> {
         let index = self.next;
         let (ids, boxes) = (CONTROL_IDS.get()?, BOXES.get()?);
@@ -1261,8 +1259,8 @@ impl Ui<'_> {
         }
     }
 
-    /// A Clickable, Discord's bare clickable area, holding `children` in a row; `grow` lets it take the room left in its
-    /// row. The next control is its click.
+    /// Discord's bare clickable area, holding `children` in a row and using the next control. `grow` takes the rest of
+    /// the row.
     unsafe fn clickable(&mut self, label: &str, children: Vec<Element>, grow: bool, padding: f32) -> Option<Element> {
         unsafe { self.clickable_with(label, children, grow, |style| pad(style, padding)) }
     }
@@ -1299,8 +1297,7 @@ impl Ui<'_> {
         }
     }
 
-    /// A Clickable holding `children` in a row, centred across it, 8 px apart; `look` styles it further (its padding at
-    /// least). The next control is its click.
+    /// A Clickable using the next control, `children` centred in a row 8 px apart, styled by `look` (padding at least)
     unsafe fn clickable_with(&mut self, label: &str, children: Vec<Element>, grow: bool, look: impl FnOnce(*mut u8)) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
@@ -1340,7 +1337,7 @@ impl Ui<'_> {
         }
     }
 
-    /// A rounded square of colour `rgb` (`0xRRGGBB`), `size` pixels; none shows as an empty outlined square
+    /// A rounded `size`-pixel square of `rgb` (`0xRRGGBB`). None draws an empty outlined square.
     unsafe fn square(&self, rgb: Option<u32>, size: f32, picked: bool) -> Element {
         unsafe {
             let mut square = self.div();
@@ -1359,9 +1356,8 @@ impl Ui<'_> {
         }
     }
 
-    /// A colour's picker, laid out as a browser's: the square of shades of its hue, then the eyedropper, the colour and
-    /// the hue bar, then its numbers with the switch between RGB, HSL and hex, then colours to pick. Controls in that
-    /// order, as [`Page::controls`] lists them.
+    /// Laid out like a browser's picker: the shade square, then eyedropper, colour and hue bar, then the numbers with the
+    /// RGB/HSL/hex switch, then swatches. Controls go in that order, matching [`Page::controls`].
     unsafe fn picker(&mut self, picker: &Picker, value: Option<u32>) -> Element {
         unsafe {
             let width = PICKER_CELL * picker.columns as f32;
@@ -1532,8 +1528,8 @@ impl Ui<'_> {
         }
     }
 
-    /// The search box: a rounded field with what it holds (or a faint placeholder), a caret while keys go into it, and
-    /// a cross that empties it. A click on the field sends keys to it.
+    /// A rounded field with its text or a faint placeholder, a caret while it takes keys, and a cross that empties it.
+    /// Clicking the field sends keys to it.
     unsafe fn search(&mut self, search: &Search) -> Element {
         unsafe {
             let mut field = self.row(4.0, true);
@@ -1634,8 +1630,7 @@ impl Ui<'_> {
             let mut button = Buf::<BUTTON_SIZE>::new();
             (self.b.button_new)(button.ptr(), id.as_ptr(), id.len(), label.ptr());
             *button.ptr().add(BUTTON_VARIANT) = u8::from(!primary);
-            // What every Discord caller does before setting the click callback: its inner element goes through one
-            // step and is copied back.
+            // Every Discord caller puts the inner element through this step before setting the click callback
             let mut inner = Buf::<BUTTON_INNER>::new();
             (self.b.button_prepare)(inner.ptr(), button.ptr());
             std::ptr::copy_nonoverlapping(inner.ptr(), button.ptr(), BUTTON_INNER);
@@ -1686,10 +1681,9 @@ fn hsla(rgb: u32) -> [f32; 4] {
     [h, s, l, 1.0]
 }
 
-/// Paints a style's background as gpui's linear gradient: `angle` in degrees as CSS has it (90 runs left to right, 180
-/// top to bottom), from `from` to `to` (`h s l a` in 0..1). The background is gpui's `Background`: its tag (1 is a
-/// linear gradient) and colour space (0 is sRGB), the solid colour (unused), the angle, then two colour stops, each a
-/// colour and where it sits (0 and 1: the two ends), as the quad shader's own reflection names them in this build.
+/// `angle` is in CSS degrees (90 runs left to right, 180 top to bottom), colours are `h s l a` in 0..1. gpui's
+/// `Background` holds a tag (1 = linear gradient), colour space (0 = sRGB), an unused solid colour, the angle, then two
+/// stops of colour and position (0 and 1), as the quad shader's reflection names them in this build.
 ///
 /// # Safety
 /// As [`set`].
@@ -1832,8 +1826,7 @@ fn run(control: usize, on: bool, app: usize) {
     }
 }
 
-/// An action as the log names it: what it is and which setting, never what a setting is set to (that may be a profile's
-/// email or a link)
+/// An action for the log: its kind and setting, never the value (it may be an email or a link)
 fn brief(action: &Action) -> String {
     match action {
         Action::Draft(inner) => format!("{} (unsaved)", brief(inner)),
@@ -1865,11 +1858,10 @@ fn estimated_height(popup: &Popup) -> f32 {
     (2.0 * CARD_PADDING + 56.0 + items) * 1.25 + 48.0
 }
 
-/// Puts in, once, the message hook on Discord's UI thread `thread` (where its window and a click on the search box
-/// are): it takes keys for the search box while that is in use, and F8 for Hide Endcord. A thread of this process can be
-/// hooked from any thread of it.
+/// Installs the message hook on Discord's UI thread once. It takes keys for the search box while that is in use, and
+/// F8 for Hide Endcord. Any thread of the process may install it.
 pub(crate) fn install_key_hook_on(thread: u32) {
-    // 1 while being put in, so two callers never put in two
+    // 1 while installing, so two callers can't both install
     if KEY_HOOK.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed).is_err() {
         return;
     }
@@ -1884,9 +1876,9 @@ pub(crate) fn install_key_hook_on(thread: u32) {
     log_info("settings page: the key hook is in (search box, F8)");
 }
 
-/// Every message Discord's UI thread takes from its queue. While keys go to the search box, a key press becomes a key
-/// for the box instead of reaching Discord, and a mouse click anywhere ends it (a click on the box starts it again).
-/// Otherwise F8 alone shows or hides Endcord's group while Hide Endcord is on, and Discord doesn't see it.
+/// Sees every message Discord's UI thread takes from its queue. While the search box takes keys they go to it instead
+/// of Discord, and any mouse click ends that (a click on the box starts it again). Otherwise a bare F8 toggles
+/// Endcord's group while Hide Endcord is on, unseen by Discord.
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let message = unsafe { &mut *(lparam as *mut MSG) };
@@ -1914,9 +1906,8 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// While the colour picker's eyedropper is out: a left click anywhere in Discord takes the colour under the mouse (and
-/// Discord doesn't see that click), Escape or a right click puts it away. Returns whether the message was the
-/// eyedropper's.
+/// While the eyedropper is out, a left click in Discord takes the colour under the mouse (unseen by Discord), and Escape
+/// or a right click puts it away. Returns whether the message was the eyedropper's.
 fn take_drop(message: &mut MSG) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDOWN};
@@ -1969,7 +1960,7 @@ fn screen_pixel(x: i32, y: i32) -> Option<u32> {
     (color != CLR_INVALID).then_some(((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff))
 }
 
-/// The eyedropper is done: its colour (if it took one) goes into the open picker's setting, and the page draws again
+/// Puts the taken colour, if any, into the open picker's setting and redraws
 fn finish_drop(taken: Option<u32>) {
     let Some(paths) = PATHS.get() else { return };
     if let Some(mut view) = take(&VIEW) {
@@ -1997,7 +1988,7 @@ fn is_f8(message: &MSG) -> bool {
         && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|&key| unsafe { GetKeyState(i32::from(key)) } >= 0)
 }
 
-/// Handles one message for the search box; a message it uses becomes `WM_NULL`, so Discord sees nothing
+/// A message the search box uses becomes `WM_NULL`, so Discord sees nothing
 fn take_message(message: &mut MSG) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU,
@@ -2009,8 +2000,8 @@ fn take_message(message: &mut MSG) {
         WM_KEYDOWN => {
             let key = message.wParam as u16;
             let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
-            // Modifiers pass, so Discord's idea of which are held stays right; with Alt (AltGr included) the character
-            // arrives as WM_CHAR anyway.
+            // Modifiers pass through so Discord's modifier state stays right. With Alt (AltGr too) the character still
+            // arrives as WM_CHAR.
             if [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_CAPITAL].contains(&key)
                 || held(VK_MENU)
             {
@@ -2078,7 +2069,7 @@ fn paste() {
     if !data.is_null() {
         let units = unsafe { GlobalLock(data) } as *const u16;
         if !units.is_null() {
-            // Never past the clipboard's own memory, even without a terminator; as much as a setting takes (a picture's
+            // Never past the clipboard's memory, even without a terminator, and up to what a setting holds (a picture
             // link is longer than the search box's 64 characters)
             let most = (unsafe { GlobalSize(data) } / 2).min(page::MAX_DRAFT + 1);
             let mut length = 0;
@@ -2111,8 +2102,7 @@ fn type_text(text: &str) {
     }
 }
 
-/// A key for the search box or the setting being typed into, and asks Discord to draw the page again when it changed
-/// something
+/// Sends a key to the search box or the setting being typed into, and redraws if it changed anything
 fn type_key(key: Key) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
@@ -2128,9 +2118,8 @@ fn type_key(key: Key) {
     redraw_outside_a_frame();
 }
 
-/// Asks the settings view to draw again from outside Discord's own handlers (a key taken from the queue). Only when
-/// nobody holds the App: the App sits in a RefCell whose flag, just before it, is 0 then. That layout was confirmed
-/// while drawing (the flag read -1 there); without it, the page shows the key the next time Discord draws.
+/// Asks for a redraw from outside Discord's handlers (a key taken from the queue), only when the App's `RefCell` flag
+/// just before it reads 0 and [`APP_CELL_SEEN`] confirmed that layout. Otherwise the key shows at Discord's next draw.
 fn redraw_outside_a_frame() {
     static SAID: AtomicBool = AtomicBool::new(false);
     let app = APP.load(Ordering::Relaxed);

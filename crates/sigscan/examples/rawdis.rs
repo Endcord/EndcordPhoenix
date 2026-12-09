@@ -1,7 +1,6 @@
 //! Disassembles raw bytes at an RVA, for leaf functions the exception table doesn't cover:
-//! `cargo run --release --example rawdis -- <exe> <rva> [bytes]` (bytes defaults to 0x80; stops at the first `ret`/`jmp`
-//! unless a length is given). Data references are printed as RVAs, with printable bytes when they look like text.
-//! Reads the file only.
+//! `cargo run --release --example rawdis -- <exe> <rva> [bytes]`. Without a length it stops at the first `ret` or `jmp`
+//! within 0x80 bytes. Data references print as RVAs, with the bytes when they look like text.
 
 use endcord_sigscan::{Image, Layout};
 use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, Mnemonic};

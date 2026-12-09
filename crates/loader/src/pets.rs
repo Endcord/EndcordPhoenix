@@ -1,15 +1,6 @@
-//! Pets that walk over Discord's window (`ctx.ui.pet`, used by oneko). Each pet is a small see-through window of its
-//! own that the mouse goes through, kept just above Discord's window: it sits under any window over Discord, and it
-//! hides while Discord is minimised or in the tray. Positions are worked out in the page's pixels (Discord's client
-//! area at 96 DPI), as the plugin's browser version does, and drawn at the window's scale.
-//!
-//! Two kinds, each moving as Endcord's oneko plugin moves it, ten times a second:
-//! - **pixel** pets drawn on a 16-pixel grid (the panda and the puppy): they trot after the pet they follow, or after
-//!   the pointer, keep to the side their leader came from, sit when they're there and fall asleep after a while;
-//! - **oneko**, the cat of oneko.js, from its sprite sheet: it runs to the pointer in eight directions, is alerted
-//!   before it starts, and while idle now and then sleeps, scratches itself or scratches the wall it is by.
-//!
-//! The pointer counts only while it is over Discord's window, like a page's `mousemove`.
+//! `ctx.ui.pet` (oneko): pets in small click-through windows kept just above Discord's, hidden while it's minimised.
+//! Pixel pets (panda, puppy) trot after their leader or the pointer, and the cat moves as in oneko.js. Positions are in
+//! page pixels (Discord's client area at 96 DPI), drawn at the window's scale. The pointer counts only over Discord.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,7 +28,6 @@ use crate::settings::{log_info, log_warn};
 
 /// A pet's size in page pixels
 const SIZE_PX: f64 = 32.0;
-/// How often pets move
 const TICK: Duration = Duration::from_millis(100);
 /// How far beside its leader a pixel pet stays, and how close to its spot counts as there
 const BESIDE: f64 = 34.0;
@@ -71,7 +61,7 @@ enum Command {
 
 static COMMANDS: OnceLock<Mutex<Sender<Command>>> = OnceLock::new();
 static CACHE: OnceLock<PathBuf> = OnceLock::new();
-/// oneko.js's sprite sheet, once fetched; None inside when it couldn't be
+/// Inner None when the fetch failed
 static SHEET: OnceLock<Option<Picture>> = OnceLock::new();
 static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -81,7 +71,7 @@ pub fn set_cache(folder: PathBuf) {
     _ = CACHE.set(folder);
 }
 
-/// Shows a pet from its spec (the JSON `ui.pet` was given); its number, or 0 when the spec isn't a pet
+/// `spec` is the JSON given to `ui.pet`. Returns the pet's number, or 0 if it isn't a pet.
 pub fn add(spec: &str) -> u32 {
     let spec: Spec = match serde_json::from_str(spec) {
         Ok(spec) => spec,
@@ -113,7 +103,7 @@ fn send(command: Command) {
     }
 }
 
-/// Fetches the cat's sheet once, on a thread of its own: from the cache, else from GitHub through Windows' curl
+/// Once, on its own thread: from the cache, else from GitHub with Windows' curl
 fn fetch_sheet() {
     if SHEET.get().is_some() || FETCHING.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -131,7 +121,7 @@ fn fetch_sheet() {
         let sheet = bytes.as_deref().and_then(gif::decode);
         match &sheet {
             Some(sheet) => log_info(&format!("pets: the cat's sheet is in ({}x{})", sheet.width, sheet.height)),
-            None => log_warn("pets: couldn't load the cat; the other pets still show, and turning the cat off and on tries again"),
+            None => log_warn("pets: couldn't load the cat. The other pets still show, and turning the cat off and on retries."),
         }
         if sheet.is_some() {
             _ = SHEET.set(sheet);
@@ -258,7 +248,7 @@ impl Pet {
         }
     }
 
-    /// Whether it shows: the cat only once its sheet is in
+    /// The cat only shows once its sheet is in
     fn present(&self) -> bool {
         !matches!(self.kind, Kind::Cat(_)) || matches!(SHEET.get(), Some(Some(_)))
     }
@@ -287,7 +277,7 @@ impl Random {
 fn run(commands: Receiver<Command>) {
     register_class();
     let mut pets: Vec<Pet> = Vec::new();
-    // Where the pointer was last seen over Discord, in page pixels; None until it has been
+    // Where the pointer was last seen over Discord, in page pixels
     let mut mouse: Option<(f64, f64)> = None;
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9e37_79b9, |since| since.as_nanos() as u64) | 1;
     let mut random = Random(seed);
@@ -376,7 +366,7 @@ fn leader_of(pets: &[Pet], index: usize) -> Option<(f64, f64)> {
 }
 
 impl PixelPet {
-    /// One move of Endcord's pixel pets: to a spot beside the leader, sitting when there, asleep after a while
+    /// Heads for a spot beside the leader on the side it came from, sits there and falls asleep after a while
     fn tick(&mut self, x: &mut f64, y: &mut f64, leader_x: f64, leader_y: f64, page: &Page) -> Sprite {
         if let Some(last) = self.last_leader_x
             && (leader_x - last).abs() > 2.0
@@ -561,7 +551,7 @@ fn pointer(page: &Page) -> Option<(f64, f64)> {
     (x >= 0.0 && y >= 0.0 && x < page.width && y < page.height).then_some((x, y))
 }
 
-/// The window the pets go under: the first one above Discord's that isn't a pet; none means the top
+/// The first non-pet window above Discord's, which pets go under, else `HWND_TOP`
 fn above_discord(pets: &[Pet]) -> HWND {
     let Some(discord) = crate::window::main_window() else { return HWND_TOP };
     let ours: Vec<HWND> = pets.iter().filter_map(|pet| pet.window.as_ref().map(|canvas| canvas.window)).collect();
@@ -668,7 +658,7 @@ impl Pet {
         }
     }
 
-    /// Puts the pet where it is, drawn as it is now, just under `insert_after`
+    /// Moves and redraws the pet just under `insert_after`
     fn draw(&mut self, page: &Page, insert_after: HWND) {
         let size = (SIZE_PX * page.scale).round().max(8.0) as i32;
         if self.window.as_ref().is_none_or(|canvas| canvas.size != size) {
@@ -701,7 +691,7 @@ impl Pet {
     }
 }
 
-/// Draws `sprite` into the canvas, scaled with hard edges, colours premultiplied as layered windows want them
+/// Nearest-neighbour scaling, with colours premultiplied as layered windows need
 fn paint(canvas: &mut Canvas, kind: &Kind, sprite: Sprite) {
     let size = canvas.size as usize;
     let pixels = unsafe { std::slice::from_raw_parts_mut(canvas.bits, size * size * 4) };

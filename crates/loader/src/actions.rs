@@ -1,17 +1,6 @@
-//! Some of your own actions in Discord, told to the plugins as Endcord's own gateway event `ENDCORD_USER_ACTION`
-//! (`{ kind, at }`), so a plugin can tell what you did from what others did to you. Relationship Notifier uses it the
-//! way Endcord's version marks a friend, server or group you removed yourself.
-//!
-//! Kinds and where they are noticed:
-//! - `relationships`: a function of `client/src\ops\relationships.rs` that one of Phoenix's commands
-//!   (`commands/src\tables\*.rs`) calls: adding, removing, blocking, accepting or ignoring someone;
-//! - `group_dms`: the same for `ops\group_dms.rs` and `ops\conversations.rs`: leaving or changing a group, closing a DM;
-//! - `leave_guild`: a function that loads "You have left the server", the notice Phoenix shows once you left one.
-//!
-//! Each function found gets a small stub in front of it that notes the action and goes on into the function with every
-//! register and the stack as they were, so the function itself runs unchanged. The functions are found by those shapes,
-//! cached per build with their first bytes, and checked against the exception table before they are hooked. A build
-//! where none is found just doesn't tell the plugins.
+//! Sends plugins `ENDCORD_USER_ACTION` (`{ kind, at }`) for some of your own actions, so Relationship Notifier can tell
+//! what you did from what others did. Each watched function gets a stub that records the action and then enters the
+//! function with registers and stack untouched.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,17 +17,16 @@ use crate::log::{Log, unix_millis};
 use crate::scan::LazyIndex;
 use crate::settings::alloc_near;
 
-/// The event plugins listen to
 pub const EVENT: &str = "ENDCORD_USER_ACTION";
 
 const KINDS: [&str; 3] = ["relationships", "group_dms", "leave_guild"];
 const COMMANDS: &str = r"commands/src\tables\";
 const LEFT_SERVER: &str = "You have left the server";
-/// How many bytes of each function the cache keeps to check it against memory
+/// Bytes per function kept in the cache to check against memory
 const HEAD: usize = 24;
-/// The most functions hooked; more means the shape matched something it shouldn't
+/// More matches than this means the shape matched something it shouldn't
 const MOST: usize = 160;
-/// An action is told at most this often per kind, in milliseconds, should a function run in a loop
+/// Per kind, in milliseconds, in case a function runs in a loop
 const QUIET: u64 = 250;
 
 static LAST_TOLD: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
@@ -55,11 +43,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every function to watch, with its kind
+/// Every function to watch, with its kind. `relationships` and `group_dms` are `ops\relationships.rs`,
+/// `ops\group_dms.rs` and `ops\conversations.rs` functions that a command table calls (add, remove, block, leave a
+/// group, close a DM). `leave_guild` is whatever loads "You have left the server".
 pub fn derive(index: &LazyIndex<'_, '_>) -> Vec<(usize, Function)> {
     let image = index.image();
     let (xrefs, table) = index.get();
-    // Every function of every command table
     let commands: Vec<Function> = {
         let mut found: Vec<Function> = table
             .iter()
@@ -85,7 +74,7 @@ pub fn derive(index: &LazyIndex<'_, '_>) -> Vec<(usize, Function)> {
     out
 }
 
-/// How a function's range sits against an address, for a binary search of sorted functions
+/// For a binary search of sorted functions by address
 fn order(function: &Function, site: u32) -> std::cmp::Ordering {
     if function.end <= site {
         std::cmp::Ordering::Less
@@ -123,15 +112,15 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Vec<(u
     found
 }
 
-/// The stub in front of a watched function: keeps the argument registers (and the first four float ones), calls
-/// `noticed(kind)`, puts them back and jumps on to `on` through the 8 bytes after it, which the caller fills in.
+/// Saves the argument registers and the first four float ones, calls `noticed(kind)`, restores them and jumps through
+/// the trailing 8-byte slot, which the caller fills in.
 pub fn stub(kind: u32, noticed: usize) -> Vec<u8> {
     let mut code = vec![
         0x51, // push rcx
         0x52, // push rdx
         0x41, 0x50, // push r8
         0x41, 0x51, // push r9
-        0x48, 0x83, 0xEC, 0x68, // sub rsp, 0x68: shadow space and four xmm slots; rsp is 16-aligned again
+        0x48, 0x83, 0xEC, 0x68, // sub rsp, 0x68 (shadow space and four xmm slots, realigns rsp to 16)
         0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20, // movdqu [rsp+0x20], xmm0
         0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30, // movdqu [rsp+0x30], xmm1
         0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40, // movdqu [rsp+0x40], xmm2
@@ -158,7 +147,7 @@ pub fn stub(kind: u32, noticed: usize) -> Vec<u8> {
     code
 }
 
-/// Called by a stub, on whatever thread Discord runs the function: tells the plugins, at most every `QUIET` ms a kind
+/// Runs on whatever thread Discord calls the function from. At most once per `QUIET` ms per kind.
 extern "win64" fn noticed(kind: u32) {
     _ = std::panic::catch_unwind(|| {
         let Some(slot) = LAST_TOLD.get(kind as usize) else { return };
@@ -171,7 +160,7 @@ extern "win64" fn noticed(kind: u32) {
     });
 }
 
-/// Puts a stub in front of every watched function. A miss is logged and listed in the status, never fatal.
+/// A miss is logged and listed in the status, never fatal.
 ///
 /// # Safety
 /// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
@@ -189,7 +178,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         statuses.push(HookStatus { name: "client.actions".into(), active: false, problem: Some(problem) });
         return;
     }
-    // Every stub in one block near the image, written while it is still writable and made executable at the end
+    // All stubs share one block near the image, made executable once written
     let base = image.image_base as usize;
     let noticed_at = noticed as *const () as usize;
     let stubs: Vec<Vec<u8>> = found.iter().map(|&(kind, _)| stub(kind as u32, noticed_at)).collect();
@@ -219,12 +208,11 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     }
     let mut old: PAGE_PROTECTION_FLAGS = 0;
     if unsafe { VirtualProtect(block as *const _, total.next_multiple_of(0x1000), PAGE_EXECUTE_READ, &mut old) } == 0 {
-        // Nothing may run into a stub that can't execute: Discord's main thread hasn't started, so the patches are put
-        // back before it does
+        // A stub that can't execute would crash, so unhook everything before Discord's main thread starts
         log.error("actions: the stubs couldn't be made executable, so nothing is watched");
         for _ in 0..hooked.iter().sum::<usize>() {
             if let Some(mut hook) = hooks.pop() {
-                // SAFETY: as for installing: no thread runs Discord's code yet.
+                // SAFETY: no thread runs Discord's code yet.
                 _ = unsafe { hook.uninstall() };
             }
         }

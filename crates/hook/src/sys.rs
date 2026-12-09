@@ -27,16 +27,15 @@ pub struct Hook {
     active: bool,
 }
 
-// The hook only holds addresses; the code they point at is process-wide.
+// The hook only holds addresses, and the code they point at is process-wide.
 unsafe impl Send for Hook {}
 unsafe impl Sync for Hook {}
 
 impl Hook {
-    /// Patches the function whose bytes `function` is, in place, to jump to `detour`.
+    /// Patches `function` in place to jump to `detour`.
     ///
     /// # Safety
-    /// `function` must be the whole of one function in this process's executable memory, no thread may be running its
-    /// first bytes while this writes them, and `detour` must take and return exactly what the function does.
+    /// `function` must be one whole function, no thread may run its first bytes during the write, and `detour` must match its signature.
     pub unsafe fn install(function: &[u8], detour: usize) -> Result<Self, Error> {
         let target = function.as_ptr() as usize;
         let moved = plan(function, target as u64)?;
@@ -63,7 +62,7 @@ impl Hook {
         Ok(Hook { target, saved, trampoline: page, active: true })
     }
 
-    /// The original function: call it with the arguments the detour got
+    /// The trampoline, which runs the original function
     pub fn original(&self) -> usize {
         self.trampoline
     }
@@ -109,8 +108,7 @@ unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), Error> {
         return Err(Error::Memory("making the function writable"));
     }
     unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
-    // The patch must read back as written before the protection goes back. If it doesn't, nothing was patched, and the
-    // caller must not treat the function as hooked.
+    // If the patch doesn't read back as written, nothing was patched and the caller must not treat the function as hooked
     let landed = unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) } == bytes;
     let mut ignored: PAGE_PROTECTION_FLAGS = 0;
     unsafe {

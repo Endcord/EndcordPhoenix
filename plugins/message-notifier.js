@@ -1,18 +1,17 @@
-// MessageNotifier: Endcord's MessageNotifier on Phoenix. A Windows notification when one of the people you list sends a
-// message, saying where, except in the channel you last typed in (Endcord's "the channel you're looking at").
+// Endcord skips the channel you're looking at. The closest Phoenix gets is the channel you last typed in.
 
 export default definePlugin({
     name: "MessageNotifier",
-    description: "Get toasts for when chosen users send a message",
+    description: "Notifies you when chosen users send a message",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Chat", "Notifications"],
     settings: {
-        users: { type: "string", default: "", description: "Comma separated list of user ids to get message toasts for" }
+        users: { type: "string", default: "", description: "Comma-separated user IDs to get notified about" }
     },
     start(ctx) {
-        // Names of people, channels and servers, as Discord sends them this session
+        // names as Discord sends them this session
         const names = new Map();
         const channels = new Map();
         const guilds = new Map();

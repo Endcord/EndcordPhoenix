@@ -1,6 +1,5 @@
-//! `ctx.net.fetch` for plugins: HTTPS requests through Windows' own WinHTTP, each on a thread of its own, the answer
-//! handed back to the plugin's promise through the engine. Only `https://` is fetched, with a generic user agent and no
-//! cookies or credentials of Discord's: the token never goes anywhere from here. Translate and GlobalBadges use it.
+//! `ctx.net.fetch` for plugins: HTTPS through WinHTTP, one thread per request.
+//! Only `https://`, with a generic user agent and none of Discord's cookies or credentials, so the token never leaves.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -12,9 +11,9 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpSetTimeouts,
 };
 
-/// The most bytes an answer may have
+/// Largest response body, in bytes
 const MOST: usize = 8 << 20;
-/// The most requests in flight at once, all plugins together
+/// Across all plugins
 const IN_FLIGHT: usize = 16;
 static FLYING: AtomicUsize = AtomicUsize::new(0);
 
@@ -43,7 +42,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Starts a request; `done` gets the answer on the request's thread
+/// `done` runs on the request's thread
 pub fn fetch(request: Request, done: impl FnOnce(Answer) + Send + 'static) {
     if !request.url.to_ascii_lowercase().starts_with("https://") {
         done(Answer::Failed("only https:// addresses are fetched".into()));
@@ -68,8 +67,7 @@ pub fn fetch(request: Request, done: impl FnOnce(Answer) + Send + 'static) {
     }
 }
 
-/// A request whose answer the calling thread waits for, at most `timeout` (`ctx.net.fetchSync`); the request goes on in
-/// the background after a timeout, its answer dropped
+/// `ctx.net.fetchSync`: waits up to `timeout`. After a timeout the request finishes in the background and is dropped.
 pub fn fetch_now(request: Request, timeout: Duration) -> Answer {
     let (sender, receiver) = std::sync::mpsc::channel();
     fetch(request, move |answer| _ = sender.send(answer));
@@ -93,7 +91,7 @@ fn run(request: &Request) -> Answer {
     }
 }
 
-/// A GET of `url` on this thread, as bytes (sounds); only https
+/// Blocking https GET, for sounds
 pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err("only https:// addresses are fetched".into());
@@ -143,7 +141,7 @@ fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
     }
     let mut headers = String::new();
     for (name, value) in &request.headers {
-        // Plugins never set credentials or cookies, and a header can't break into another
+        // No credentials or cookies from plugins, and no header injection
         let lower = name.to_ascii_lowercase();
         if lower == "authorization" || lower == "cookie" || name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']) {
             continue;

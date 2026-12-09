@@ -1,6 +1,5 @@
-//! Starts Discord with Endcord without a window of its own: `endcord-start <endcord-launch arguments>`. Start with
-//! Windows runs this (a console program like `endcord-launch` would open a console at sign-in); it starts the
-//! `endcord-launch.exe` next to it with the same arguments and no console, and ends.
+//! Runs the `endcord-launch.exe` next to it with the same arguments and no console. Start with Windows uses this because
+//! `endcord-launch` is a console program and would open a console at sign-in.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

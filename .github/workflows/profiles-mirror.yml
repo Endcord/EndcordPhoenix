@@ -1,12 +1,11 @@
 name: Profiles mirror
 
-# Copies #profiles on the Endcord server to the `profiles-mirror` branch as profiles.json, where CustomProfile on Phoenix
-# reads it (raw.githubusercontent.com). Needs the PROFILES_BOT_TOKEN secret: a bot in the Endcord server that can read
-# #profiles, with the Message Content intent. See docs/PROFILES-MIRROR.md.
+# Copies #profiles to profiles.json on the profiles-mirror branch, which CustomProfile reads.
+# Needs the PROFILES_BOT_TOKEN secret. Setup is in docs/PROFILES-MIRROR.md.
 
 on:
   schedule:
-    # GitHub may start a scheduled run some minutes late; the plugin reads the copy every ten minutes
+    # Matches the plugin's ten-minute read. GitHub may start a run some minutes late.
     - cron: "*/10 * * * *"
   workflow_dispatch:
 
@@ -59,7 +58,7 @@ jobs:
           git clone --quiet --depth 1 --branch profiles-mirror "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" mirror \
             || git init --quiet --initial-branch profiles-mirror mirror
           cd mirror
-          # Only the profiles count as a change, not the time it was made
+          # Ignore the timestamp when comparing
           if [ -f profiles.json ] && cmp -s <(jq -S 'del(.updated)' profiles.json) <(jq -S 'del(.updated)' ../profiles.json); then
             echo "No profile changed." >> "$GITHUB_STEP_SUMMARY"
             exit 0

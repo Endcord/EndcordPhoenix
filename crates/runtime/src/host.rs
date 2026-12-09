@@ -68,7 +68,7 @@ pub trait Host: Send + Sync + 'static {
     fn me(&self) -> Option<String> {
         None
     }
-    /// Shows a pet that walks over the client's window (`ui.pet`): its spec as JSON. Returns its number, or 0 when the
+    /// Shows a pet that walks over the client's window (`ui.pet`) from its JSON spec. Returns its number, or 0 when the
     /// host draws none.
     fn pet(&self, _plugin: &str, _spec: &str) -> u32 {
         0
@@ -80,8 +80,8 @@ pub trait Host: Send + Sync + 'static {
     /// Starts `net.fetch` number `request` (`{ url, method, headers, body }`); the answer goes to `Engine::fetched`.
     /// A host that fetches nothing never answers.
     fn fetch(&self, _plugin: &str, _request: u32, _json: &str) {}
-    /// The same request, answered before this returns (`net.fetchSync`), within a couple of seconds: the answer as JSON,
-    /// `{ status, body }` or `{ error }`
+    /// The same request answered before this returns, within a couple of seconds (`net.fetchSync`), as
+    /// `{ status, body }` or `{ error }` JSON
     fn fetch_now(&self, _plugin: &str, _json: &str) -> String {
         r#"{"error":"fetchSync isn't available here"}"#.into()
     }
@@ -89,7 +89,7 @@ pub trait Host: Send + Sync + 'static {
     fn play_sound(&self, _plugin: &str, _url: &str, _volume: f64) -> bool {
         false
     }
-    /// The channel the user last typed in, Endcord's best idea of the one they are looking at
+    /// The channel the user last typed in, the best guess at the one they're viewing
     fn current_channel(&self) -> Option<String> {
         None
     }
@@ -108,11 +108,11 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Takes an override away again
     fn unoverride(&self, _plugin: &str, _handle: u32) {}
-    /// A stand-in hash for a picture at `url` (https), to put where the client expects an avatar, banner or badge
-    /// icon's hash (`ui.image`); None when the host can't show it
+    /// A stand-in hash for the picture at `url` (https), usable where the client expects an avatar, banner or badge icon
+    /// hash (`ui.image`). None when the host can't show it.
     fn image(&self, _plugin: &str, _url: &str) -> Option<String> {
         None
     }
-    /// Forgets the plugin's pictures (it stopped)
+    /// Forgets a stopped plugin's pictures
     fn unimage(&self, _plugin: &str) {}
 }

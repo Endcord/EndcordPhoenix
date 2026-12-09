@@ -1,6 +1,4 @@
-// ShipCalc: Endcord's ShipCalc on Phoenix. Typed as a message, "/ship …" is sent as what the command makes of it (Phoenix's own command list doesn't take Endcord's, so the command is read from the message as you send it). Two names: "/ship Alice Bob".
-
-// Stable per name pair, so the same couple always gets the same score
+// the same pair always gets the same score
 function score(a, b) {
     const s = [a.trim().toLowerCase(), b.trim().toLowerCase()].sort().join("💕");
     let h = 0;
@@ -10,7 +8,7 @@ function score(a, b) {
 
 export default definePlugin({
     name: "ShipCalc",
-    description: "/ship rates the love between two people.",
+    description: "/ship rates the love between two people",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",

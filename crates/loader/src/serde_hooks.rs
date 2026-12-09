@@ -1,28 +1,6 @@
-//! Four places where Phoenix turns data into JSON or JSON into data, hooked so plugins can change what goes out and
-//! what comes in, the way Endcord's plugins change Discord's requests and answers:
-//!
-//! - **A message you send.** The `Serialize` impl of the create-message body (the one function that writes
-//!   `enforce_nonce`). Its `content` is a `String` at an offset read from the code (`lea r9,[self+offset]` before the
-//!   `"content"` key); the plugins see `POST /channels/{channel}/messages` with `{ content }` (the channel is the one you
-//!   last typed in) and may return other content. The new text is lent to the body for that one call and put back
-//!   after, so Discord's own allocation is never touched.
-//! - **Your voice state.** The `Serialize` impl of the gateway's `VoiceStateUpdate` (op 4). Its `self_mute` is a byte
-//!   at an offset read the same way; plugins see `@send:VOICE_STATE_UPDATE` (`ctx.gateway.onSend`) with
-//!   `{ self_mute, self_deaf, self_video }`, and a changed `self_mute` goes out for that one call.
-//! - **A file you send.** The `Serialize` impl of a message's attachment (`filename`, `uploaded_filename`, `is_spoiler`,
-//!   …). Its `filename` is a `String` at an offset read the same way; plugins see `@send:ATTACHMENT` with
-//!   `{ filename, uploaded_filename }`, and a changed `filename` is the name the file is posted under, lent for the call.
-//! - **A profile you open.** The function that parses `GET /users/{id}/profile`'s body (`(out, bytes, len)`, found as
-//!   the caller of the caller of `deserialize_struct("UserProfile", …)`). Plugins see it through `http.onResponse`, and
-//!   a changed body is what Discord parses.
-//!
-//! - **A picture Phoenix loads.** Not serde, but found and hooked the same way: the entry of the media loader
-//!   (`media/src\loader.rs`) that every avatar, banner and badge icon goes through, the caller of the small wrapper around
-//!   the function that sorts addresses into avatars, banners and `badge-icons`. Its request's address is a `String` at an
-//!   offset read from the code; one holding a plugin's stand-in hash gets the picture's address (see [`crate::images`]).
-//!
-//! Each is found by that shape, cached per build with its first bytes and offsets, and checked against the exception
-//! table before it is hooked. A build where one isn't found just doesn't have that piece.
+//! Hooks where Phoenix serializes or parses JSON so plugins can change sent messages, voice state, attachment names and
+//! opened profiles, plus the media loader for [`crate::images`]. Each site is found by code shape, cached per build with
+//! its first bytes and offsets, and checked against the exception table. A build missing one just lacks that piece.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -41,9 +19,9 @@ use crate::scan::LazyIndex;
 const HEAD: usize = 24;
 /// How long Discord's thread waits for the plugins
 const WAIT: Duration = Duration::from_millis(250);
-/// How long it waits for a message when a plugin's request handler fetches something first (Translate)
+/// For a message when a plugin's request handler fetches something first (Translate)
 const SLOW_WAIT: Duration = Duration::from_millis(3000);
-/// The longest text handed to the plugins; longer goes as it is
+/// Anything longer passes through untouched
 const MOST: usize = 4 << 20;
 
 /// The channel you last typed in, from the typing hook
@@ -61,12 +39,10 @@ static URL_OFFSET: AtomicU32 = AtomicU32::new(0);
 
 type Call = unsafe extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
-/// The typing hook says where you are typing
 pub fn typed_in(channel: u64) {
     LAST_CHANNEL.store(channel, Ordering::Relaxed);
 }
 
-/// The channel you last typed in, once you have
 pub fn last_channel() -> Option<u64> {
     let channel = LAST_CHANNEL.load(Ordering::Relaxed);
     (channel != 0).then_some(channel)
@@ -128,7 +104,7 @@ fn field_offset(image: &Image<'_>, code: &[Instruction], key: &str) -> Option<u3
     })
 }
 
-/// The create-message body's serializer, and where its `content` is
+/// The create-message body's serializer (the one function that writes `enforce_nonce`) and its `content` offset
 fn derive_message(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
     let (xrefs, _) = index.get();
@@ -140,7 +116,7 @@ fn derive_message(index: &LazyIndex<'_, '_>) -> Option<Site> {
     Some(Site { begin: function.begin, end: function.end, offset })
 }
 
-/// The gateway's `VoiceStateUpdate` serializer, and where its `self_mute` is
+/// The gateway's `VoiceStateUpdate` (op 4) serializer and its `self_mute` offset
 fn derive_voice(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
     let (xrefs, _) = index.get();
@@ -218,8 +194,8 @@ fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
     Some(Site { begin: function.begin, end: function.end, offset })
 }
 
-/// In the media loader: the request comes in `r8` and is copied to a register (`mov R,r8`) first thing; its address is
-/// read as `mov rdx,[R+X]` (pointer) and `mov r8,[R+X+8]` (length), so the `String` is at `X - 8`
+/// The media loader copies the request from `r8` to a register first (`mov R,r8`), then reads its URL as
+/// `mov rdx,[R+X]` (pointer) and `mov r8,[R+X+8]` (length), so the `String` is at `X - 8`
 fn url_offset(code: &[Instruction]) -> Option<u32> {
     let request = code.iter().take(24).find_map(|instruction| {
         (instruction.mnemonic() == Mnemonic::Mov
@@ -245,8 +221,8 @@ fn url_offset(code: &[Instruction]) -> Option<u32> {
     })
 }
 
-/// The media loader's entry, and where its request's address is: the one function of `media/src\loader.rs` that calls
-/// a small wrapper around a function using `"badge-icons"` (the one that sorts addresses into kinds)
+/// The media loader's entry, which every avatar, banner and badge icon goes through, and its URL offset. It is the one
+/// `media/src\loader.rs` function calling a small wrapper around the `"badge-icons"` function that sorts URLs by kind.
 fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
     let (xrefs, table) = index.get();
@@ -314,7 +290,7 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites 
     sites
 }
 
-/// Hooks every site found. A miss is logged and listed in the status, never fatal.
+/// A miss is logged and listed in the status, never fatal.
 ///
 /// # Safety
 /// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
@@ -362,7 +338,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     log.info(&format!("serde hooks ready in {} ms", started.elapsed().as_millis()));
 }
 
-/// A `String`'s pointer and length, read where rustc puts them (capacity, pointer, length)
+/// rustc lays a `String` out as capacity, pointer, length
 unsafe fn read_string<'a>(at: usize) -> Option<&'a str> {
     if !unsafe { crate::settings::readable(at, 24) } {
         return None;
@@ -375,7 +351,7 @@ unsafe fn read_string<'a>(at: usize) -> Option<&'a str> {
     std::str::from_utf8(unsafe { std::slice::from_raw_parts(pointer as *const u8, length) }).ok()
 }
 
-/// The content the plugins want instead, if any
+/// The content the plugins want instead, if any. The channel is the one last typed in.
 fn rewrite_content(original: &str) -> Option<String> {
     let channel = LAST_CHANNEL.load(Ordering::Relaxed);
     // A text command first ("/bold hi"), then what the plugins do to any message
@@ -395,16 +371,16 @@ fn rewrite_content(original: &str) -> Option<String> {
                 content = text;
             }
         }
-        // A plugin blocked it (its handler returned false): held back the way an empty message is
+        // A handler returned false, so hold it back as an empty message
         Some(Outcome::Drop) => content = String::new(),
         _ => {}
     }
-    // Empty is a choice too: SecretGuard holds a message back that way, and Discord refuses an empty one
+    // Empty is valid. Discord refuses an empty message, which is how SecretGuard holds one back.
     (content != original).then_some(content)
 }
 
-/// Stands in for the create-message body's serializer `(body, serializer)`: lends the body the plugins' content for
-/// the call
+/// Detour for the create-message body's serializer `(body, serializer)`. The new text is lent to the body for this call
+/// and Discord's put back, so its allocation is never touched.
 unsafe extern "C-unwind" fn message_detour(body: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(MESSAGE_ORIGINAL.load(Ordering::Relaxed)) };
     let field = body + CONTENT_OFFSET.load(Ordering::Relaxed) as usize;
@@ -426,7 +402,7 @@ unsafe extern "C-unwind" fn message_detour(body: usize, serializer: usize, a: us
     result
 }
 
-/// Stands in for `VoiceStateUpdate`'s serializer `(out, state)`: a `self_mute` the plugins change goes out for the call
+/// Detour for `VoiceStateUpdate`'s serializer `(out, state)`. A changed `self_mute` applies to this call only.
 unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(VOICE_ORIGINAL.load(Ordering::Relaxed)) };
     let mute_at = state + SELF_MUTE_OFFSET.load(Ordering::Relaxed) as usize;
@@ -481,7 +457,7 @@ fn rewrite_profile_by_plugins(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Stands in for the profile parser `(out, bytes, length)`: hands it the body the plugins made, for the call
+/// Detour for the profile parser `(out, bytes, length)`. Plugins see the body through `http.onResponse`.
 unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(PROFILE_ORIGINAL.load(Ordering::Relaxed)) };
     let replacement = std::panic::catch_unwind(|| {
@@ -517,7 +493,7 @@ fn rename_attachment(filename: &str, uploaded: Option<&str>) -> Option<String> {
     }
 }
 
-/// Stands in for an attachment's serializer `(attachment, serializer)`: lends it the name the plugins chose, for the call
+/// Detour for an attachment's serializer `(attachment, serializer)`. The new name is lent for this call.
 unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(ATTACHMENT_ORIGINAL.load(Ordering::Relaxed)) };
     let field = attachment + FILENAME_OFFSET.load(Ordering::Relaxed) as usize;
@@ -544,13 +520,13 @@ unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usi
     result
 }
 
-/// Stands in for the media loader's entry `(out, loader, request, flag)`: a picture a plugin chose goes in place of the
-/// address Phoenix built around its stand-in hash, before the loader looks it up or fetches it
+/// Detour for the media loader's entry `(out, loader, request, flag)`. Swaps in a plugin's picture URL before the loader
+/// looks it up or fetches it.
 unsafe extern "C-unwind" fn media_detour(out: usize, loader: usize, request: usize, flag: usize, a: usize, b: usize) -> usize {
     let original: Call = unsafe { std::mem::transmute(MEDIA_ORIGINAL.load(Ordering::Relaxed)) };
     if crate::images::any() && request != 0 {
         let field = request + URL_OFFSET.load(Ordering::Relaxed) as usize;
-        // SAFETY: the request is the loader's to own for this call; its address is checked before it is touched
+        // SAFETY: the loader owns the request for this call, and the URL is checked before it is touched
         _ = std::panic::catch_unwind(|| unsafe { crate::images::rewrite_in_place(field) });
     }
     unsafe { original(out, loader, request, flag, a, b) }

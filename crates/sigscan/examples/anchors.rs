@@ -1,8 +1,6 @@
-//! Reports what a client build can be located by: `cargo run --release --example anchors -- <exe> <text>...`
-//!
-//! Each argument after the path is a string to look for, or `@file` to take one string per line from a file, which
-//! keeps paths and quotes out of the shell. For every one it prints where the string sits in read-only data and which
-//! functions load it, so a locator can be judged before any code depends on it. Reads the file only.
+//! Reports what a build can be located by: `cargo run --release --example anchors -- <exe> <text>...`. Each argument is
+//! a string, or `@file` for one per line, which keeps quotes out of the shell. Prints where each string sits in
+//! read-only data and which functions load it.
 
 use std::time::Instant;
 
@@ -87,7 +85,7 @@ fn main() {
 /// A single match is what a locator wants; several mean the anchor needs narrowing
 fn verdict(functions: &[Function]) -> String {
     match functions {
-        [] => ": nothing — the literal may be inlined or merged".into(),
+        [] => ": nothing (the literal may be inlined or merged)".into(),
         [only] => format!(": {} <- usable as is", describe(only)),
         many => format!(": {} <- too many, narrow it", list(many.iter().map(describe))),
     }

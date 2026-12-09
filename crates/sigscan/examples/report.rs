@@ -1,8 +1,6 @@
-//! Runs a locator manifest over a whole build: `cargo run --release --example report -- <exe> <manifest.json>`.
-//!
-//! Builds the cross-reference index once, resolves every locator, and prints the single function each found or why it
-//! didn't. Gate locators are reported separately: they are optional patches, so their misses don't gate a build.
-//! Exits non-zero if any main locator failed. Reads the files only.
+//! Runs a locator manifest over a build: `cargo run --release --example report -- <exe> <manifest.json>`. Prints the
+//! function each locator found or why it didn't. Gate locators are listed apart since they are optional. Exits
+//! non-zero if a main locator failed.
 
 use std::process::ExitCode;
 use std::time::Instant;

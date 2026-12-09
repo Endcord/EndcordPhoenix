@@ -1,8 +1,5 @@
-//! Lists the source files a build was compiled from: `cargo run --release --example paths -- <exe> [filter]`
-//!
-//! Every `panic!` site stores its file path as a `&str` in data, so the `&str` table holds the client's source layout.
-//! Prints each path that looks like a Rust source file once, with how many functions load it, sorted by path. With a
-//! filter, only paths containing it. Reads the file only.
+//! Lists the source files a build was compiled from: `cargo run --release --example paths -- <exe> [filter]`. Panic
+//! sites keep their file path as a `&str` in data, so each `.rs` path is printed once with how many functions load it.
 
 use std::collections::BTreeMap;
 

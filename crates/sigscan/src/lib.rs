@@ -170,8 +170,8 @@ impl<'a> Image<'a> {
     }
 
     /// Like `functions_using_string`, for Rust `&str` literals. Rust strings aren't NUL-terminated, so a literal that
-    /// starts another one shares its address ("MESSAGE" inside "MESSAGE_CREATE"); this also wants the string's
-    /// length loaded as an immediate next to the pointer, which tells them apart.
+    /// starts another one shares its address ("MESSAGE" inside "MESSAGE_CREATE"). Requiring the length as an immediate
+    /// next to the pointer tells them apart.
     pub fn functions_using_str(&self, text: &str) -> Vec<Function> {
         let Ok(length) = u32::try_from(text.len()) else { return Vec::new() };
         let functions: BTreeSet<Function> = self

@@ -1,11 +1,8 @@
-// SendTimestamps: Endcord's SendTimestamps on Phoenix. A time written in backticks in your message, like `18:30` or
-// `6:30 PM`, goes out as a timestamp everyone sees in their own time zone (the next time it is that time). For any date,
-// "/timestamp 2026-12-24 18:00 R" sends one in the format you choose (t, T, d, D, f, F or R), standing in for Endcord's
-// picker button in the chat bar.
+// /timestamp stands in for Endcord's picker button in the chat bar.
 
 const FORMATS = ["t", "T", "d", "D", "f", "F", "s", "S", "R"];
 
-// "18:30", "6:30 PM", "0:13PM": today at that time, or tomorrow if it has passed
+// today at that time, or tomorrow if it has passed
 function parseTime(time) {
     const match = /^`(\d{1,2}):(\d{2}) ?(AM|PM)?`$/i.exec(time);
     if (!match) return time;
@@ -24,7 +21,7 @@ function parseTime(time) {
     return `<t:${Math.round(seconds)}:t>`;
 }
 
-// "2026-12-24 18:00", "2026-12-24", "18:00" (today), in your own time zone
+// "2026-12-24 18:00", "2026-12-24" or "18:00" (today), in local time
 function parseDate(text) {
     const match = /^(?:(\d{4})-(\d{1,2})-(\d{1,2}))?(?:[ T]?(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(text.trim());
     if (!match || (!match[1] && !match[4])) return null;
@@ -37,13 +34,13 @@ function parseDate(text) {
 
 export default definePlugin({
     name: "SendTimestamps",
-    description: "Sends timestamps that show in everyone's own time zone, from a button in the chat box or by typing a shortcut.",
+    description: "Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Commands"],
     settings: {
-        replaceMessageContents: { type: "boolean", default: true, description: "Replace timestamps in message contents" }
+        replaceMessageContents: { type: "boolean", default: true, description: "Turn times in backticks, like `18:30`, into timestamps" }
     },
     start(ctx) {
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {

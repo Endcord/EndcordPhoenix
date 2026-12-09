@@ -1,5 +1,4 @@
-//! The plugins Endcord knows, each with its on/off state, and the switch that changes one. Data only: Discord's
-//! Plugins page draws these rows, and a switch writes the config file the loader reads.
+//! The plugin list with each plugin's on/off state, and the switch that changes it in the config.
 
 use std::io;
 
@@ -9,9 +8,8 @@ use crate::{Config, Paths, plugin_sources, valid_plugin_id};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRow {
     pub id: String,
-    /// Shipped inside Endcord, rather than a `plugins\*.js` file the user put there
+    /// Shipped with Endcord, not a user's `plugins\*.js` file
     pub builtin: bool,
-    /// The switch: on when the config says so
     pub enabled: bool,
 }
 
@@ -27,8 +25,7 @@ pub fn plugin_rows(paths: &Paths) -> Vec<PluginRow> {
         .collect()
 }
 
-/// Turns one plugin on or off, and writes the config the loader reads. An id that isn't a valid plugin id is refused
-/// before anything is written.
+/// Turns a plugin on or off in the config. An invalid id is refused before anything is written.
 pub fn set_plugin(paths: &Paths, id: &str, enabled: bool) -> io::Result<()> {
     if !valid_plugin_id(id) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plugin id"));

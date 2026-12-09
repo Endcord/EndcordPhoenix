@@ -1,23 +1,18 @@
-// FakeMute: Endcord's FakeMute on Phoenix. While it is on, the voice state Discord sends says you are muted, so the
-// others see you muted, but your microphone keeps sending: Discord itself isn't muted. The voice state coming back
-// for you is turned back to what Discord really has, so it doesn't mute itself from it.
-//
-// Discord sends your voice state when you join a channel or change your mute or deafen; the switch takes effect then
-// (mute and unmute once to send it right away). Endcord's buttons by your name and in the chat bar have no place in
-// Phoenix's own panels: the switch is in this plugin's settings.
+// The voice state you send says muted while the microphone keeps sending. The state that comes back is set to the real
+// one so Discord doesn't mute itself. Discord only sends your state on a join, mute or deafen, so the switch waits for one.
 
 export default definePlugin({
     name: "FakeMute",
-    description: "Appear muted to others in voice channels while keeping your microphone active. Toggle from the plugin's settings.",
+    description: "Appear muted to others in voice while your microphone stays on. Switch it on in the settings.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["popular", "Voice", "Utility"],
     settings: {
-        active: { type: "boolean", default: false, description: "Fake Mute: appear muted without muting" }
+        active: { type: "boolean", default: false, description: "Appear muted without muting" }
     },
     start(ctx) {
-        // What Discord last really sent for your mute
+        // The mute Discord really sent last
         let realMute = null;
 
         ctx.gateway.onSend("VOICE_STATE_UPDATE", state => {
@@ -35,8 +30,8 @@ export default definePlugin({
             if (key !== "active") return;
             ctx.ui.toast(
                 ctx.settings.active
-                    ? "Fake Mute is on: mute and unmute once, or join a channel, and the others see you muted."
-                    : "Fake Mute is off: mute and unmute once, or join a channel, and the others see you as you are."
+                    ? "Fake Mute is on. Mute and unmute once, or join a channel, for others to see it."
+                    : "Fake Mute is off. Mute and unmute once, or join a channel, for the change to reach others."
             );
         });
     }

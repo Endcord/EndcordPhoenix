@@ -1,5 +1,3 @@
-// VibeCheck: Endcord's VibeCheck on Phoenix. Typed as a message, "/vibe …" is sent as what the command makes of it (Phoenix's own command list doesn't take Endcord's, so the command is read from the message as you send it).
-
 const VIBES = [
     "✦ the vibes are immaculate ✦",
     "🌴 endless summer, endless mall 🌴",
@@ -15,7 +13,7 @@ const VIBES = [
 
 export default definePlugin({
     name: "VibeCheck",
-    description: "Adds /vibe to drop a random vaporwave mood into chat.",
+    description: "Adds /vibe to drop a random vaporwave mood into chat",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
