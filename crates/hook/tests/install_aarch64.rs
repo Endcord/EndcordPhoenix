@@ -29,18 +29,22 @@ fn flush(start: *mut u8, length: usize) {
 fn flush(start: *mut u8, length: usize) {
     use std::arch::asm;
     let (start, end) = (start as usize, start as usize + length);
-    // SAFETY: cache maintenance by address over a mapping this test just wrote; no memory changes.
+    // SAFETY: reads the cache type register, which Linux lets user space read, then does cache maintenance by address
+    // over a mapping this test just wrote; no memory changes.
     unsafe {
-        let mut at = start & !63;
+        let ctr: u64;
+        asm!("mrs {}, ctr_el0", out(reg) ctr);
+        let (data_line, code_line) = (4usize << ((ctr >> 16) & 0xf), 4usize << (ctr & 0xf));
+        let mut at = start & !(data_line - 1);
         while at < end {
             asm!("dc cvau, {}", in(reg) at);
-            at += 64;
+            at += data_line;
         }
         asm!("dsb ish");
-        let mut at = start & !63;
+        let mut at = start & !(code_line - 1);
         while at < end {
             asm!("ic ivau, {}", in(reg) at);
-            at += 64;
+            at += code_line;
         }
         asm!("dsb ish", "isb");
     }

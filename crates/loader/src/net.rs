@@ -332,8 +332,15 @@ mod curl {
             let mut chunk = [0u8; 64 << 10];
             loop {
                 match stdout.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
                     Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    // curl would block on a pipe nobody reads, past its own time limit, so it's stopped
+                    Err(error) => {
+                        _ = child.kill();
+                        _ = child.wait();
+                        return Err(format!("curl: {error}"));
+                    }
                 }
                 if bytes.len() > MOST + 16 {
                     _ = child.kill();
