@@ -312,6 +312,16 @@
             for (const name of permissions) {
                 if (!PERMISSIONS.includes(name)) throw new TypeError(`${name} isn't a permission. They are ${PERMISSIONS.join(", ")}`);
             }
+            const list = (key, what) => {
+                const value = exported[key] ?? [];
+                if (!Array.isArray(value) || value.some(item => typeof item !== "string" || !item)) throw new TypeError(`definePlugin's ${key} must be a list of ${what}`);
+                return [...new Set(value)];
+            };
+            const platforms = list("platforms", "platform names");
+            const conflicts = list("conflicts", "plugin ids");
+            if (exported.minEndcord !== undefined && (typeof exported.minEndcord !== "string" || !/^\d+\.\d+\.\d+/.test(exported.minEndcord))) {
+                throw new TypeError("definePlugin's minEndcord must be a version like 0.2.0");
+            }
             definition = exported;
             schema = exported.settings ?? {};
             // A broken hand-edited settings file leaves every setting at its default instead of failing the load. A
@@ -336,7 +346,10 @@
                 settings: schema,
                 actions: exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {},
                 restartNeeded: exported.restartNeeded === true,
-                permissions: [...new Set(permissions)]
+                permissions: [...new Set(permissions)],
+                minEndcord: exported.minEndcord ?? null,
+                platforms,
+                conflicts
             });
         },
         start(id) {

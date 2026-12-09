@@ -92,6 +92,12 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     restartNeeded?: boolean;
     /** Shown in the plugin's settings. Read when the plugin loads; without it the plugin gets only what needs none */
     permissions?: Permission[];
+    /** The oldest Endcord it runs on, like "0.2.0". An older one refuses to load it */
+    minEndcord?: string;
+    /** Where it runs. Left out, everywhere */
+    platforms?: ("windows" | "linux" | "macos" | "android" | "ios")[];
+    /** Plugin ids that change the same thing in a way that doesn't combine with this one. Turning one on turns the others off */
+    conflicts?: string[];
     /** Everything registered through `ctx` is removed when the plugin stops */
     start(ctx: PluginContext<S>): void;
     stop?(): void;

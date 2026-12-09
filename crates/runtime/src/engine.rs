@@ -98,6 +98,51 @@ pub struct PluginInfo {
     /// What it declared it reaches; the rest of the API throws for it
     #[serde(default)]
     pub permissions: Vec<Permission>,
+    /// The oldest Endcord it runs on
+    #[serde(default, rename = "minEndcord")]
+    pub min_endcord: Option<String>,
+    /// `windows`, `linux`, `macos`, `android`, `ios`. Empty runs everywhere.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// Plugins that change the same thing in a way that doesn't combine with this one
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+/// This Endcord, which the runtime ships with
+pub const ENDCORD_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The platform plugins name: `windows`, `linux`, `macos`, `android` or `ios`
+pub fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "windows",
+        "macos" => "macos",
+        "android" => "android",
+        "ios" => "ios",
+        _ => "linux",
+    }
+}
+
+/// `major.minor.patch` from the start of a version, a leading `v` and anything after a `-` or `+` ignored
+fn version_triple(text: &str) -> Option<(u64, u64, u64)> {
+    let core = text.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    Some((parts.next()??, parts.next().flatten().unwrap_or(0), parts.next().flatten().unwrap_or(0)))
+}
+
+impl PluginInfo {
+    /// Why this Endcord can't run it, if it can't
+    pub fn unsupported(&self) -> Option<String> {
+        if let Some(wanted) = &self.min_endcord
+            && version_triple(wanted) > version_triple(ENDCORD_VERSION)
+        {
+            return Some(format!("needs Endcord {wanted} or newer, this is {ENDCORD_VERSION}"));
+        }
+        if !self.platforms.is_empty() && !self.platforms.iter().any(|name| name == platform()) {
+            return Some(format!("runs on {}, not {}", self.platforms.join(", "), platform()));
+        }
+        None
+    }
 }
 
 fn default_category() -> String {
@@ -444,6 +489,9 @@ impl Engine {
         let (_, meta) = self.instantiate(id, source, &subscriptions, &[], "load")?;
         let mut info: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
         info.id = id.into();
+        if let Some(problem) = info.unsupported() {
+            return Err(Error::Plugin { plugin: id.into(), message: problem });
+        }
         self.plugins.push(Plugin { info: info.clone(), source: source.into(), vm: None, subscriptions });
         Ok(info)
     }

@@ -54,6 +54,22 @@ fn plugins_never_see_your_email_or_phone() {
 }
 
 #[test]
+fn a_plugin_for_a_newer_endcord_or_another_platform_is_refused() {
+    let (mut engine, _) = engine();
+    let module = |extra: &str| format!(r#"export default definePlugin({{ name: "T", description: "t", authors: [], {extra} start() {{}} }});"#);
+    let error = engine.load("newer", &module(r#"minEndcord: "999.0.0","#)).unwrap_err().to_string();
+    assert!(error.contains("needs Endcord 999.0.0 or newer"), "{error}");
+    let elsewhere = if endcord_runtime::platform() == "ios" { "android" } else { "ios" };
+    let error = engine.load("elsewhere", &module(&format!(r#"platforms: ["{elsewhere}"],"#))).unwrap_err().to_string();
+    assert!(error.contains(&format!("runs on {elsewhere}")), "{error}");
+    let here = endcord_runtime::platform();
+    let info = engine.load("fits", &module(&format!(r#"minEndcord: "0.0.1", platforms: ["{here}"], conflicts: ["other", "other"],"#))).unwrap();
+    assert_eq!(info.conflicts, ["other"]);
+    assert!(engine.load("bad", &module(r#"minEndcord: "soon","#)).is_err());
+    assert!(engine.load("bad2", &module(r#"conflicts: "other","#)).is_err());
+}
+
+#[test]
 fn reads_the_definition() {
     let (mut engine, _) = engine();
     let source = r#"export default definePlugin({
