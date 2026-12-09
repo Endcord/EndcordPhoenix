@@ -96,12 +96,15 @@ pub fn daily(paths: &Paths, now: u64) -> bool {
     now.saturating_sub(last) >= DAILY_EVERY && take(paths, "daily", now).is_ok()
 }
 
-/// Puts a snapshot back: the config, and every plugin's settings as they were (a plugin without a file then goes back
-/// to its defaults). What's there now is kept as a `restore` snapshot first.
+/// Puts a snapshot back: which plugins are on, and every plugin's settings as they were (a plugin without a file then
+/// goes back to its defaults). The rest of the config (update choices, a version gone back from, profiles, links)
+/// stays as it is now. What's there now is kept as a `restore` snapshot first.
 pub fn restore(paths: &Paths, at: u64, now: u64) -> io::Result<()> {
     let snapshot = list(paths).into_iter().find(|snapshot| snapshot.at == at).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such snapshot"))?;
     take(paths, "restore", now.max(at + 1))?;
-    let config: Config = serde_json::from_value(snapshot.config).map_err(io::Error::other)?;
+    let then: Config = serde_json::from_value(snapshot.config).map_err(io::Error::other)?;
+    let mut config = Config::load(paths);
+    config.plugins = then.plugins;
     config.save(paths)?;
     fs::create_dir_all(paths.settings_folder())?;
     for entry in fs::read_dir(paths.settings_folder())?.flatten() {
@@ -142,8 +145,12 @@ mod tests {
         fs::write(paths.settings("a"), br#"{"word":"after"}"#).unwrap();
         fs::write(paths.settings("b"), br#"{"x":1}"#).unwrap();
 
+        let mut later = Config::load(&paths);
+        later.skip_version = Some("0.2.0".into());
+        later.save(&paths).unwrap();
         restore(&paths, at, 2_000).unwrap();
         let config = Config::load(&paths);
+        assert_eq!(config.skip_version.as_deref(), Some("0.2.0"), "only plugins come back, not the update choices");
         assert!(config.enabled("a") && !config.enabled("b"));
         assert_eq!(read_json(&paths.settings("a")).unwrap()["word"], "before");
         assert!(!paths.settings("b").exists(), "a plugin with no settings then goes back to its defaults");
