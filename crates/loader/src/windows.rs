@@ -119,6 +119,10 @@ fn init() -> Result<(), ()> {
             let problem = format!("{} didn't resolve on this Discord build, so plugins get no gateway events", failed.join(", "));
             log.warn(&problem);
             status.problem = Some(problem);
+            // Listed as hooks that are off, so the Endcord page's header names them
+            for name in failed {
+                status.hooks.push(HookStatus { name, active: false, problem: Some("not found on this Discord build".into()) });
+            }
             located
         }
     };
