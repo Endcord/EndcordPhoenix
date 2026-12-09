@@ -3,29 +3,41 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use endcord_runtime::Level;
 
-/// Past this size the log moves to `endcord.old.log` at the next start
+/// Past this size the log moves to `endcord.old.log`, at the next start or as it's written
 const ROTATE_AT: u64 = 2 << 20;
 
+struct Open {
+    file: Option<File>,
+    path: PathBuf,
+    size: u64,
+    limit: u64,
+}
+
 pub struct Log {
-    file: Mutex<Option<File>>,
+    open: Mutex<Open>,
 }
 
 impl Log {
     pub fn open(path: &Path) -> Self {
+        Self::open_with(path, ROTATE_AT)
+    }
+
+    fn open_with(path: &Path, limit: u64) -> Self {
         if let Some(parent) = path.parent() {
             _ = fs::create_dir_all(parent);
         }
-        if fs::metadata(path).is_ok_and(|meta| meta.len() > ROTATE_AT) {
+        if fs::metadata(path).is_ok_and(|meta| meta.len() > limit) {
             _ = fs::rename(path, path.with_extension("old.log"));
         }
         let file = OpenOptions::new().create(true).append(true).open(path).ok();
-        Self { file: Mutex::new(file) }
+        let size = fs::metadata(path).map_or(0, |meta| meta.len());
+        Self { open: Mutex::new(Open { file, path: path.to_owned(), size, limit }) }
     }
 
     pub fn write(&self, source: &str, level: Level, message: &str) {
@@ -35,8 +47,18 @@ impl Log {
             Level::Error => "ERROR",
         };
         let line = format!("{} [{source}] {level} {message}\n", timestamp(SystemTime::now()));
-        if let Some(file) = self.file.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-            _ = file.write_all(line.as_bytes());
+        let mut open = self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A long session with debug logging on would otherwise grow the file without end
+        if open.size + line.len() as u64 > open.limit * 2 {
+            open.file = None;
+            _ = fs::rename(&open.path, open.path.with_extension("old.log"));
+            open.file = OpenOptions::new().create(true).append(true).open(&open.path).ok();
+            open.size = 0;
+        }
+        if let Some(file) = open.file.as_mut()
+            && file.write_all(line.as_bytes()).is_ok()
+        {
+            open.size += line.len() as u64;
         }
     }
 
@@ -85,6 +107,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_log_that_grows_too_big_moves_aside_while_running() {
+        let folder = std::env::temp_dir().join(format!("endcord-log-{}", std::process::id()));
+        let path = folder.join("endcord.log");
+        let log = Log::open_with(&path, 1000);
+        for _ in 0..100 {
+            log.info("a line that takes up some room in the file");
+        }
+        assert!(fs::metadata(&path).unwrap().len() <= 2000);
+        assert!(path.with_extension("old.log").exists());
+        let last = fs::read_to_string(&path).unwrap();
+        assert!(last.ends_with("in the file\n"), "whole lines, one per write");
+        _ = fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn timestamps_are_utc_calendar_time() {
