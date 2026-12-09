@@ -9,7 +9,13 @@ const CONTRACTIONS = {
     "they've": "they have", "you'd": "you would", "he'd": "he would", "she'd": "she would", "it'd": "it would",
     "we'd": "we would", "they'd": "they would", "y'all": "you all", "here's": "here is"
 };
-const WITHOUT_APOSTROPHE = Object.fromEntries(Object.keys(CONTRACTIONS).map(contraction => [contraction.replace(/'/g, ""), contraction]));
+// Without their apostrophe these are words of their own ("I feel ill", "a shed"), so they're left alone
+const REAL_WORDS = new Set(["ill", "shed", "wed", "hed", "wont"]);
+const WITHOUT_APOSTROPHE = Object.fromEntries(
+    Object.keys(CONTRACTIONS)
+        .map(contraction => [contraction.replace(/'/g, ""), contraction])
+        .filter(([bare]) => !REAL_WORDS.has(bare))
+);
 const MISSING = new RegExp(`\\b(${Object.keys(WITHOUT_APOSTROPHE).join("|")})\\b`, "gi");
 const EXPANDABLE = new RegExp(`\\b(${Object.keys(CONTRACTIONS).join("|")})\\b`, "gi");
 // Splits after . ? ! (not inside "e.g.", "Mr." or "...") and at line breaks, keeping the separators
@@ -81,9 +87,9 @@ export default definePlugin({
     start(ctx) {
         const polish = input => {
             const s = ctx.settings;
-            // Code stays exactly as typed
+            // Code, links, and mentions, channels and custom emoji stay exactly as typed
             const code = [];
-            let text = input.replace(/```[\s\S]*?```|`[\s\S]*?`/g, block => {
+            let text = input.replace(/```[\s\S]*?```|`[\s\S]*?`|https?:\/\/\S+|<[^<>\s]+>/g, block => {
                 code.push(block);
                 return `__CODE_BLOCK_${code.length - 1}__`;
             });

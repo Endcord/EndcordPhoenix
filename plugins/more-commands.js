@@ -64,8 +64,8 @@ function uwuify(message) {
     if (!words) return "";
     let out = "";
     for (const word of words) {
-        // A run of one character (spaces, "!!!") and links stay as they are
-        if ([...word].every(char => char === word[0]) || word.startsWith("https://")) {
+        // A run of one character (spaces, "!!!"), links, and mentions, channels and custom emoji stay as they are
+        if ([...word].every(char => char === word[0]) || /^https?:\/\//.test(word) || /^<[^>]*>$/.test(word)) {
             out += word;
             continue;
         }
@@ -138,7 +138,8 @@ export default definePlugin({
 
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {
             const content = request.body?.content;
-            if (!ctx.settings.uwuEveryMessage || typeof content !== "string" || !content.trim()) return;
+            // A command another plugin holds back (/remindme, /tags) must reach it as typed
+            if (!ctx.settings.uwuEveryMessage || typeof content !== "string" || !content.trim() || content.trimStart().startsWith("/")) return;
             return { ...request, body: { ...request.body, content: uwuify(content) } };
         });
     },

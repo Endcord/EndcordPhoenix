@@ -32,10 +32,16 @@ export default definePlugin({
         const learnGuild = guild => {
             for (const channel of [...(guild.channels ?? []), ...(guild.threads ?? [])]) learnChannel(channel, guild.id);
         };
-        const stillMuted = entry => Boolean(entry?.muted) && !(entry.mute_config?.end_time && Date.parse(entry.mute_config.end_time) < Date.now());
+        // A mute as false, or until when: Infinity for good, else the end of a timed mute. Discord sends nothing when a
+        // timed mute ends, so it's checked when a message comes.
+        const until = entry => {
+            if (!entry?.muted) return 0;
+            const end = entry.mute_config?.end_time ? Date.parse(entry.mute_config.end_time) : NaN;
+            return Number.isFinite(end) ? end : Infinity;
+        };
         const learnMuting = entry => {
-            const overrides = new Map((entry.channel_overrides ?? []).map(override => [String(override.channel_id), stillMuted(override)]));
-            muting.set(entry.guild_id ? String(entry.guild_id) : "", { muted: stillMuted(entry), channels: overrides });
+            const overrides = new Map((entry.channel_overrides ?? []).map(override => [String(override.channel_id), until(override)]));
+            muting.set(entry.guild_id ? String(entry.guild_id) : "", { muted: until(entry), channels: overrides });
         };
         const learnRelationship = relationship => relationships.set(String(relationship.id ?? relationship.user?.id), Number(relationship.type));
 
@@ -68,10 +74,12 @@ export default definePlugin({
             if (relationships.get(String(authorId)) === 2) return true;
             const settings = muting.get(guildId ?? "");
             if (!settings) return false;
-            if (settings.muted || settings.channels.get(channelId)) return true;
+            const now = Date.now();
+            const on = time => (time ?? 0) > now;
+            if (on(settings.muted) || on(settings.channels.get(channelId))) return true;
             // A channel in a muted category
             const parent = channels.get(channelId)?.parent;
-            return Boolean(parent && settings.channels.get(parent));
+            return Boolean(parent && on(settings.channels.get(parent)));
         };
 
         const formatContent = message => {

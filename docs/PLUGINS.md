@@ -46,9 +46,9 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | NoProfileThemes | `no-profile-themes` | Completely removes Nitro profile themes from everyone but yourself | Appearance | requests |
 | NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
 | oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
+| OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
 | PingNotifications | `ping-notifications` | Customizable notifications with improved mention formatting | Chat, Friends, Notifications, Servers | gateway |
 | PolishWording | `polish-wording` | Tweaks your messages to make them look nicer and have better grammar. See settings | Chat | requests |
-| OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
 | RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests |
 | ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway |
@@ -179,6 +179,8 @@ Phoenix and the Electron build.
 - BypassStatus, MessageNotifier, KeywordNotify, WhosWatching and WebcamStartNotifier use Windows notifications. The
   lists Endcord fills from right-click menus are settings (comma-separated ids). WhosWatching's button also copies its
   list.
+- CustomCommands refuses a tag called `tags`. A tag named like another plugin's command (BoldText's `/bold`) only runs
+  while that plugin is off, since plugins answer commands in the order of their ids.
 - CustomCommands makes, lists and deletes tags with `/tags create`, `/tags list` and `/tags delete`, held back from the
   chat, since Phoenix has no window to make them in. Answers are notifications, and there's no "only you" option.
 - EncryptedMessage replaces the chat-bar lock with the "Encrypt messages you send" switch, and the technique is a
@@ -194,6 +196,8 @@ Phoenix and the Electron build.
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small
   card under the message, so the text Discord puts in the edit box stays yours. Endcord's red overlay has no
   counterpart.
+- MoreCommands' "uwuify every message" leaves commands, links, mentions and custom emoji alone, so a command another
+  plugin holds back (/remindme, /tags) still reaches it. Endcord's version changed them too.
 - MoreCommands keeps the commands that make text to send. /wordcount, /countdown, /ping and /echo answer only you,
   and /nekos, /anime-boys, /randomanimal, /gifroulette, /friendcloud and /imgtogif fetch or draw pictures, which a text
   command on Phoenix can't do in time. /transform and the setting that uwuifies all of Discord's text are left out too.
@@ -202,7 +206,9 @@ Phoenix and the Electron build.
 - NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
 - PingNotifications reads mutes from what Discord sends at start and as you change them, and a click on its
   notification doesn't open the message.
-- PolishWording changes messages you send, not edits, since Phoenix's edits don't pass through Endcord.
+- PolishWording changes messages you send, not edits, since Phoenix's edits don't pass through Endcord. It leaves
+  links, mentions and custom emoji as typed, and doesn't turn "ill", "shed", "wed", "hed" or "wont" into
+  contractions, which Endcord's version did.
 - RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.

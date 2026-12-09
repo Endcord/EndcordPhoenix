@@ -206,3 +206,23 @@ fn polish_wording_fixes_what_its_settings_say() {
     assert_eq!(send(&mut engine, "5", "dont stop"), None);
     no_errors(&host);
 }
+
+#[test]
+fn plugins_that_rewrite_text_leave_commands_links_and_emoji_alone() {
+    let (mut engine, host) = with(&["more-commands", "remind-me", "polish-wording"]);
+    engine.set_setting("more-commands", "uwuEveryMessage", "true").unwrap();
+    assert_eq!(send(&mut engine, "5", "/remindme 5 m buy milk").as_deref(), Some(""), "the reminder is held back, not uwuified and sent");
+    let sent = send(&mut engine, "5", "look <:lol:123456789012345678> https://ex.test/really").unwrap();
+    assert!(sent.starts_with("wook <:lol:123456789012345678> https://ex.test/really "), "{sent}");
+
+    let (mut engine, host2) = with(&["polish-wording"]);
+    assert_eq!(send(&mut engine, "5", "I feel ill, see https://x.test/im/a <:dont:1>"), None, "a real word, a link and an emoji");
+    assert_eq!(send(&mut engine, "5", "im fine").as_deref(), Some("i'm fine"));
+
+    let (mut engine, host3) = with(&["custom-commands"]);
+    send(&mut engine, "5", "/tags create tags x");
+    assert!(host3.toasts().last().unwrap().1.contains("can't be called tags"));
+    no_errors(&host);
+    no_errors(&host2);
+    no_errors(&host3);
+}

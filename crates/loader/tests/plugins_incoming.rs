@@ -478,3 +478,23 @@ fn ping_notifications_tell_you_about_mentions_and_dms_unless_muted() {
     assert_eq!(host.toasts().len(), toasts + 1, "nothing on Do Not Disturb");
     no_errors(&host);
 }
+
+#[test]
+fn a_timed_mute_ends_on_its_own() {
+    let (mut engine, host) = with("ping-notifications");
+    let soon = "2000-01-01T00:00:00+00:00";
+    event(
+        &mut engine,
+        "READY",
+        json!({
+            "user": { "id": "1", "username": "me" },
+            "guilds": [{ "id": "200", "channels": [{ "id": "100", "name": "general", "type": 0 }] }],
+            "user_guild_settings": { "entries": [{ "guild_id": "200", "muted": true, "mute_config": { "end_time": soon } }] }
+        }),
+    );
+    let mut ping = message("100", Some("200"), friend(), "hey <@1>");
+    ping["mentions"] = json!([{ "id": "1", "username": "me" }]);
+    event(&mut engine, "MESSAGE_CREATE", ping);
+    assert_eq!(host.toasts().last().unwrap().1, "Friend in general: hey @me", "the mute ended in 2000");
+    no_errors(&host);
+}

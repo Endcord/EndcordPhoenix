@@ -59,6 +59,7 @@ export default definePlugin({
                 case "create": {
                     const message = text.trim().slice(action.length).trim().slice(name.length).trim();
                     if (!NAME.test(name.toLowerCase()) || !message) return "Write it as /tags create name the message. Names are letters, digits, - and _.";
+                    if (name.toLowerCase() === "tags") return "A tag can't be called tags, or /tags would stop working";
                     const key = name.toLowerCase();
                     try {
                         register(key, message);
