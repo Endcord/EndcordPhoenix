@@ -80,8 +80,8 @@ settings: a header card with the page's buttons, then sections of cards.
 
 | Page | What it has |
 |---|---|
-| Endcord | The version, a problem line when something is wrong, and Relaunch Discord. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders. Developer: debug logging, the crash probe, the log, reload plugins, clear cache. Troubleshooting: safe mode. About: the Endcord server and the source code |
-| Plugins | Counts that filter the list, a search, Show and tag filters, then a card per plugin, two to a row, with its POPULAR or NEW tag, a settings gear and its switch. The gear opens the plugin's settings in a panel over the cards. Your own plugins go in the Plugins folder |
+| Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for what a crash turned off and for plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders. Developer: debug logging, the crash probe, the log, reload plugins, clear cache. Troubleshooting: safe mode. About: the Endcord server and the source code |
+| Plugins | Counts that filter the list, a search, Show and tag filters, then a card per plugin, two to a row, with its POPULAR or NEW tag, a settings gear and its switch. The gear opens the plugin's settings in a panel over the cards. Profiles under the cards save and switch sets of plugins. Your own plugins go in the Plugins folder |
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
 | Updater | Check for updates, Update automatically, Include pre-releases, the last check, and What's new |
 
