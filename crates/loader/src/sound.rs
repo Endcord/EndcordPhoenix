@@ -57,11 +57,12 @@ pub fn play(url: &str, volume: f64) -> bool {
             }
         }
         let alias = format!("endcord{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        let kind = if path.extension().is_some_and(|ext| ext == "wav") { "waveaudio" } else { "mpegvideo" };
-        if send(&format!("open \"{}\" type {kind} alias {alias}", path.display())) == 0 {
-            if kind == "mpegvideo" {
-                send(&format!("setaudio {alias} volume to {level}"));
-            }
+        // mpegvideo plays WAV too and is the one that takes a volume; waveaudio is the fallback, at full volume
+        let opened = send(&format!("open \"{}\" type mpegvideo alias {alias}", path.display())) == 0;
+        if opened {
+            send(&format!("setaudio {alias} volume to {level}"));
+        }
+        if opened || send(&format!("open \"{}\" type waveaudio alias {alias}", path.display())) == 0 {
             send(&format!("play {alias} wait"));
             send(&format!("close {alias}"));
         }
