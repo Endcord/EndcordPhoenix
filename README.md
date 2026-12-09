@@ -70,7 +70,7 @@ with its own cards, switches and buttons: a header card with the page's buttons,
 |---|---|
 | **Endcord** | The version, how Endcord is doing, **Reload Plugins** and **Relaunch Discord**. **Overview** cards (plugins on, gateway events, updates), **Quick Actions**, **Troubleshooting** (Safe Mode) and **About** |
 | **Plugins** | Filters (All, Enabled, Disabled, Popular), then a card per plugin, two to a row: its name, POPULAR / NEW tags, a settings gear and its switch. The gear opens the plugin's settings on their own screen: on/off and pick-one settings as switches, numbers and text with the `settings\<id>.json` they are set in. **Open Folder** to add your own |
-| **Custom Profile** | CustomProfile's editor: names, pictures, profile colours (colours to pick), badges with their icons, decorations; **Share** and **Join the Endcord server** |
+| **Custom Profile** (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, badges with their icons; **Save**, **Share** and **Join the Endcord server** |
 | **Updater** | **Check for Updates**, **Automatically update**, **Include pre-releases**, the last check, and **What's New** |
 
 Every switch writes a file under `%APPDATA%\EndcordPhoenix`, and the loader applies it within a second, so editing those

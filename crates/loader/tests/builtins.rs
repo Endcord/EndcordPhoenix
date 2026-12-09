@@ -226,24 +226,51 @@ fn every_builtins_options_show_in_its_settings() {
     }
     let (mut flags, mut choices, mut files, mut colors) = (0, 0, 0, 0);
     let mut actions = Vec::new();
-    // Settings that belong to a page of their own (CustomProfile's) are on that page, the rest in the plugin's panel
+    // Settings that belong to a page of their own (CustomProfile's) are on that page, the rest in the plugin's panel.
+    // The page's changes are held until Save, so its actions come wrapped as drafts.
     let profile = page::build(&paths, "profile", &catalog, "0.0.0", &View::default());
+    let inner = |action: &Action| -> Action {
+        match action {
+            Action::Draft(inside) => (**inside).clone(),
+            other => other.clone(),
+        }
+    };
+    // A drop-down with a search lists its choices only while open: each is opened to see them
+    let mut opened: Vec<(Action, bool)> = Vec::new();
+    for dropdown in profile.dropdowns().into_iter().filter(|dropdown| dropdown.searchable) {
+        let view = View { dropdown: Some(dropdown.id), ..View::default() };
+        let open = page::build(&paths, "profile", &catalog, "0.0.0", &view);
+        let listed = open.dropdown(dropdown.id).expect("it is still there");
+        assert!(listed.open && listed.search.is_some() && listed.options.len() <= page::MAX_FOUND, "{:?} opens with its search", dropdown.id);
+        opened.extend(listed.options.iter().map(|option| (option.action.clone(), option.primary)));
+    }
     for (id, meta) in &catalog {
         let view = View { settings: Some(id.clone()), ..View::default() };
         let panel = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
-            let built = if setting.get("page").is_some() { &profile } else { &panel };
+            let on_page = setting.get("page").is_some();
+            let built = if on_page { &profile } else { &panel };
             let switches = built.switches();
             // A pick-one setting's choices: buttons, or the choices of its drop-down
             let mut picks: Vec<(Action, bool)> = built.choices().into_iter().map(|(action, _, picked)| (action.clone(), picked)).collect();
             for dropdown in built.dropdowns() {
                 picks.extend(dropdown.options.iter().map(|option| (option.action.clone(), option.primary)));
             }
+            if on_page {
+                picks.extend(opened.iter().cloned());
+            }
             let controls: Vec<Action> = built.controls().iter().map(|control| control.action()).collect();
-            let mine = |action: &Action| matches!(action, Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key);
+            let mine = |action: &Action| matches!(inner(action), Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == *id && k == *key);
             let rows: Vec<_> = switches.iter().filter(|(action, ..)| mine(action)).collect();
             let buttons: Vec<_> = picks.iter().filter(|(action, ..)| mine(action)).collect();
-            let field = controls.iter().any(|action| matches!(action, Action::Edit { plugin, key: k, .. } if plugin == id && k == key));
+            let field = controls.iter().any(|action| matches!(inner(action), Action::Edit { plugin, key: k, .. } if plugin == *id && k == *key));
+            let typed = |action: &Action| matches!(inner(action), Action::Edit { plugin, key: k, .. } if plugin == *id && k == *key);
+            let theirs: Vec<&Action> =
+                switches.iter().map(|(action, ..)| *action).chain(controls.iter()).filter(|action| mine(action) || typed(action)).collect();
+            assert!(
+                theirs.iter().all(|action| matches!(action, Action::Draft(_)) == on_page),
+                "{id}.{key}: the page's changes wait for Save, the panel's are written at once"
+            );
             if setting.get("page").is_some() {
                 actions.extend(rows.iter().map(|(action, ..)| (*action).clone()));
                 actions.extend(buttons.iter().map(|(action, _)| action.clone()));
@@ -259,8 +286,22 @@ fn every_builtins_options_show_in_its_settings() {
                     choices += buttons.len();
                 }
                 Some("color") => {
-                    assert!(field, "{id}.{key} has a field for its #rrggbb");
-                    assert!(controls.iter().filter(|action| mine(action)).count() >= page::PALETTE.len(), "{id}.{key} has colours to pick from");
+                    let opens = controls.iter().find(|action| matches!(inner(action), Action::Picker { plugin, key: k } if plugin == *id && k == *key));
+                    let opens = opens.unwrap_or_else(|| panic!("{id}.{key} has a field that opens its picker")).clone();
+                    // Opened, its picker has the square, the hue bar, the numbers and colours to pick
+                    let mut view = View { settings: Some(id.clone()), ..View::default() };
+                    page::act(&paths, &opens, true, &mut view).unwrap();
+                    let open = page::build(&paths, if on_page { "profile" } else { "plugins" }, &catalog, "0.0.0", &view);
+                    let picks = open
+                        .controls()
+                        .iter()
+                        .map(|control| inner(&control.action()))
+                        .filter(|action| matches!(action, Action::Pick { plugin, key: k, .. } | Action::Hue { plugin, key: k, .. } | Action::Choice { plugin, key: k, .. } if plugin == id && k == key))
+                        .count();
+                    assert!(
+                        picks >= page::PICKER_COLUMNS * page::PICKER_ROWS + page::PICKER_HUES + page::PALETTE.len(),
+                        "{id}.{key} has colours to pick from: {picks}"
+                    );
                     colors += 1;
                 }
                 _ => {
@@ -282,11 +323,14 @@ fn every_builtins_options_show_in_its_settings() {
     assert_eq!(colors, kinds("color"), "every colour option has its colours");
     assert!(flags > 0 && choices > 0);
 
-    // Flip every switch the way Discord would, then hand the files to the engine as the loader does.
+    // Flip every switch the way Discord would (saving the page's), then hand the files to the engine as the loader does.
     let mut view = View::default();
     for action in &actions {
         page::act(&paths, action, true, &mut view).unwrap();
     }
+    assert!(view.has_unsaved(page::PROFILE_PLUGIN), "the profile page held its changes");
+    page::act(&paths, &Action::Save(page::PROFILE_PLUGIN.into()), true, &mut view).unwrap();
+    assert!(!view.has_unsaved(page::PROFILE_PLUGIN));
     for id in catalog.keys() {
         let Ok(text) = std::fs::read_to_string(paths.settings(id)) else { continue };
         let values: serde_json::Map<String, Value> = serde_json::from_str(&text).unwrap();
@@ -667,27 +711,69 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     assert_eq!(profile["body"]["legacy_username"], "panda#0001");
     assert!(profile["body"]["premium_guild_since"].is_string());
 
+    // From Discord's shop, by name: the decoration's own picture, the nameplate's folder and palette, a name style
+    set(&mut engine, "custom-profile", "decorationAsset", json!("1574550629324431561"));
+    set(&mut engine, "custom-profile", "nameplate", json!("1574557542804095046"));
+    set(&mut engine, "custom-profile", "nameFont", json!(4));
+    let overrides = host.overrides();
+    let (_, mine) = overrides.iter().find(|(user, _)| user == "@me").unwrap();
+    let mine: Value = serde_json::from_str(mine).unwrap();
+    assert_eq!(mine["avatar_decoration_data"]["asset"], "a_ea9ca1dc8bb069ccea6e62cb7970ec91", "Snow Flurries, drawn from its own picture");
+    assert_eq!(mine["avatar_decoration_data"]["sku_id"], "1574550629324431561");
+    assert_eq!(mine["collectibles"]["nameplate"]["asset"], "nameplates/snow_day/1574557542804095046/");
+    assert_eq!(mine["collectibles"]["nameplate"]["palette"], "cobalt");
+    assert_eq!(mine["display_name_styles"], json!({ "font_id": 4, "effect_id": 1, "colors": [0x9ccbff] }), "Chicle, solid, Endcord's first colour");
+
     // Not in the Endcord server: sharing says that only you see it, as Endcord does
     gateway(&mut engine, "READY", json!({ "user": { "id": "1", "username": "me" }, "guilds": [{ "id": "5" }] }));
     engine.action("custom-profile", "share");
     let copied = host.copied();
-    assert!(copied[0].starts_with("**Panda** · Boosting 2 months · 4 badges · Bio\n-# ||ecp2 {"), "{copied:?}");
-    assert!(!copied[0].contains("panda@example.com"), "email and phone never leave this computer");
-    assert!(copied[0].contains(r#""nitroLevel":3"#), "the Nitro badge is shared without claiming Nitro, as in Endcord");
+    // Written as Endcord's Electron version writes it, so it reads it
+    let shared: Value = serde_json::from_str(copied[0].strip_prefix("ecp1 ").unwrap_or_else(|| panic!("ecp1 and JSON: {copied:?}"))).unwrap();
+    assert!(!copied[0].contains('\n') && !copied[0].contains("panda@example.com"), "one line; email and phone never leave this computer");
+    assert_eq!(shared["nitroLevel"], 3, "the Nitro badge is shared without claiming Nitro, as in Endcord");
+    assert_eq!(shared["globalName"], "Panda");
+    assert_eq!((shared["decorationAsset"].as_str(), shared["nameplate"]["skuId"].as_str()), (Some("1574550629324431561"), Some("1574557542804095046")));
+    assert_eq!(shared["displayNameStyles"]["fontId"], 4);
     assert!(host.toasts().iter().any(|(_, text)| text.contains("Only you can see this profile")), "{:?}", host.toasts());
     gateway(&mut engine, "GUILD_CREATE", json!({ "id": "1543323763695820942" }));
     engine.action("custom-profile", "share");
     assert!(host.toasts().last().unwrap().1.contains("Paste it in #profiles"));
+    // The page's Save: the profile shows now, and it says how to share it
+    engine.action("custom-profile", "saved");
+    assert!(host.toasts().last().unwrap().1.starts_with("Saved. To show it to other Endcord users"), "{:?}", host.toasts().last());
     let typed = engine.command_text("/shareprofile", r#"{"channel_id":"1575191153672986694"}"#).expect("the command writes the message");
     assert_eq!(typed, host.copied().last().unwrap().as_str(), "the same message as Share copies");
     engine.action("custom-profile", "join");
     assert_eq!(host.opened().last().map(String::as_str), Some("https://discord.gg/endcord"));
 
-    // Your share arriving in the channel is what was shared
+    // Your share arriving in the channel is what was shared: saving the same again says so
     let mut posted = message("49", "1", &typed);
     posted["channel_id"] = json!("1575191153672986694");
     gateway(&mut engine, "MESSAGE_CREATE", posted);
     assert!(host.stored("custom-profile", Area::Data).unwrap().contains("\"published\""));
+    engine.action("custom-profile", "saved");
+    assert_eq!(host.toasts().last().unwrap().1, "Saved. Other Endcord users see it as you last shared it.");
+
+    // A message written by Endcord's Electron version reads the same
+    let electron = r#"ecp1 {"username":"44444","globalName":"44444","nitro":true,"accentColor":5330928,"accentColor2":4545005,"decorationAsset":"1513660143726760126","tieredBadges":{"game_variety":5,"game_time":5,"streaming":5,"account_age":9},"boostMonths":8,"customBadgeIds":["gift_patron"],"nitroLevel":4,"badgeFlags":0,"bio":"?","pronouns":"he/him","createdAt":"2015-11-12","profileEffectId":"1574557822639804446","profileFrameId":"1526698360080306276","nameplate":{"skuId":"1574557542804095046","asset":"nameplates/snow_day/1574557542804095046/","label":"Glittering streams of blue snow swirl and sparkle across a deep cobalt background.","palette":"cobalt"}}"#;
+    let mut post = message("48", "8", electron);
+    post["channel_id"] = json!("1575191153672986694");
+    gateway(&mut engine, "MESSAGE_CREATE", post);
+    let overrides = host.overrides();
+    let (_, theirs) = overrides.iter().find(|(user, _)| user == "8").expect("an Electron user's profile shows");
+    let theirs: Value = serde_json::from_str(theirs).unwrap();
+    assert_eq!(theirs["username"], "44444");
+    assert_eq!(theirs["collectibles"]["nameplate"]["palette"], "cobalt");
+    assert_eq!(theirs["avatar_decoration_data"]["asset"], "a_89159445e0bf6cc419df521830282e05", "Andy's Room Clouds, by its shop id");
+    let unknown = electron.replace("1513660143726760126", "1999999999999999999");
+    let mut post = message("47", "6", &unknown);
+    post["channel_id"] = json!("1575191153672986694");
+    gateway(&mut engine, "MESSAGE_CREATE", post);
+    let overrides = host.overrides();
+    let (_, theirs) = overrides.iter().find(|(user, _)| user == "6").unwrap();
+    let theirs: Value = serde_json::from_str(theirs).unwrap();
+    assert!(theirs["avatar_decoration_data"]["asset"].as_str().unwrap().starts_with("ecec"), "a decoration the list doesn't have: the shop's picture");
 
     // Someone else's, in Endcord's format: their username shows, their display name stays theirs (as in Endcord)
     let content = format!(
@@ -716,11 +802,59 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "50", "channel_id": "1575191153672986694" }));
     assert!(host.overrides().iter().all(|(user, _)| user != "7"), "a profile taken down goes");
 
+    // The mirror: every profile in the channel, not only the ones Discord sent. One it no longer lists was deleted.
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/profiles.json"));
+    let fetches = host.fetches();
+    let (plugin, request, asked) = fetches.last().expect("a new address is read at once").clone();
+    assert!(asked.contains("https://example.com/profiles.json"));
+    let mirror = json!({
+        "version": 1, "channel": "1575191153672986694", "newest": "60",
+        "profiles": [
+            { "author": "9", "message": "55", "content": r#"ecp1 {"username":"mirrored","avatar":"att:a.png"}"#, "attachments": [{ "filename": "a.png", "url": "https://cdn.discordapp.com/attachments/1/2/a.png" }] },
+            { "author": "8", "message": "40", "content": r#"ecp1 {"username":"older"}"# }
+        ]
+    });
+    engine.fetched(&plugin, request, 200, &mirror.to_string(), "");
+    let overrides = host.overrides();
+    let (_, mirrored) = overrides.iter().find(|(user, _)| user == "9").expect("a profile only the mirror had shows");
+    let mirrored: Value = serde_json::from_str(mirrored).unwrap();
+    assert_eq!(mirrored["username"], "mirrored");
+    assert!(mirrored["avatar"].as_str().unwrap().starts_with("ecec"), "its uploaded picture, through its stand-in");
+    let (_, kept) = overrides.iter().find(|(user, _)| user == "8").unwrap();
+    assert!(kept.contains("44444"), "a newer message than the mirror's stays");
+    let mirror =
+        json!({ "version": 1, "channel": "1575191153672986694", "newest": "60", "profiles": [{ "author": "8", "message": "48", "content": electron }] });
+    set(&mut engine, "custom-profile", "mirror", json!("https://example.com/again.json"));
+    let (plugin, request, _) = host.fetches().last().unwrap().clone();
+    engine.fetched(&plugin, request, 200, &mirror.to_string(), "");
+    assert!(host.overrides().iter().all(|(user, _)| user != "9"), "gone from the mirror, deleted");
+    let (plugin, request, _) = {
+        set(&mut engine, "custom-profile", "mirror", json!("https://example.com/broken.json"));
+        host.fetches().last().unwrap().clone()
+    };
+    engine.fetched(&plugin, request, 404, "nope", "");
+    assert!(host.overrides().iter().any(|(user, _)| user == "8"), "a mirror that can't be read changes nothing");
+
     // Reset: nothing left of yours
-    for key in ["globalName", "accentColor", "accentColor2", "staff", "nitroLevel", "bio", "email", "boostLevel", "oldName", "gift", "tier_account_age"] {
+    for key in [
+        "globalName",
+        "accentColor",
+        "accentColor2",
+        "staff",
+        "nitroLevel",
+        "bio",
+        "email",
+        "boostLevel",
+        "oldName",
+        "gift",
+        "tier_account_age",
+        "decorationAsset",
+        "nameplate",
+        "nameFont",
+    ] {
         let value = if key == "staff" {
             json!(false)
-        } else if ["nitroLevel", "boostLevel", "tier_account_age"].contains(&key) {
+        } else if ["nitroLevel", "boostLevel", "tier_account_age", "nameFont"].contains(&key) {
             json!(-1)
         } else {
             json!("")

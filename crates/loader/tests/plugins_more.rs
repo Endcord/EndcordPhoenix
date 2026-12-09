@@ -359,7 +359,8 @@ fn custom_profile_pictures_come_from_discords_cdn() {
     set(&mut engine, "custom-profile", "avatar", json!("https://evil.example/me.png"));
     assert_eq!(host.images().len(), 1, "any picture shows to you, as in Endcord");
     engine.action("custom-profile", "share");
-    assert!(!host.copied()[0].contains("evil.example"), "but only Discord's CDN goes to others");
+    assert!(host.copied().is_empty(), "but only Discord's CDN goes to others, so there is nothing to share yet");
+    assert!(host.toasts().last().unwrap().1.contains("cdn.discordapp.com"));
     let picture = "https://cdn.discordapp.com/attachments/1/2/me.png";
     set(&mut engine, "custom-profile", "avatar", json!(picture));
     set(&mut engine, "custom-profile", "banner", json!("https://media.discordapp.net/attachments/1/2/banner.gif"));
@@ -373,8 +374,9 @@ fn custom_profile_pictures_come_from_discords_cdn() {
     let out = changed(profile(&mut engine, "1", json!({ "bio": "real" })));
     assert_eq!(out["body"]["user_profile"]["banner"], mine["banner"]);
     engine.action("custom-profile", "share");
-    assert!(host.copied().last().unwrap().contains("Avatar · Banner"), "{:?}", host.copied());
-    assert!(host.copied().last().unwrap().contains(picture));
+    let shared: Value = serde_json::from_str(host.copied().last().unwrap().strip_prefix("ecp1 ").unwrap()).unwrap();
+    assert_eq!(shared["avatar"], picture);
+    assert_eq!(shared["banner"], "https://media.discordapp.net/attachments/1/2/banner.gif");
 }
 
 #[test]

@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
 use endcord_common::page::{
-    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Dropdown, Effect, Grid, Header, Item, Key, Page, Popup, Search, Section, Tone, View,
+    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Dropdown, Effect, Grid, Header, Item, Key, Page, Picker, Popup, Search, Section,
+    Tone, View,
 };
 use endcord_sigscan::Image;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -33,9 +34,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE
 use crate::log::Log;
 use crate::native_map::{
     self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK,
-    CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_COLOR, ICON_ID,
-    ICON_SCALE, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL,
-    TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, icon_named, style,
+    CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_ARROWS_UP_DOWN, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE,
+    ICON_COLOR, ICON_EYEDROPPER, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL,
+    TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, icon_named, style,
 };
 
 /// Warning (a triangle), by the restart card
@@ -70,9 +71,18 @@ static VIEW: Mutex<View> = Mutex::new(View {
     editing: None,
     draft: String::new(),
     changed: Vec::new(),
+    unsaved: Vec::new(),
+    saved: false,
+    picker: None,
+    find: String::new(),
+    finding: false,
 });
 /// `VIEW.searching`, readable without the lock: whether keys go into the search box
 static SEARCHING: AtomicBool = AtomicBool::new(false);
+/// The colour picker's eyedropper is out: the next left click in Discord picks the colour under the mouse
+static DROPPING: AtomicBool = AtomicBool::new(false);
+/// That click's button-up is held back too, so nothing under the mouse sees half a click
+static SWALLOW_UP: AtomicBool = AtomicBool::new(false);
 /// The message hook that takes keys for the search box, once it is in (an HHOOK)
 static KEY_HOOK: AtomicUsize = AtomicUsize::new(0);
 /// The first half of a character typed as a surrogate pair
@@ -103,6 +113,10 @@ const POPUP_WIDTH: f32 = 440.0;
 const POPUP_TOP: f32 = 44.0;
 /// A drop-down's width at the end of a row, as Endcord's own settings draw it
 const DROPDOWN_WIDTH: f32 = 285.0;
+/// A colour setting's field
+const COLOR_FIELD_WIDTH: f32 = 200.0;
+/// One cell of a colour picker's square, in pixels
+const PICKER_CELL: f32 = 12.0;
 
 /// How a card is drawn
 #[derive(Default)]
@@ -333,12 +347,15 @@ pub fn close() {
     }
 }
 
-/// Keys stop going into the search box and the setting being typed into (which keeps what was typed); `clear`
-/// empties the search box too
+/// Keys stop going into the search box, a drop-down's search and the setting being typed into (which keeps what was
+/// typed), and the eyedropper is put away; `clear` empties the search box too
 fn stop_search(clear: bool) {
     SEARCHING.store(false, Ordering::Relaxed);
+    DROPPING.store(false, Ordering::Relaxed);
     if let Ok(mut view) = VIEW.try_lock() {
         view.searching = false;
+        view.finding = false;
+        page::stop_dropping(&mut view);
         if let Some(paths) = PATHS.get() {
             _ = page::save_draft(paths, &mut view);
         }
@@ -759,8 +776,9 @@ impl Ui<'_> {
                     self.push(&mut row, end);
                     Some(self.finish(&mut row))
                 }
-                Item::Color { label, description, value, text, placeholder, active, clear, swatches, .. } => {
-                    // The label, then the colour set and its field (and a cross that clears it), then the colours
+                Item::Color { label, description, value, text, placeholder, clear, picker, .. } => {
+                    // The label, then a field with the colour's square and its #rrggbb (a click shows the picker or hides
+                    // it) and a cross that clears it, then the picker when it shows
                     let mut column = self.column(8.0);
                     let mut titles = self.column(2.0);
                     self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
@@ -771,20 +789,17 @@ impl Ui<'_> {
                     self.push(&mut column, titles);
 
                     let mut top = self.row(8.0, true);
-                    let preview = self.square(*value, 36.0, false);
-                    self.push(&mut top, preview);
-                    let mut inside = Vec::new();
+                    let square = self.square(*value, 20.0, false);
                     let mut words = self.column(0.0);
                     share(self.style(&mut words));
                     self.push(&mut words, self.text(TEXT_SMALL_STRONG, text, if *placeholder { Tone::Muted } else { Tone::Plain }));
-                    inside.push(self.finish(&mut words));
-                    if *active {
-                        inside.push(self.caret());
-                    }
-                    let field = match self.field_clickable(label, inside, *active) {
+                    let words = self.finish(&mut words);
+                    let chevron = self.icon(if picker.is_some() { ICON_CHEVRON_UP } else { ICON_CHEVRON_DOWN });
+                    let field = match self.field_clickable(label, vec![square, words, chevron], picker.is_some()) {
                         Some(field) => field,
                         None => self.empty(),
                     };
+                    let field = self.fixed(COLOR_FIELD_WIDTH, field);
                     self.push(&mut top, field);
                     if clear.is_some()
                         && let Some(cross) = self.icon_button(ICON_CLOSE, "Clear")
@@ -793,17 +808,10 @@ impl Ui<'_> {
                     }
                     let top = self.finish(&mut top);
                     self.push(&mut column, top);
-
-                    let mut colours = self.row(6.0, false);
-                    set(self.style(&mut colours), style::WRAP, 1u8);
-                    for swatch in swatches {
-                        let name = format!("#{:06x}", swatch.rgb);
-                        if let Some(square) = self.swatch(&name, swatch.rgb, swatch.picked) {
-                            self.push(&mut colours, square);
-                        }
+                    if let Some(picker) = picker {
+                        let panel = self.picker(picker, *value);
+                        self.push(&mut column, panel);
                     }
-                    let colours = self.finish(&mut colours);
-                    self.push(&mut column, colours);
                     Some(self.finish(&mut column))
                 }
                 Item::Button { label, description, button } => {
@@ -973,7 +981,9 @@ impl Ui<'_> {
         }
     }
 
-    /// A drop-down's choices in a rounded list, the picked ones washed in the brand colour with a check at their end
+    /// A drop-down's choices in a rounded list, the picked ones washed in the brand colour with a check at their end.
+    /// One with a search has it on top (a magnifier, what is typed or a faint placeholder, a caret while typing), and
+    /// under the choices a line saying how many more match.
     unsafe fn dropdown_menu(&mut self, dropdown: &Dropdown) -> Element {
         unsafe {
             let mut list = self.column(2.0);
@@ -981,6 +991,30 @@ impl Ui<'_> {
             share(style);
             pad(style, 4.0);
             field_look(style, false);
+            if let Some((search, _)) = &dropdown.search {
+                let mut inside = vec![self.icon(ICON_SEARCH)];
+                if !search.query.is_empty() {
+                    inside.push(self.text(TEXT_SMALL_STRONG, &search.query, Tone::Plain));
+                }
+                if search.active {
+                    inside.push(self.caret());
+                }
+                if search.query.is_empty() {
+                    inside.push(self.text(TEXT_SMALL_STRONG, &search.placeholder, Tone::Muted));
+                }
+                let active = search.active;
+                if let Some(field) = self.clickable_with(&search.placeholder, inside, true, |style| {
+                    for (side, value) in [7.0, 8.0, 7.0, 8.0].into_iter().enumerate() {
+                        set(style, style::PADDING + side * 8, pixels(value));
+                    }
+                    field_look(style, active);
+                }) {
+                    self.push(&mut list, field);
+                }
+                if dropdown.options.is_empty() {
+                    self.push(&mut list, self.text(TEXT_SMALL, "Nothing matches what is typed.", Tone::Muted));
+                }
+            }
             for option in &dropdown.options {
                 let mut text = self.column(0.0);
                 share(self.style(&mut text));
@@ -992,6 +1026,10 @@ impl Ui<'_> {
                 if let Some(choice) = self.choice(&option.label, children, option.primary) {
                     self.push(&mut list, choice);
                 }
+            }
+            if dropdown.more > 0 {
+                let more = format!("{} more. Type to narrow them down.", dropdown.more);
+                self.push(&mut list, self.text(TEXT_SMALL, &more, Tone::Muted));
             }
             self.finish(&mut list)
         }
@@ -1292,6 +1330,179 @@ impl Ui<'_> {
         }
     }
 
+    /// A colour's picker, laid out as a browser's: the square of shades of its hue, then the eyedropper, the colour and
+    /// the hue bar, then its numbers with the switch between RGB, HSL and hex, then colours to pick. Controls in that
+    /// order, as [`Page::controls`] lists them.
+    unsafe fn picker(&mut self, picker: &Picker, value: Option<u32>) -> Element {
+        unsafe {
+            let width = PICKER_CELL * picker.columns as f32;
+            let mut panel = self.column(10.0);
+            let style = self.style(&mut panel);
+            pad(style, 12.0);
+            field_look(style, false);
+            set(style, style::SIZE, pixels(width + 24.0));
+            set(style, style::FLEX_SHRINK, some(0.0));
+
+            let square = self.picker_square(picker);
+            self.push(&mut panel, square);
+
+            // The eyedropper (washed in the brand colour while it waits for a click), the colour, the hue bar
+            let mut middle = self.row(8.0, true);
+            let dropper = self.icon(ICON_EYEDROPPER);
+            let dropping = picker.dropping;
+            if let Some(button) = self.clickable_with("Pick a colour from the screen", vec![dropper], false, |style| {
+                pad(style, 4.0);
+                for corner in 0..4 {
+                    set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+                }
+                if dropping {
+                    let [h, s, l] = BRAND;
+                    set(style, style::BACKGROUND, 0u64);
+                    set(style, style::BACKGROUND + 8, [h, s, l, 0.3f32]);
+                    std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+                }
+            }) {
+                self.push(&mut middle, button);
+            }
+            let mut circle = self.div();
+            let style = self.style(&mut circle);
+            paint_square(style, value, 28.0, false);
+            for corner in 0..4 {
+                set(style, style::CORNER_RADII + corner * 8, pixels(14.0));
+            }
+            let circle = self.finish(&mut circle);
+            self.push(&mut middle, circle);
+            let mut bar = self.row(0.0, false);
+            set(self.style(&mut bar), style::FLEX_SHRINK, some(0.0));
+            let count = picker.hues.len();
+            let slice = (width - 76.0) / count.max(1) as f32;
+            for (index, hue) in picker.hues.iter().enumerate() {
+                let end = picker.hues.get(index + 1).map_or(picker.hues[0].rgb, |next| next.rgb);
+                let (first, last, picked) = (index == 0, index + 1 == count, hue.picked);
+                let name = format!("Hue {}", index * 360 / count.max(1));
+                if let Some(cell) = self.clickable_with(&name, Vec::new(), false, |style| {
+                    set(style, style::SIZE, pixels(slice));
+                    set(style, style::SIZE + 8, pixels(14.0));
+                    gradient(style, 90.0, hsla(hue.rgb), hsla(end));
+                    // Rounded ends, like a slider's track
+                    if first {
+                        set(style, style::CORNER_RADII, pixels(7.0));
+                        set(style, style::CORNER_RADII + 24, pixels(7.0));
+                    }
+                    if last {
+                        set(style, style::CORNER_RADII + 8, pixels(7.0));
+                        set(style, style::CORNER_RADII + 16, pixels(7.0));
+                    }
+                    if picked {
+                        ring(style, 2.0, false);
+                    }
+                }) {
+                    self.push(&mut bar, cell);
+                }
+            }
+            let bar = self.finish(&mut bar);
+            self.push(&mut middle, bar);
+            let middle = self.finish(&mut middle);
+            self.push(&mut panel, middle);
+
+            // The numbers, each over its label, then the switch between RGB, HSL and hex
+            let mut numbers = self.row(8.0, false);
+            for field in &picker.fields {
+                // The column stretches its children across, so the field is as wide as its share of the row
+                let mut cell = self.column(4.0);
+                share(self.style(&mut cell));
+                let mut inside = vec![self.text(TEXT_SMALL_STRONG, &field.text, Tone::Plain)];
+                if field.active {
+                    inside.push(self.caret());
+                }
+                let active = field.active;
+                if let Some(input) = self.clickable_with(&field.label, inside, false, |style| {
+                    for (side, value) in [6.0, 8.0, 6.0, 8.0].into_iter().enumerate() {
+                        set(style, style::PADDING + side * 8, pixels(value));
+                    }
+                    set(style, style::JUSTIFY, style::CENTER);
+                    field_look(style, active);
+                }) {
+                    self.push(&mut cell, input);
+                }
+                let mut under = self.row(0.0, false);
+                set(self.style(&mut under), style::JUSTIFY, style::CENTER);
+                self.push(&mut under, self.text(TEXT_TAG, &field.label, Tone::Muted));
+                let under = self.finish(&mut under);
+                self.push(&mut cell, under);
+                let cell = self.finish(&mut cell);
+                self.push(&mut numbers, cell);
+            }
+            if let Some(mode) = self.icon_button(ICON_ARROWS_UP_DOWN, "Switch between RGB, HSL and hex") {
+                self.push(&mut numbers, mode);
+            }
+            let numbers = self.finish(&mut numbers);
+            self.push(&mut panel, numbers);
+            if picker.dropping {
+                self.push(&mut panel, self.text(TEXT_SMALL, "Click anywhere in Discord to take its colour. Esc puts the eyedropper away.", Tone::Brand));
+            }
+
+            let mut presets = self.row(6.0, false);
+            set(self.style(&mut presets), style::WRAP, 1u8);
+            for preset in &picker.presets {
+                let name = format!("#{:06x}", preset.rgb);
+                if let Some(square) = self.swatch(&name, preset.rgb, preset.picked) {
+                    self.push(&mut presets, square);
+                }
+            }
+            let presets = self.finish(&mut presets);
+            self.push(&mut panel, presets);
+            self.finish(&mut panel)
+        }
+    }
+
+    /// The picker's square: white to the hue left to right, then clear to black top to bottom over it, and over both
+    /// the cells, each a colour to pick (a ring marks the one nearest the colour set)
+    unsafe fn picker_square(&mut self, picker: &Picker) -> Element {
+        unsafe {
+            let columns = picker.columns.max(1);
+            let rows = picker.cells.len().div_ceil(columns);
+            let (width, height) = (PICKER_CELL * columns as f32, PICKER_CELL * rows as f32);
+            let sized = |style: *mut u8| {
+                set(style, style::SIZE, pixels(width));
+                set(style, style::SIZE + 8, pixels(height));
+                set(style, style::FLEX_SHRINK, some(0.0));
+                for corner in 0..4 {
+                    set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+                }
+            };
+            let mut base = self.row(0.0, false);
+            let style = self.style(&mut base);
+            sized(style);
+            gradient(style, 90.0, [0.0, 0.0, 1.0, 1.0], [f32::from(picker.hue) / 360.0, 1.0, 0.5, 1.0]);
+            let mut shade = self.column(0.0);
+            let style = self.style(&mut shade);
+            sized(style);
+            gradient(style, 180.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+            for line in picker.cells.chunks(columns) {
+                let mut row = self.row(0.0, false);
+                for cell in line {
+                    let (picked, light) = (cell.picked, hsl(cell.rgb)[2] > 0.6);
+                    let name = format!("#{:06x}", cell.rgb);
+                    if let Some(element) = self.clickable_with(&name, Vec::new(), false, |style| {
+                        set(style, style::SIZE, pixels(PICKER_CELL));
+                        set(style, style::SIZE + 8, pixels(PICKER_CELL));
+                        if picked {
+                            ring(style, PICKER_CELL / 2.0, light);
+                        }
+                    }) {
+                        self.push(&mut row, element);
+                    }
+                }
+                let row = self.finish(&mut row);
+                self.push(&mut shade, row);
+            }
+            let shade = self.finish(&mut shade);
+            self.push(&mut base, shade);
+            self.finish(&mut base)
+        }
+    }
+
     /// The search box: a rounded field with what it holds (or a faint placeholder), a caret while keys go into it, and
     /// a cross that empties it. A click on the field sends keys to it.
     unsafe fn search(&mut self, search: &Search) -> Element {
@@ -1440,6 +1651,50 @@ unsafe fn field_look(style: *mut u8, active: bool) {
     }
 }
 
+/// `0xRRGGBB` as gpui's `h s l a`, opaque
+fn hsla(rgb: u32) -> [f32; 4] {
+    let [h, s, l] = hsl(rgb);
+    [h, s, l, 1.0]
+}
+
+/// Paints a style's background as gpui's linear gradient: `angle` in degrees as CSS has it (90 runs left to right, 180
+/// top to bottom), from `from` to `to` (`h s l a` in 0..1). The background is gpui's `Background`: its tag (1 is a
+/// linear gradient) and colour space (0 is sRGB), the solid colour (unused), the angle, then two colour stops, each a
+/// colour and where it sits (0 and 1: the two ends), as the quad shader's own reflection names them in this build.
+///
+/// # Safety
+/// As [`set`].
+unsafe fn gradient(style: *mut u8, angle: f32, from: [f32; 4], to: [f32; 4]) {
+    unsafe {
+        set(style, style::BACKGROUND, style::LINEAR_GRADIENT);
+        set(style, style::BACKGROUND + 4, 0u32);
+        set(style, style::BACKGROUND + 8, [0.0f32; 4]);
+        set(style, style::BACKGROUND + style::GRADIENT_ANGLE, angle);
+        set(style, style::BACKGROUND + style::GRADIENT_STOPS, from);
+        set(style, style::BACKGROUND + style::GRADIENT_STOPS + 16, 0.0f32);
+        set(style, style::BACKGROUND + style::GRADIENT_STOPS + 20, to);
+        set(style, style::BACKGROUND + style::GRADIENT_STOPS + 36, 1.0f32);
+        set(style, style::BACKGROUND + style::GRADIENT_STOPS + 40, 0u32);
+    }
+}
+
+/// A ring around a picked cell: rounded to `radius`, white, or dark over a light colour
+///
+/// # Safety
+/// As [`set`].
+unsafe fn ring(style: *mut u8, radius: f32, dark: bool) {
+    unsafe {
+        for corner in 0..4 {
+            set(style, style::CORNER_RADII + corner * 8, pixels(radius));
+        }
+        for side in 0..4 {
+            set(style, style::BORDER_WIDTHS + side * 8, pixels(2.0));
+        }
+        set(style, style::BORDER_COLOR, 1u32);
+        set(style, style::BORDER_COLOR + 4, if dark { [0.0f32, 0.0, 0.0, 0.75] } else { [0.0f32, 0.0, 1.0, 1.0] });
+    }
+}
+
 /// `0xRRGGBB` as gpui's `h s l` in 0..1
 fn hsl(rgb: u32) -> [f32; 3] {
     let [r, g, b] = [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff].map(|channel| channel as f32 / 255.0);
@@ -1515,8 +1770,25 @@ fn run(control: usize, on: bool, app: usize) {
                 _ = open(index);
             }
         }
-        Ok(Some((action, Ok(None)))) => log_info(&format!("settings page: {action:?} set to {on}")),
-        Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {action:?} not changed: {error}")),
+        Ok(Some((_, Ok(Some(Effect::Dropper))))) => {
+            DROPPING.store(true, Ordering::Relaxed);
+            install_key_hook_on(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
+            log_info("settings page: the eyedropper waits for a click");
+        }
+        Ok(Some((_, Ok(Some(Effect::Saved { plugin, then }))))) => {
+            crate::windows::after_save(plugin.clone(), then);
+            log_info(&format!("settings page: {plugin}'s changes saved"));
+        }
+        Ok(Some((action, Ok(None)))) => {
+            if let Action::Plugin(id) = &action
+                && id == page::PROFILE_PLUGIN
+            {
+                // Its sidebar row shows only while it is on
+                crate::settings::set_profile_on(on);
+            }
+            log_info(&format!("settings page: {} set to {on}", brief(&action)));
+        }
+        Ok(Some((action, Err(error)))) => log_warn(&format!("settings page: {} not changed: {error}", brief(&action))),
         Ok(None) | Err(_) => {}
     }
     if let Ok(mut cache) = CACHE.try_lock() {
@@ -1531,15 +1803,30 @@ fn run(control: usize, on: bool, app: usize) {
     }
 }
 
+/// An action as the log names it: what it is and which setting, never what a setting is set to (that may be a profile's
+/// email or a link)
+fn brief(action: &Action) -> String {
+    match action {
+        Action::Draft(inner) => format!("{} (unsaved)", brief(inner)),
+        Action::Choice { plugin, key, .. } => format!("{plugin}.{key}"),
+        Action::Edit { plugin, key, .. } | Action::Part { plugin, key, .. } => format!("typing into {plugin}.{key}"),
+        Action::Pick { plugin, key, .. } | Action::Hue { plugin, key, .. } | Action::Picker { plugin, key } => format!("{plugin}.{key}'s picker"),
+        Action::Reset { plugin, .. } => format!("reset of {plugin}"),
+        other => format!("{other:?}"),
+    }
+}
+
 /// How tall a popup is drawn, at most, so the grid can leave room for it under its last row
 fn estimated_height(popup: &Popup) -> f32 {
     let item = |item: &Item| -> f32 {
         match item {
             Item::Switch { description, .. } if description.is_empty() => 40.0,
             Item::Switch { .. } | Item::Button { .. } | Item::Warning { .. } => 60.0,
-            Item::Color { swatches, .. } => 96.0 + 32.0 * (swatches.len() / 12) as f32,
+            Item::Color { picker, .. } => 64.0 + picker.as_ref().map_or(0.0, |picker| 320.0 + 30.0 * (picker.presets.len() / 10) as f32),
             Item::Choices { choices, .. } => 64.0 + 40.0 * (choices.len().saturating_sub(1) / 3) as f32,
-            Item::Dropdown { dropdown, .. } => 48.0 + if dropdown.open { 8.0 + 34.0 * dropdown.options.len() as f32 } else { 0.0 },
+            Item::Dropdown { dropdown, .. } => {
+                48.0 + if dropdown.open { 8.0 + 34.0 * (dropdown.options.len() + 2 * usize::from(dropdown.search.is_some())) as f32 } else { 0.0 }
+            }
             Item::Text { text, .. } => 64.0 + 22.0 * (text.chars().count() / 50) as f32,
             Item::Note(text) => 20.0 * (1 + text.chars().count() / 60) as f32,
         }
@@ -1576,6 +1863,9 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         let message = unsafe { &mut *(lparam as *mut MSG) };
         _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::settings::keep_visibility();
+            if (DROPPING.load(Ordering::Relaxed) || SWALLOW_UP.load(Ordering::Relaxed)) && take_drop(message) {
+                return;
+            }
             if SEARCHING.load(Ordering::Relaxed) {
                 take_message(message);
             } else if is_f8(message) && crate::settings::hide_endcord_on() {
@@ -1587,6 +1877,75 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         }));
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// While the colour picker's eyedropper is out: a left click anywhere in Discord takes the colour under the mouse (and
+/// Discord doesn't see that click), Escape or a right click puts it away. Returns whether the message was the
+/// eyedropper's.
+fn take_drop(message: &mut MSG) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDOWN};
+
+    match message.message {
+        WM_LBUTTONUP if SWALLOW_UP.swap(false, Ordering::Relaxed) => {
+            message.message = WM_NULL;
+            true
+        }
+        WM_LBUTTONDOWN if DROPPING.swap(false, Ordering::Relaxed) => {
+            message.message = WM_NULL;
+            SWALLOW_UP.store(true, Ordering::Relaxed);
+            let taken = screen_pixel(message.pt.x, message.pt.y);
+            if taken.is_none() {
+                log_warn("settings page: the eyedropper couldn't read the screen there");
+            }
+            finish_drop(taken);
+            true
+        }
+        WM_KEYDOWN if message.wParam as u16 == VK_ESCAPE && DROPPING.swap(false, Ordering::Relaxed) => {
+            message.message = WM_NULL;
+            finish_drop(None);
+            true
+        }
+        WM_RBUTTONDOWN if DROPPING.swap(false, Ordering::Relaxed) => {
+            message.message = WM_NULL;
+            finish_drop(None);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The colour of the screen's pixel at `x, y` (screen coordinates, as a message's point has them), as `0xRRGGBB`
+fn screen_pixel(x: i32, y: i32) -> Option<u32> {
+    use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetDC, GetPixel, ReleaseDC};
+
+    let dc = unsafe { GetDC(std::ptr::null_mut()) };
+    if dc.is_null() {
+        return None;
+    }
+    let color = unsafe { GetPixel(dc, x, y) };
+    unsafe { ReleaseDC(std::ptr::null_mut(), dc) };
+    // A COLORREF is 0x00BBGGRR
+    (color != CLR_INVALID).then_some(((color & 0xff) << 16) | (color & 0xff00) | ((color >> 16) & 0xff))
+}
+
+/// The eyedropper is done: its colour (if it took one) goes into the open picker's setting, and the page draws again
+fn finish_drop(taken: Option<u32>) {
+    let Some(paths) = PATHS.get() else { return };
+    if let Ok(mut view) = VIEW.try_lock() {
+        match taken {
+            Some(rgb) => {
+                if let Err(error) = page::dropped(paths, &mut view, rgb) {
+                    log_warn(&format!("settings page: the eyedropper's colour wasn't kept: {error}"));
+                }
+            }
+            None => page::stop_dropping(&mut view),
+        }
+    }
+    if let Ok(mut cache) = CACHE.try_lock() {
+        *cache = None;
+    }
+    redraw_outside_a_frame();
 }
 
 /// F8 pressed with no Ctrl, Alt, Shift or Windows key held

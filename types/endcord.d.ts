@@ -32,13 +32,19 @@ export interface SettingLayout {
     order?: number;
     /** A change shows fully only after Discord restarts: the page asks for one */
     restartNeeded?: boolean;
+    /**
+     * What a select's choices are, in the search of a drop-down with many of them ("Search 708 decorations…"). A select
+     * on a page shows as buttons up to 4 choices, a drop-down up to 16, and a drop-down with a search above that.
+     */
+    noun?: string;
 }
 
 export type SettingDefinition = SettingLayout & (
     | { type: "boolean"; default: boolean; description: string }
     | { type: "number"; default: number; description: string; min?: number; max?: number }
     | { type: "select"; default: string | number | boolean; description: string; options: { label: string; value: string | number | boolean }[] }
-    /** `#rrggbb`, or "" for none: a field with colours to pick */
+    /** `#rrggbb`, or "" for none: a field that opens a colour picker (a square of shades, a hue bar, an eyedropper, RGB, HSL
+     *  and hex numbers, and colours to pick with one click) */
     | { type: "color"; default: string; description: string }
     /** `secret` hides the value in the settings page */
     | { type: "string"; default: string; description: string; secret?: boolean });
@@ -64,9 +70,13 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     /**
      * Buttons in the plugin's settings; a press calls the handler given to `ctx.ui.onAction(key, …)`. `page` puts one in
      * that page's header instead (`alsoInSettings` keeps it in the settings too), `opens` makes it open that page,
-     * `primary` gives it Discord's filled look, and `order` keeps the declared order
+     * `primary` gives it Discord's filled look, and `order` keeps the declared order. On a page whose changes wait for
+     * Save (Custom Profile), `saves` saves them first, and the handler runs once the plugin has them.
      */
-    actions?: Record<string, { label: string; description?: string; page?: string; opens?: string; alsoInSettings?: boolean; primary?: boolean; order?: number }>;
+    actions?: Record<
+        string,
+        { label: string; description?: string; page?: string; opens?: string; alsoInSettings?: boolean; primary?: boolean; saves?: boolean; order?: number }
+    >;
     /** Turning it on or off shows fully only after Discord restarts: the Plugins page asks for one */
     restartNeeded?: boolean;
     /** Everything registered through `ctx` is removed again when the plugin stops */
@@ -292,6 +302,9 @@ export interface Ui {
      * hash, and the picture loads there. Null for an address that can't be one. Forgotten when the plugin stops.
      */
     image(url: string): string | null;
-    /** Called when the plugin's settings button `key` (from `actions`) is pressed */
+    /**
+     * Called when the plugin's settings button `key` (from `actions`) is pressed. `"saved"` is called after a page whose
+     * changes wait for Save (Custom Profile) saved the plugin's settings, once the plugin has them.
+     */
     onAction(key: string, handler: () => void): Dispose;
 }

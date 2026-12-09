@@ -126,6 +126,16 @@ pub struct View {
     /// Plugins turned on or off and settings changed while Discord runs, as (plugin, setting), so the pages can say when
     /// a restart is needed to see them
     pub changed: Vec<(String, Option<String>)>,
+    /// Changes made on a page that is saved with its Save button (Custom Profile) and not written yet, as (plugin,
+    /// setting, value); a null value puts the setting back to its default
+    pub unsaved: Vec<(String, String, Value)>,
+    /// That page was saved, and nothing changed on it since
+    pub saved: bool,
+    /// The colour picker that is open
+    pub picker: Option<PickerState>,
+    /// What is typed into the open drop-down's search, and whether keys go there
+    pub find: String,
+    pub finding: bool,
 }
 
 /// A plugin setting being typed into
@@ -135,12 +145,74 @@ pub struct Editing {
     pub key: String,
     /// It takes a number: the text is read as one when it is saved
     pub number: bool,
+    /// One number of a colour, typed into its picker; the colour keeps its other numbers
+    pub part: Option<Part>,
+    /// What is typed is held unsaved, like every change on its page
+    pub draft: bool,
+}
+
+/// How a colour picker shows its numbers
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ColorMode {
+    #[default]
+    Rgb,
+    Hsl,
+    Hex,
+}
+
+impl ColorMode {
+    /// The next way, as the picker's switch goes round
+    pub fn next(self) -> Self {
+        match self {
+            ColorMode::Rgb => ColorMode::Hsl,
+            ColorMode::Hsl => ColorMode::Hex,
+            ColorMode::Hex => ColorMode::Rgb,
+        }
+    }
+}
+
+/// One number of a colour
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Red,
+    Green,
+    Blue,
+    /// 0 to 360
+    Hue,
+    /// 0 to 100
+    Saturation,
+    Lightness,
+    /// The whole colour as `#rrggbb`
+    Hex,
+}
+
+/// The colour picker open on a page: the setting it sets, the hue its square shows (kept apart from the colour, so a
+/// grey keeps the hue it was picked in), how its numbers show, whether its changes are held unsaved, and whether the next
+/// click picks a colour off the screen
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerState {
+    pub plugin: String,
+    pub key: String,
+    pub hue: u16,
+    pub mode: ColorMode,
+    pub draft: bool,
+    pub dropping: bool,
 }
 
 impl View {
-    /// Whether keys go to the page: the search box or a setting being typed into
+    /// Whether keys go to the page: the search box, a setting being typed into, or an open drop-down's search
     pub fn takes_keys(&self) -> bool {
-        self.searching || self.editing.is_some()
+        self.searching || self.editing.is_some() || self.finding
+    }
+
+    /// The unsaved value of a setting, if it has one (null: back to its default)
+    fn unsaved_value(&self, plugin: &str, key: &str) -> Option<&Value> {
+        self.unsaved.iter().find(|(p, k, _)| p == plugin && k == key).map(|(_, _, value)| value)
+    }
+
+    /// Whether a plugin has changes not saved yet
+    pub fn has_unsaved(&self, plugin: &str) -> bool {
+        self.unsaved.iter().any(|(p, _, _)| p == plugin)
     }
 }
 
@@ -197,6 +269,27 @@ pub enum Action {
     Reset { plugin: String, keys: Vec<String> },
     /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates` (a button)
     Page(String),
+    /// The change inside, held unsaved until the page's Save button. A plugin's own button inside saves first, then
+    /// goes to the plugin.
+    Draft(Box<Action>),
+    /// Write a plugin's unsaved changes (a button)
+    Save(String),
+    /// Forget them (a button)
+    Discard(String),
+    /// Show a colour setting's picker, or hide it (its field)
+    Picker { plugin: String, key: String },
+    /// A colour from the picker's square, with the hue it was picked in
+    Pick { plugin: String, key: String, hue: u16, rgb: u32 },
+    /// A hue from the picker's bar: the colour keeps its saturation and brightness
+    Hue { plugin: String, key: String, hue: u16 },
+    /// The picker's numbers as RGB, HSL or hex, in turn
+    PickerMode,
+    /// The next click in Discord picks the colour under the mouse (the picker's eyedropper)
+    Dropper,
+    /// Type into one number of a colour (a field of its picker), starting from what it holds
+    Part { plugin: String, key: String, part: Part, from: String },
+    /// Open a drop-down that has a search, typing going into the search (its field, or the search)
+    Find(DropdownId),
 }
 
 /// What the loader does after a switch or a button, beyond the files [`act`] wrote
@@ -224,6 +317,13 @@ pub enum Effect {
     },
     /// Show another of Endcord's pages
     Page(String),
+    /// The next click in Discord picks the colour under the mouse, for the open picker
+    Dropper,
+    /// A plugin's unsaved changes were written; once it has them, hand it `then` (a button of its own), or `saved`
+    Saved {
+        plugin: String,
+        then: Option<String>,
+    },
 }
 
 /// How a line of text shows
@@ -289,24 +389,62 @@ pub enum Item {
     Dropdown { label: String, description: String, dropdown: Dropdown },
     /// Label and description over a text field: what the setting holds (or a faint placeholder); a click types into it
     Text { label: String, description: String, text: String, placeholder: bool, active: bool, action: Action },
-    /// A colour setting: its label, a square of the colour set (none when unset) next to a field with its `#rrggbb`
-    /// (a click types into it), a button that clears it, then a row of colours to pick from
+    /// A colour setting: its label, then a field with a square of the colour set and its `#rrggbb` (a faint
+    /// placeholder when unset), a click on which shows its picker or hides it, and a button that clears it
     Color {
         label: String,
         description: String,
         value: Option<u32>,
         text: String,
         placeholder: bool,
-        active: bool,
-        edit: Action,
+        open: Action,
         clear: Option<Action>,
-        swatches: Vec<Swatch>,
+        picker: Option<Box<Picker>>,
     },
     /// Something to act on, in gold: a title, a line under it, and a button at the end (Restart required)
     Warning { title: String, text: String, button: Button },
     /// A line of text
     Note(String),
 }
+
+/// A colour setting's picker, as a browser's colour picker is laid out: a square of shades of one hue (saturation
+/// rising to the right, brightness falling down), under it an eyedropper, the colour set, and a bar of hues, then the
+/// colour's numbers with a switch between RGB, HSL and hex, then colours to pick with one click
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picker {
+    /// The hue the square shows, 0 to 360
+    pub hue: u16,
+    /// The square, row by row, `columns` to a row: each a colour to pick, the one nearest the colour set picked
+    pub columns: usize,
+    pub cells: Vec<Swatch>,
+    /// Picks the colour under the mouse with the next click in Discord
+    pub dropper: Action,
+    /// The next click picks one
+    pub dropping: bool,
+    /// The hue bar, left to right, each a hue to pick (its colour where it starts); the one holding the hue picked
+    pub hues: Vec<Swatch>,
+    /// R G B, H S L, or the hex
+    pub fields: Vec<PickerField>,
+    /// Switches the numbers between RGB, HSL and hex
+    pub mode: Action,
+    /// Colours to pick with one click
+    pub presets: Vec<Swatch>,
+}
+
+/// One number of a colour in its picker: what it holds (or what is typed), its label under it
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickerField {
+    pub label: String,
+    pub text: String,
+    pub active: bool,
+    pub action: Action,
+}
+
+/// The picker's square: this many columns and rows
+pub const PICKER_COLUMNS: usize = 21;
+pub const PICKER_ROWS: usize = 12;
+/// The picker's hue bar: this many hues
+pub const PICKER_HUES: usize = 36;
 
 /// A small title over a card of items
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -354,7 +492,8 @@ impl Grid {
 }
 
 /// A field showing what is picked (or a faint placeholder) with a chevron at its end. Its field is a control that opens
-/// or closes it; while open, its choices are listed under it, each a control.
+/// or closes it; while open, its choices are listed under it, each a control. One with many choices has a search: open,
+/// a search field comes first (a control), what is typed narrows the choices, and only the first [`MAX_FOUND`] show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dropdown {
     pub id: DropdownId,
@@ -363,16 +502,31 @@ pub struct Dropdown {
     /// `text` is a placeholder, shown faintly, since nothing is picked
     pub placeholder: bool,
     pub open: bool,
-    /// The choices, `primary` on the picked ones
+    /// The choices, `primary` on the picked ones (a drop-down with a search: only while open, the ones that match)
     pub options: Vec<Button>,
+    /// It has a search
+    pub searchable: bool,
+    /// Its search while it is open, and what a click on it does (typing goes into it again)
+    pub search: Option<(Search, Action)>,
+    /// How many more choices match than are listed
+    pub more: usize,
 }
 
 impl Dropdown {
-    /// What a click on the field does: open it, or close it when it is open
+    /// What a click on the field does: open it (typing into its search, when it has one), or close it when it is open
     pub fn toggle(&self) -> Action {
-        Action::Dropdown((!self.open).then_some(self.id))
+        match (self.open, self.searchable) {
+            (true, _) => Action::Dropdown(None),
+            (false, true) => Action::Find(self.id),
+            (false, false) => Action::Dropdown(Some(self.id)),
+        }
     }
 }
+
+/// A drop-down with more choices than this has a search
+pub const SEARCH_FROM: usize = 16;
+/// A drop-down with a search lists at most this many choices
+pub const MAX_FOUND: usize = 40;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -446,21 +600,43 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
             Item::Choices { choices, .. } => out.extend(choices.iter().map(|choice| Control::Button(&choice.action))),
             Item::Dropdown { dropdown, .. } => dropdown_controls(std::slice::from_ref(dropdown), out),
             Item::Text { action, .. } => out.push(Control::Button(action)),
-            // The field, the cross, then the colours, as they are drawn
-            Item::Color { edit, clear, swatches, .. } => {
-                out.push(Control::Button(edit));
+            // The field, the cross, then the picker, as they are drawn
+            Item::Color { open, clear, picker, .. } => {
+                out.push(Control::Button(open));
                 out.extend(clear.iter().map(Control::Button));
-                out.extend(swatches.iter().map(|swatch| Control::Button(&swatch.action)));
+                if let Some(picker) = picker {
+                    picker_controls(picker, out);
+                }
             }
             Item::Note(_) => {}
         }
     }
 }
 
-/// Drop-downs drawn side by side: every field, then the choices of the open one, which are listed under the fields
+/// A picker's controls in drawing order: the square row by row, the eyedropper, the hue bar, the numbers, their switch,
+/// then the colours to pick
+fn picker_controls<'a>(picker: &'a Picker, out: &mut Vec<Control<'a>>) {
+    out.extend(picker.cells.iter().map(|cell| Control::Button(&cell.action)));
+    out.push(Control::Button(&picker.dropper));
+    out.extend(picker.hues.iter().map(|hue| Control::Button(&hue.action)));
+    out.extend(picker.fields.iter().map(|field| Control::Button(&field.action)));
+    out.push(Control::Button(&picker.mode));
+    out.extend(picker.presets.iter().map(|preset| Control::Button(&preset.action)));
+}
+
+/// How many controls a picker has
+fn picker_count(picker: &Picker) -> usize {
+    picker.cells.len() + 1 + picker.hues.len() + picker.fields.len() + 1 + picker.presets.len()
+}
+
+/// Drop-downs drawn side by side: every field, then what the open one lists under the fields (its search, then its
+/// choices)
 fn dropdown_controls<'a>(dropdowns: &'a [Dropdown], out: &mut Vec<Control<'a>>) {
     out.extend(dropdowns.iter().map(Control::Toggle));
     for dropdown in dropdowns.iter().filter(|dropdown| dropdown.open) {
+        if let Some((_, find)) = &dropdown.search {
+            out.push(Control::Button(find));
+        }
         out.extend(dropdown.options.iter().map(|option| Control::Button(&option.action)));
     }
 }
@@ -629,7 +805,7 @@ impl Page {
                 false
             }
         };
-        let dropdown_count = |dropdown: &Dropdown| 1 + if dropdown.open { dropdown.options.len() } else { 0 };
+        let dropdown_count = |dropdown: &Dropdown| 1 + if dropdown.open { dropdown.options.len() + usize::from(dropdown.search.is_some()) } else { 0 };
         self.header.buttons.retain(|_| take(1));
         self.header.filters.retain(|_| take(1));
         for block in &mut self.blocks {
@@ -638,7 +814,7 @@ impl Page {
                     Item::Note(_) => true,
                     Item::Choices { choices, .. } => take(choices.len()),
                     Item::Dropdown { dropdown, .. } => take(dropdown_count(dropdown)),
-                    Item::Color { clear, swatches, .. } => take(1 + usize::from(clear.is_some()) + swatches.len()),
+                    Item::Color { clear, picker, .. } => take(1 + usize::from(clear.is_some()) + picker.as_deref().map_or(0, picker_count)),
                     _ => take(1),
                 }),
                 Block::Search { search, dropdowns } => {
@@ -821,6 +997,144 @@ pub fn parse_color(text: &str) -> Option<u32> {
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(hex, 16).ok()).flatten()
 }
 
+/// Like [`parse_color`], and `#rgb` too, as a colour is typed
+fn parse_typed_color(text: &str) -> Option<u32> {
+    let hex = text.trim().strip_prefix('#').unwrap_or(text.trim());
+    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let doubled: String = hex.chars().flat_map(|c| [c, c]).collect();
+        return u32::from_str_radix(&doubled, 16).ok();
+    }
+    parse_color(hex)
+}
+
+fn channels(rgb: u32) -> [f32; 3] {
+    [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff].map(|channel| channel as f32 / 255.0)
+}
+
+fn from_channels([r, g, b]: [f32; 3]) -> u32 {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (byte(r) << 16) | (byte(g) << 8) | byte(b)
+}
+
+/// A hue (0 to 360), saturation and value (0 to 1) as `0xRRGGBB`
+pub fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> u32 {
+    let hue = hue.rem_euclid(360.0) / 60.0;
+    let chroma = value * saturation;
+    let x = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
+    let (r, g, b) = match hue as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = value - chroma;
+    from_channels([r + m, g + m, b + m])
+}
+
+/// `0xRRGGBB` as a hue (0 to 360), saturation and value (0 to 1)
+pub fn rgb_to_hsv(rgb: u32) -> (f32, f32, f32) {
+    let [r, g, b] = channels(rgb);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let delta = max - min;
+    let hue = if delta <= f32::EPSILON {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / delta).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    (hue, if max <= f32::EPSILON { 0.0 } else { delta / max }, max)
+}
+
+/// `0xRRGGBB` as a hue (0 to 360), saturation and lightness (0 to 1)
+pub fn rgb_to_hsl(rgb: u32) -> (f32, f32, f32) {
+    let (hue, saturation, value) = rgb_to_hsv(rgb);
+    let lightness = value * (1.0 - saturation / 2.0);
+    let saturation = if lightness <= f32::EPSILON || lightness >= 1.0 - f32::EPSILON { 0.0 } else { (value - lightness) / lightness.min(1.0 - lightness) };
+    (hue, saturation, lightness)
+}
+
+/// A hue (0 to 360), saturation and lightness (0 to 1) as `0xRRGGBB`
+pub fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> u32 {
+    let value = lightness + saturation * lightness.min(1.0 - lightness);
+    let saturation = if value <= f32::EPSILON { 0.0 } else { 2.0 * (1.0 - lightness / value) };
+    hsv_to_rgb(hue, saturation, value)
+}
+
+/// Whether a colour has a hue to speak of, so the picker's square can follow it
+fn has_hue(rgb: u32) -> bool {
+    let (_, saturation, value) = rgb_to_hsv(rgb);
+    saturation > 0.08 && value > 0.08
+}
+
+/// The open picker of a colour setting: its square in `hue`, the cell nearest `current` picked, its hue bar, its
+/// numbers as `state.mode` says (the one being typed into shows what is typed), and the colours to pick
+fn picker(id: &str, key: &str, current: Option<u32>, state: &PickerState, view: &View, wrap: &dyn Fn(Action) -> Action) -> Picker {
+    let hue = f32::from(state.hue);
+    let (columns, rows) = (PICKER_COLUMNS, PICKER_ROWS);
+    let (_, saturation, value) = current.map(rgb_to_hsv).unwrap_or((0.0, -1.0, -1.0));
+    let nearest = (saturation >= 0.0).then(|| {
+        let column = (saturation * (columns - 1) as f32).round() as usize;
+        let row = ((1.0 - value) * (rows - 1) as f32).round() as usize;
+        row * columns + column
+    });
+    let mut cells = Vec::with_capacity(columns * rows);
+    for row in 0..rows {
+        for column in 0..columns {
+            let rgb = hsv_to_rgb(hue, column as f32 / (columns - 1) as f32, 1.0 - row as f32 / (rows - 1) as f32);
+            let action = wrap(Action::Pick { plugin: id.into(), key: key.into(), hue: state.hue, rgb });
+            cells.push(Swatch { rgb, action, picked: nearest == Some(row * columns + column) });
+        }
+    }
+    let step = 360.0 / PICKER_HUES as f32;
+    let hues = (0..PICKER_HUES)
+        .map(|index| {
+            let start = index as f32 * step;
+            let center = (start + step / 2.0).round() as u16;
+            Swatch {
+                rgb: hsv_to_rgb(start, 1.0, 1.0),
+                action: wrap(Action::Hue { plugin: id.into(), key: key.into(), hue: center }),
+                picked: (hue / step) as usize == index,
+            }
+        })
+        .collect();
+    let typing = |part: Part| view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == key && editing.part == Some(part));
+    let field = |label: &str, part: Part, value: String| {
+        let active = typing(part);
+        PickerField {
+            label: label.into(),
+            text: if active { view.draft.clone() } else { value.clone() },
+            active,
+            action: wrap(Action::Part { plugin: id.into(), key: key.into(), part, from: value }),
+        }
+    };
+    let number = |value: Option<f32>| value.map(|value| format!("{}", value.round() as i32)).unwrap_or_default();
+    let fields = match state.mode {
+        ColorMode::Rgb => {
+            let [r, g, b] = current.map(|rgb| channels(rgb).map(|channel| channel * 255.0)).map_or([None; 3], |values| values.map(Some));
+            vec![field("R", Part::Red, number(r)), field("G", Part::Green, number(g)), field("B", Part::Blue, number(b))]
+        }
+        ColorMode::Hsl => {
+            let (h, s, l) = current.map(rgb_to_hsl).map_or((None, None, None), |(h, s, l)| (Some(h), Some(s * 100.0), Some(l * 100.0)));
+            vec![field("H", Part::Hue, number(h)), field("S", Part::Saturation, number(s)), field("L", Part::Lightness, number(l))]
+        }
+        ColorMode::Hex => vec![field("HEX", Part::Hex, current.map(|rgb| format!("#{rgb:06x}")).unwrap_or_default())],
+    };
+    let presets = PALETTE
+        .iter()
+        .map(|&rgb| Swatch {
+            rgb,
+            picked: current == Some(rgb),
+            action: wrap(Action::Choice { plugin: id.into(), key: key.into(), value: Value::String(format!("#{rgb:06x}")) }),
+        })
+        .collect();
+    Picker { hue: state.hue, columns, cells, dropper: Action::Dropper, dropping: state.dropping, hues, fields, mode: Action::PickerMode, presets }
+}
+
 /// A plugin's settings (or buttons) in the order it declared them: JSON objects come back sorted by key, so each may
 /// carry its place as `order`; the rest follow by key
 fn ordered(schema: &Value) -> Vec<(&String, &Value)> {
@@ -837,27 +1151,36 @@ fn page_of(entry: &Value) -> Option<&str> {
     entry.get("page").and_then(Value::as_str).filter(|page| !page.is_empty())
 }
 
-/// One setting as an item: a switch for on/off, a row of buttons for a few choices (a drop-down for many, when `index`
-/// names it), a field with colours to pick for a colour, a text field for text or a number (the one being typed into
-/// shows what is typed)
-fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, index: Option<u16>) -> Item {
+/// One setting as an item: a switch for on/off, a row of buttons for a few choices (a drop-down for many when `index`
+/// names it, with a search for very many), a field that opens a colour picker for a colour, a text field for text or a
+/// number (the one being typed into shows what is typed). With `draft`, its changes are held unsaved.
+fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, index: Option<u16>, draft: bool) -> Item {
+    let wrap = |action: Action| if draft { Action::Draft(Box::new(action)) } else { action };
     let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
     let note = setting.get("note").and_then(Value::as_str).unwrap_or_default().to_owned();
     let icon = setting.get("icon").and_then(Value::as_str).filter(|icon| !icon.is_empty()).map(str::to_owned);
     match setting.get("type").and_then(Value::as_str) {
-        Some("boolean") => {
-            Item::Switch { action: Action::Flag { plugin: id.into(), key: key.into() }, label: title, description: note, on: *value == Value::Bool(true), icon }
-        }
+        Some("boolean") => Item::Switch {
+            action: wrap(Action::Flag { plugin: id.into(), key: key.into() }),
+            label: title,
+            description: note,
+            on: *value == Value::Bool(true),
+            icon,
+        },
         Some("select") => {
             let buttons: Vec<Button> = choices(setting)
                 .into_iter()
                 .map(|(label, choice)| Button {
                     label,
                     primary: choice == *value,
-                    action: Action::Choice { plugin: id.into(), key: key.into(), value: choice },
+                    action: wrap(Action::Choice { plugin: id.into(), key: key.into(), value: choice }),
                 })
                 .collect();
             match index {
+                Some(index) if buttons.len() > SEARCH_FROM => {
+                    let what = setting.get("noun").and_then(Value::as_str).unwrap_or("choices");
+                    Item::Dropdown { label: title, description: note, dropdown: browse(DropdownId::Setting(index), view, buttons, what) }
+                }
                 Some(index) if buttons.len() > 4 => {
                     let dropdown = pick_one(DropdownId::Setting(index), view, buttons);
                     Item::Dropdown { label: title, description: note, dropdown }
@@ -866,34 +1189,21 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
             }
         }
         Some("color") => {
-            let held = value.as_str().unwrap_or_default().to_owned();
-            let current = parse_color(&held);
-            let active = view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == key);
-            let (text, placeholder) = if active {
-                (view.draft.clone(), false)
-            } else if let Some(rgb) = current {
-                (format!("#{rgb:06x}"), false)
-            } else {
-                (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true)
+            let current = parse_color(value.as_str().unwrap_or_default());
+            let (text, placeholder) = match current {
+                Some(rgb) => (format!("#{rgb:06x}"), false),
+                None => (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true),
             };
-            let swatches = PALETTE
-                .iter()
-                .map(|&rgb| Swatch {
-                    rgb,
-                    picked: current == Some(rgb),
-                    action: Action::Choice { plugin: id.into(), key: key.into(), value: Value::String(format!("#{rgb:06x}")) },
-                })
-                .collect();
+            let state = view.picker.as_ref().filter(|state| state.plugin == id && state.key == key);
             Item::Color {
                 label: title,
                 description: note,
                 value: current,
                 text,
                 placeholder,
-                active,
-                edit: Action::Edit { plugin: id.into(), key: key.into(), number: false, from: held },
-                clear: current.map(|_| Action::Choice { plugin: id.into(), key: key.into(), value: Value::String(String::new()) }),
-                swatches,
+                open: wrap(Action::Picker { plugin: id.into(), key: key.into() }),
+                clear: current.map(|_| wrap(Action::Choice { plugin: id.into(), key: key.into(), value: Value::String(String::new()) })),
+                picker: state.map(|state| Box::new(picker(id, key, current, state, view, &wrap))),
             }
         }
         kind => {
@@ -920,7 +1230,7 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
                 text,
                 placeholder,
                 active,
-                action: Action::Edit { plugin: id.into(), key: key.into(), number, from: held },
+                action: wrap(Action::Edit { plugin: id.into(), key: key.into(), number, from: held }),
             }
         }
     }
@@ -935,7 +1245,7 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
             continue;
         }
         let value = values.get(key).cloned().unwrap_or(Value::Null);
-        section.items.push(setting_item(id, key, setting, &value, view, None));
+        section.items.push(setting_item(id, key, setting, &value, view, None, false));
     }
     for (key, action) in ordered(actions) {
         if page_of(action).is_some() && action.get("alsoInSettings").and_then(Value::as_bool) != Some(true) {
@@ -1009,7 +1319,26 @@ fn problem(status: Option<&Status>) -> Option<Line> {
 /// A drop-down of single picks: the field reads the picked choice's label
 fn pick_one(id: DropdownId, view: &View, options: Vec<Button>) -> Dropdown {
     let text = options.iter().find(|option| option.primary).map(|option| option.label.clone()).unwrap_or_default();
-    Dropdown { id, text, placeholder: false, open: view.dropdown == Some(id), options }
+    Dropdown { id, text, placeholder: false, open: view.dropdown == Some(id), options, searchable: false, search: None, more: 0 }
+}
+
+/// A drop-down of single picks with a search, for many choices: closed, it only names the picked one; open, its search
+/// and the first [`MAX_FOUND`] choices whose label has every word typed (case doesn't matter). `what` names the choices
+/// in the search's placeholder.
+fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Dropdown {
+    let open = view.dropdown == Some(id);
+    let total = options.len();
+    let text = options.iter().find(|option| option.primary).map(|option| option.label.clone()).unwrap_or_default();
+    if !open {
+        return Dropdown { id, text, placeholder: false, open, options: Vec::new(), searchable: true, search: None, more: 0 };
+    }
+    let query = view.find.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut found: Vec<Button> = options.into_iter().filter(|option| words.iter().all(|word| option.label.to_lowercase().contains(word))).collect();
+    let more = found.len().saturating_sub(MAX_FOUND);
+    found.truncate(MAX_FOUND);
+    let search = Search { placeholder: format!("Search {total} {what}…"), query: view.find.clone(), active: view.finding, clear: false };
+    Dropdown { id, text, placeholder: false, open, options: found, searchable: true, search: Some((search, Action::Find(id))), more }
 }
 
 /// Endcord's own page: how it starts, where it shows, and what a developer needs
@@ -1145,6 +1474,9 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             .into_iter()
             .map(|tag| Button { primary: view.tags.iter().any(|picked| picked.eq_ignore_ascii_case(&tag)), action: Action::Tag(tag.clone()), label: tag })
             .collect(),
+        searchable: false,
+        search: None,
+        more: 0,
     };
     let search = Block::Search {
         search: Search {
@@ -1220,15 +1552,29 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
 pub const PROFILE_PLUGIN: &str = "custom-profile";
 
 /// Custom Profile: the settings CustomProfile keeps for the profile page, grouped under their sections in the order the
-/// plugin declares them, its buttons for that page in the header, and a restart card when a change needs one. With the
-/// plugin off, a switch to turn it on comes first.
+/// plugin declares them, its buttons for that page in the header, and a restart card when turning it on needs one.
+/// With the plugin off, a switch to turn it on comes first.
+///
+/// Changes here are held unsaved, as in Endcord's own Custom Profile window: the header says so, Save writes them all at
+/// once (and the plugin shows them right away, no restart), Discard forgets them, and a card at the end of the page
+/// saves too, so nobody has to scroll back up. Reset puts the page back to the defaults, to be saved the same way.
 fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let meta = catalog.get(PROFILE_PLUGIN);
     let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
+    let unsaved = view.has_unsaved(PROFILE_PLUGIN);
+    let status = if unsaved {
+        line("Unsaved changes", Tone::Warning)
+    } else if !enabled {
+        line("CustomProfile is off", Tone::Bad)
+    } else if view.saved {
+        line("Saved", Tone::Good)
+    } else {
+        line("On", Tone::Good)
+    };
     let mut header = Header {
         title: "Custom Profile".into(),
         subtitle: "Your name, pictures, colours, badges and decorations, as you and other Endcord users see them.".into(),
-        status: Some(if enabled { line("On", Tone::Good) } else { line("CustomProfile is off", Tone::Bad) }),
+        status: Some(status),
         buttons: Vec::new(),
         filters: Vec::new(),
     };
@@ -1236,17 +1582,26 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         header.status = Some(line("CustomProfile isn't installed", Tone::Bad));
         return Page { header, blocks: Vec::new() };
     };
+    let save = || Button { label: "Save".into(), action: Action::Save(PROFILE_PLUGIN.into()), primary: true };
+    if unsaved {
+        header.buttons.push(save());
+        header.buttons.push(button("Discard", Action::Discard(PROFILE_PLUGIN.into())));
+    }
     for (key, action) in ordered(&meta.actions) {
         if page_of(action) != Some("profile") || action.get("opens").is_some() {
             continue;
         }
         let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
-        let primary = action.get("primary").and_then(Value::as_bool).unwrap_or(false);
-        header.buttons.push(Button { label, action: Action::PluginAction { plugin: PROFILE_PLUGIN.into(), key: key.clone() }, primary });
+        // Only one filled button: Save while there is something to save
+        let primary = action.get("primary").and_then(Value::as_bool).unwrap_or(false) && !unsaved;
+        let pressed = Action::PluginAction { plugin: PROFILE_PLUGIN.into(), key: key.clone() };
+        // A button that works on the profile (Share) saves what was changed first
+        let pressed = if action.get("saves").and_then(Value::as_bool) == Some(true) { Action::Draft(Box::new(pressed)) } else { pressed };
+        header.buttons.push(Button { label, action: pressed, primary });
     }
     let keys: Vec<String> =
         meta.settings.as_object().into_iter().flatten().filter(|(_, setting)| page_of(setting) == Some("profile")).map(|(key, _)| key.clone()).collect();
-    header.buttons.push(button("Reset", Action::Reset { plugin: PROFILE_PLUGIN.into(), keys }));
+    header.buttons.push(button("Reset", Action::Draft(Box::new(Action::Reset { plugin: PROFILE_PLUGIN.into(), keys }))));
 
     let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
     if !enabled {
@@ -1254,7 +1609,15 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         off.switch(Action::Plugin(PROFILE_PLUGIN.into()), "CustomProfile", "Turn it on to show this profile.", false);
         blocks.push(Block::Section(off));
     }
-    let values = setting_values(paths, PROFILE_PLUGIN, &meta.settings);
+    let mut values = setting_values(paths, PROFILE_PLUGIN, &meta.settings);
+    for (plugin, key, value) in &view.unsaved {
+        if plugin != PROFILE_PLUGIN {
+            continue;
+        }
+        let Some(setting) = meta.settings.get(key) else { continue };
+        let shown = if value.is_null() { setting.get("default").cloned().unwrap_or(Value::Null) } else { value.clone() };
+        values.insert(key.clone(), shown);
+    }
     let mut sections: Vec<Section> = Vec::new();
     for (index, (key, setting)) in ordered(&meta.settings).into_iter().enumerate() {
         if page_of(setting) != Some("profile") {
@@ -1265,12 +1628,21 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             sections.push(Section::new(title));
         }
         let value = values.get(key).cloned().unwrap_or(Value::Null);
-        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok());
+        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok(), true);
         if let Some(section) = sections.last_mut() {
             section.items.push(item);
         }
     }
     blocks.extend(sections.into_iter().map(Block::Section));
+    if unsaved {
+        let mut end = Section::new("");
+        end.items.push(Item::Warning {
+            title: "Unsaved changes".into(),
+            text: "Save to show them. They show at once, no restart needed.".into(),
+            button: save(),
+        });
+        blocks.push(Block::Section(end));
+    }
     Page { header, blocks }
 }
 
@@ -1319,49 +1691,101 @@ pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: 
 
 /// Carries out a switch (`on` is its new state) or a button (`on` is true). Returns what the loader still has to do:
 /// open something, relaunch Discord, reload the plugins, check for updates, take keys for the search box, keep the Run
-/// entry, or move the sidebar group. A button that changes what the page shows changes `view`; any control but the
-/// search box itself stops typing going into the search box, and any but a drop-down's field or a tag closes the open
-/// drop-down.
+/// entry, move the sidebar group, start the eyedropper, or tell a plugin its settings were saved. A button that changes
+/// what the page shows changes `view`; any control but the search box itself stops typing going into the search box,
+/// and any but a drop-down's field, its search or a tag closes the open drop-down. An action inside [`Action::Draft`]
+/// is held unsaved in `view` instead of written.
 pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
+    let (action, draft) = match action {
+        Action::Draft(inner) => (inner.as_ref(), true),
+        other => (other, false),
+    };
     if *action != Action::Search {
         view.searching = false;
     }
     // Typing into a setting ends with any control, and what was typed is kept, as when its field loses focus
-    let typing_here = matches!((action, &view.editing), (Action::Edit { plugin, key, .. }, Some(editing)) if *plugin == editing.plugin && *key == editing.key);
+    let typing_here = match (action, &view.editing) {
+        (Action::Edit { plugin, key, .. }, Some(editing)) => *plugin == editing.plugin && *key == editing.key && editing.part.is_none(),
+        (Action::Part { plugin, key, part, .. }, Some(editing)) => *plugin == editing.plugin && *key == editing.key && editing.part == Some(*part),
+        _ => false,
+    };
     if !typing_here {
         save_draft(paths, view)?;
     }
-    if !matches!(action, Action::Dropdown(_) | Action::Tag(_)) {
+    if !matches!(action, Action::Dropdown(_) | Action::Tag(_) | Action::Find(_)) {
         view.dropdown = None;
+        view.find.clear();
+    }
+    view.finding = false;
+    // The eyedropper waits for a click on Discord, not on a control
+    if let Some(state) = view.picker.as_mut() {
+        state.dropping = false;
     }
     let config_change = |change: &dyn Fn(&mut Config)| -> io::Result<()> {
         let mut config = Config::load(paths);
         change(&mut config);
         config.save(paths)
     };
-    let note = |view: &mut View, plugin: &str, key: Option<&str>| {
-        let change = (plugin.to_owned(), key.map(str::to_owned));
-        if !view.changed.contains(&change) {
-            view.changed.push(change);
-        }
-    };
     match action {
-        Action::Plugin(id) | Action::Flag { plugin: id, .. } | Action::Choice { plugin: id, .. }
-            if on || matches!(action, Action::Plugin(_) | Action::Flag { .. }) =>
-        {
-            let key = match action {
-                Action::Flag { key, .. } | Action::Choice { key, .. } => Some(key.as_str()),
-                _ => None,
+        Action::Plugin(id) => {
+            note_change(view, id, None);
+            tab::set_plugin(paths, id, on).map(|()| None)
+        }
+        Action::Flag { plugin, key } => write(paths, view, plugin, key, Value::Bool(on), draft).map(|()| None),
+        Action::Choice { plugin, key, value } if on => {
+            write(paths, view, plugin, key, value.clone(), draft)?;
+            // A colour picked while its picker is open: the square follows its hue
+            if let Some(rgb) = value.as_str().and_then(parse_color)
+                && has_hue(rgb)
+                && let Some(state) = picker_of(view, plugin, key)
+            {
+                state.hue = hue_of(rgb);
+            }
+            Ok(None)
+        }
+        Action::Picker { plugin, key } if on => {
+            let same = view.picker.as_ref().is_some_and(|state| state.plugin == *plugin && state.key == *key);
+            view.picker = if same {
+                None
+            } else {
+                let hue = current_color(paths, view, plugin, key).filter(|&rgb| has_hue(rgb)).map_or(0, hue_of);
+                let mode = view.picker.as_ref().map(|state| state.mode).unwrap_or_default();
+                Some(PickerState { plugin: plugin.clone(), key: key.clone(), hue, mode, draft, dropping: false })
             };
-            note(view, id, key);
+            Ok(None)
         }
-        Action::Reset { plugin, .. } if on => note(view, plugin, None),
-        _ => {}
-    }
-    match action {
-        Action::Plugin(id) => tab::set_plugin(paths, id, on).map(|()| None),
-        Action::Flag { plugin, key } => set_setting(paths, plugin, key, Value::Bool(on)).map(|()| None),
-        Action::Choice { plugin, key, value } if on => set_setting(paths, plugin, key, value.clone()).map(|()| None),
+        Action::Pick { plugin, key, hue, rgb } if on => {
+            write(paths, view, plugin, key, Value::String(format!("#{rgb:06x}")), draft)?;
+            if let Some(state) = picker_of(view, plugin, key) {
+                state.hue = hue % 360;
+            }
+            Ok(None)
+        }
+        Action::Hue { plugin, key, hue } if on => {
+            // The colour keeps its saturation and brightness; with none set yet, the hue at its fullest
+            let (saturation, value) = current_color(paths, view, plugin, key).map_or((1.0, 1.0), |rgb| {
+                let (_, saturation, value) = rgb_to_hsv(rgb);
+                (saturation, value)
+            });
+            write(paths, view, plugin, key, Value::String(format!("#{:06x}", hsv_to_rgb(f32::from(*hue), saturation, value))), draft)?;
+            if let Some(state) = picker_of(view, plugin, key) {
+                state.hue = hue % 360;
+            }
+            Ok(None)
+        }
+        Action::PickerMode if on => {
+            if let Some(state) = view.picker.as_mut() {
+                state.mode = state.mode.next();
+            }
+            Ok(None)
+        }
+        Action::Dropper if on => match view.picker.as_mut() {
+            Some(state) => {
+                state.dropping = true;
+                Ok(Some(Effect::Dropper))
+            }
+            None => Ok(None),
+        },
         Action::AutoUpdate => config_change(&|config| config.auto_update = on).map(|()| None),
         Action::Prereleases => config_change(&|config| config.prerelease_updates = on).map(|()| None),
         Action::StartOnLogin => config_change(&|config| config.start_on_login = on).map(|()| Some(Effect::Login)),
@@ -1383,6 +1807,7 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         }
         Action::Settings(plugin) if on => {
             view.settings = plugin.clone();
+            view.picker = None;
             Ok(None)
         }
         Action::Search if on => {
@@ -1395,22 +1820,63 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         }
         Action::Dropdown(dropdown) if on => {
             view.dropdown = *dropdown;
+            view.find.clear();
             Ok(None)
+        }
+        Action::Find(dropdown) if on => {
+            if view.dropdown != Some(*dropdown) {
+                view.find.clear();
+            }
+            view.dropdown = Some(*dropdown);
+            view.finding = true;
+            Ok(Some(Effect::Search))
         }
         Action::Edit { plugin, key, number, from } if on => {
             if typing_here {
                 return Ok(Some(Effect::Search));
             }
             view.draft = from.clone();
-            view.editing = Some(Editing { plugin: plugin.clone(), key: key.clone(), number: *number });
+            view.editing = Some(Editing { plugin: plugin.clone(), key: key.clone(), number: *number, part: None, draft });
             Ok(Some(Effect::Search))
         }
-        Action::PluginAction { plugin, key } if on => Ok(Some(Effect::PluginAction { plugin: plugin.clone(), key: key.clone() })),
+        Action::Part { plugin, key, part, from } if on => {
+            if typing_here {
+                return Ok(Some(Effect::Search));
+            }
+            view.draft = from.clone();
+            view.editing = Some(Editing { plugin: plugin.clone(), key: key.clone(), number: false, part: Some(*part), draft });
+            Ok(Some(Effect::Search))
+        }
+        Action::PluginAction { plugin, key } if on => {
+            // Inside a draft: the button works on the profile, so what was changed is saved first
+            if draft && save_unsaved(paths, view, plugin)? {
+                return Ok(Some(Effect::Saved { plugin: plugin.clone(), then: Some(key.clone()) }));
+            }
+            Ok(Some(Effect::PluginAction { plugin: plugin.clone(), key: key.clone() }))
+        }
         Action::Page(page) if on => {
             view.settings = None;
+            view.picker = None;
             Ok(Some(Effect::Page(page.clone())))
         }
-        Action::Reset { plugin, keys } if on => reset_settings(paths, plugin, keys).map(|()| None),
+        Action::Reset { plugin, keys } if on => {
+            view.picker = None;
+            if draft {
+                for key in keys {
+                    write(paths, view, plugin, key, Value::Null, true)?;
+                }
+                return Ok(None);
+            }
+            note_change(view, plugin, None);
+            reset_settings(paths, plugin, keys).map(|()| None)
+        }
+        Action::Save(plugin) if on => Ok(save_unsaved(paths, view, plugin)?.then(|| Effect::Saved { plugin: plugin.clone(), then: None })),
+        Action::Discard(plugin) if on => {
+            view.unsaved.retain(|(owner, _, _)| owner != plugin);
+            view.picker = None;
+            view.saved = false;
+            Ok(None)
+        }
         Action::Tag(tag) if on => {
             match view.tags.iter().position(|picked| picked.eq_ignore_ascii_case(tag)) {
                 Some(at) => _ = view.tags.remove(at),
@@ -1418,6 +1884,8 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
             }
             Ok(None)
         }
+        // A draft inside a draft is the same draft
+        Action::Draft(inner) => act(paths, &Action::Draft(inner.clone()), on, view),
         // A picked choice stays picked, and a button only acts when pressed
         Action::Choice { .. }
         | Action::Location(_)
@@ -1435,8 +1903,113 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
         | Action::Edit { .. }
         | Action::PluginAction { .. }
         | Action::Page(_)
-        | Action::Reset { .. } => Ok(None),
+        | Action::Reset { .. }
+        | Action::Save(_)
+        | Action::Discard(_)
+        | Action::Picker { .. }
+        | Action::Pick { .. }
+        | Action::Hue { .. }
+        | Action::PickerMode
+        | Action::Dropper
+        | Action::Part { .. }
+        | Action::Find(_) => Ok(None),
     }
+}
+
+/// Notes a plugin turned on or off (no key) or a setting written, so the pages can say when a restart is needed
+fn note_change(view: &mut View, plugin: &str, key: Option<&str>) {
+    let change = (plugin.to_owned(), key.map(str::to_owned));
+    if !view.changed.contains(&change) {
+        view.changed.push(change);
+    }
+}
+
+/// Writes a setting, or with `draft` holds it unsaved (null: back to its default)
+fn write(paths: &Paths, view: &mut View, plugin: &str, key: &str, value: Value, draft: bool) -> io::Result<()> {
+    if draft {
+        match view.unsaved.iter_mut().find(|(owner, name, _)| owner == plugin && name == key) {
+            Some(entry) => entry.2 = value,
+            None => view.unsaved.push((plugin.to_owned(), key.to_owned(), value)),
+        }
+        view.saved = false;
+        return Ok(());
+    }
+    set_setting(paths, plugin, key, value)?;
+    note_change(view, plugin, Some(key));
+    Ok(())
+}
+
+/// Writes a plugin's unsaved changes into its settings file at once (a null one leaves the setting out, back to its
+/// default). Returns whether there were any.
+fn save_unsaved(paths: &Paths, view: &mut View, plugin: &str) -> io::Result<bool> {
+    let changes: Vec<(String, Value)> =
+        view.unsaved.iter().filter(|(owner, _, _)| owner == plugin).map(|(_, key, value)| (key.clone(), value.clone())).collect();
+    if changes.is_empty() {
+        return Ok(false);
+    }
+    if !valid_plugin_id(plugin) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plugin id"));
+    }
+    let mut saved = saved_settings(paths, plugin);
+    for (key, value) in &changes {
+        if value.is_null() {
+            saved.remove(key);
+        } else {
+            saved.insert(key.clone(), value.clone());
+        }
+    }
+    write_atomic(&paths.settings(plugin), &serde_json::to_vec_pretty(&Value::Object(saved)).map_err(io::Error::other)?)?;
+    view.unsaved.retain(|(owner, _, _)| owner != plugin);
+    for (key, _) in &changes {
+        note_change(view, plugin, Some(key));
+    }
+    view.saved = true;
+    view.picker = None;
+    Ok(true)
+}
+
+/// The colour a setting holds now: its unsaved value when it has one, else what is saved
+fn current_color(paths: &Paths, view: &View, plugin: &str, key: &str) -> Option<u32> {
+    match view.unsaved_value(plugin, key) {
+        Some(value) => value.as_str().and_then(parse_color),
+        None => saved_settings(paths, plugin).get(key).and_then(Value::as_str).and_then(parse_color),
+    }
+}
+
+/// The open picker, when it is this setting's
+fn picker_of<'v>(view: &'v mut View, plugin: &str, key: &str) -> Option<&'v mut PickerState> {
+    view.picker.as_mut().filter(|state| state.plugin == plugin && state.key == key)
+}
+
+/// A colour's hue in whole degrees, 0 to 359
+fn hue_of(rgb: u32) -> u16 {
+    (rgb_to_hsv(rgb).0.round() as u16) % 360
+}
+
+/// The colour with one number typed into its picker; None when what was typed isn't a number (or a colour, for hex).
+/// `hue` stands in for the colour's own hue when it has none (a grey).
+fn typed_part(current: Option<u32>, hue: f32, part: Part, text: &str) -> Option<u32> {
+    let text = text.trim();
+    if part == Part::Hex {
+        return parse_typed_color(text);
+    }
+    let number = text.trim_end_matches(['%', '°']).trim().parse::<f32>().ok().filter(|number| number.is_finite())?;
+    let byte = |shift: u32| {
+        let rgb = current.unwrap_or(0);
+        (rgb & !(0xff << shift)) | ((number.round().clamp(0.0, 255.0) as u32) << shift)
+    };
+    let (own_hue, saturation, lightness) = current.map(rgb_to_hsl).unwrap_or((hue, 1.0, 0.5));
+    let hue = if current.is_some_and(has_hue) { own_hue } else { hue };
+    let percent = number.clamp(0.0, 100.0) / 100.0;
+    Some(match part {
+        Part::Red => byte(16),
+        Part::Green => byte(8),
+        Part::Blue => byte(0),
+        Part::Hue => hsl_to_rgb(number.clamp(0.0, 360.0), saturation, lightness),
+        Part::Saturation => hsl_to_rgb(hue, percent, lightness),
+        Part::Lightness => hsl_to_rgb(hue, saturation, percent),
+        Part::Hex => unreachable!("handled above"),
+    })
 }
 
 /// Puts `keys` of `plugin` back to their defaults, by leaving them out of its settings file
@@ -1460,7 +2033,7 @@ pub enum Key {
     DeleteWord,
     /// Enter, Tab or a click elsewhere: typing stops; a setting keeps what was typed
     Done,
-    /// Escape: typing stops; a setting keeps what it had
+    /// Escape: typing stops; a setting keeps what it had, a drop-down's search closes the drop-down
     Cancel,
 }
 
@@ -1469,11 +2042,18 @@ pub const MAX_QUERY: usize = 64;
 /// The longest text a setting takes from the keyboard
 pub const MAX_DRAFT: usize = 2000;
 
-/// Applies a key to the search box or the setting being typed into; a setting's text is saved when typing ends with
-/// Done. Returns whether anything changed.
+/// Applies a key to what takes keys: the setting being typed into, else an open drop-down's search, else the search
+/// box. A setting's text is saved when typing ends with Done. Returns whether anything changed.
 pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
     let editing = view.editing.is_some();
-    let (text, most) = if editing { (&mut view.draft, MAX_DRAFT) } else { (&mut view.query, MAX_QUERY) };
+    let finding = !editing && view.finding;
+    let (text, most) = if editing {
+        (&mut view.draft, MAX_DRAFT)
+    } else if finding {
+        (&mut view.find, MAX_QUERY)
+    } else {
+        (&mut view.query, MAX_QUERY)
+    };
     match key {
         Key::Char(c) if !c.is_control() && text.chars().count() < most => text.push(c),
         Key::Char(_) => return false,
@@ -1490,30 +2070,63 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
             view.editing = None;
             view.draft.clear();
         }
+        Key::Done if finding => view.finding = false,
+        Key::Cancel if finding => {
+            view.finding = false;
+            view.dropdown = None;
+            view.find.clear();
+        }
         Key::Done | Key::Cancel => view.searching = false,
     }
     true
 }
 
 /// Writes what was typed into the setting being typed into, if it is a value the setting takes (a number setting needs
-/// a number), and stops typing into it
+/// a number, a colour's number a number), and stops typing into it. Held unsaved when its page saves with a button.
 pub fn save_draft(paths: &Paths, view: &mut View) -> io::Result<()> {
     let Some(editing) = view.editing.take() else { return Ok(()) };
     let draft = std::mem::take(&mut view.draft);
-    let value = if editing.number {
-        match draft.trim().parse::<f64>().ok().filter(|number| number.is_finite()).and_then(serde_json::Number::from_f64) {
+    let value = match editing.part {
+        Some(part) => {
+            let current = current_color(paths, view, &editing.plugin, &editing.key);
+            let hue = view.picker.as_ref().filter(|state| state.plugin == editing.plugin && state.key == editing.key).map_or(0.0, |state| f32::from(state.hue));
+            let Some(rgb) = typed_part(current, hue, part, &draft) else { return Ok(()) };
+            if let Some(state) = picker_of(view, &editing.plugin, &editing.key) {
+                if part == Part::Hue {
+                    state.hue = (draft.trim().trim_end_matches('°').parse::<f32>().unwrap_or(0.0).clamp(0.0, 360.0).round() as u16) % 360;
+                } else if has_hue(rgb) {
+                    state.hue = hue_of(rgb);
+                }
+            }
+            Value::String(format!("#{rgb:06x}"))
+        }
+        None if editing.number => match draft.trim().parse::<f64>().ok().filter(|number| number.is_finite()).and_then(serde_json::Number::from_f64) {
             Some(number) => Value::Number(number),
             None => return Ok(()),
-        }
-    } else {
-        Value::String(draft)
+        },
+        None => Value::String(draft),
     };
-    set_setting(paths, &editing.plugin, &editing.key, value)?;
-    let change = (editing.plugin, Some(editing.key));
-    if !view.changed.contains(&change) {
-        view.changed.push(change);
+    write(paths, view, &editing.plugin, &editing.key, value, editing.draft)
+}
+
+/// The colour under the eyedropper: it goes into the open picker's setting (held unsaved when its page saves with a
+/// button), and the eyedropper is done. Returns whether there was a picker waiting for it.
+pub fn dropped(paths: &Paths, view: &mut View, rgb: u32) -> io::Result<bool> {
+    let Some(state) = view.picker.as_mut().filter(|state| state.dropping) else { return Ok(false) };
+    state.dropping = false;
+    if has_hue(rgb) {
+        state.hue = hue_of(rgb);
     }
-    Ok(())
+    let (plugin, key, draft) = (state.plugin.clone(), state.key.clone(), state.draft);
+    write(paths, view, &plugin, &key, Value::String(format!("#{rgb:06x}")), draft)?;
+    Ok(true)
+}
+
+/// The eyedropper was put away (Escape) without a colour
+pub fn stop_dropping(view: &mut View) {
+    if let Some(state) = view.picker.as_mut() {
+        state.dropping = false;
+    }
 }
 
 #[cfg(test)]
@@ -1884,6 +2497,9 @@ mod tests {
 
     fn profile_catalog() -> Catalog {
         let mut catalog = silent_typing();
+        let decorations: Vec<Value> = std::iter::once(json!({ "label": "None", "value": "" }))
+            .chain((1..=60).map(|index| json!({ "label": format!("Deco {index}"), "value": format!("{}", 1000 + index) })))
+            .collect();
         catalog.insert(
             PROFILE_PLUGIN.into(),
             PluginMeta {
@@ -1892,15 +2508,17 @@ mod tests {
                 tags: vec!["popular".into()],
                 settings: json!({
                     "showOthers": { "type": "boolean", "default": true, "description": "Show others' profiles" },
-                    "username": { "type": "string", "default": "", "description": "Username", "page": "profile", "section": "Profile", "order": 0, "restartNeeded": true },
-                    "accent": { "type": "color", "default": "", "description": "Color 1", "page": "profile", "section": "Colors", "order": 1, "restartNeeded": true },
-                    "staff": { "type": "boolean", "default": false, "description": "Discord Staff", "page": "profile", "section": "Badges", "order": 2, "icon": "StaffBadge", "restartNeeded": true },
-                    "level": { "type": "select", "default": -1, "description": "Nitro", "page": "profile", "section": "Badges", "order": 3, "restartNeeded": true,
-                               "options": [{ "label": "None", "value": -1 }, { "label": "A", "value": 0 }, { "label": "B", "value": 1 }, { "label": "C", "value": 2 }, { "label": "D", "value": 3 }] }
+                    "username": { "type": "string", "default": "", "description": "Username", "page": "profile", "section": "Profile", "order": 0 },
+                    "accent": { "type": "color", "default": "", "description": "Color 1", "page": "profile", "section": "Colors", "order": 1 },
+                    "staff": { "type": "boolean", "default": false, "description": "Discord Staff", "page": "profile", "section": "Badges", "order": 2, "icon": "StaffBadge" },
+                    "level": { "type": "select", "default": -1, "description": "Nitro", "page": "profile", "section": "Badges", "order": 3,
+                               "options": [{ "label": "None", "value": -1 }, { "label": "A", "value": 0 }, { "label": "B", "value": 1 }, { "label": "C", "value": 2 }, { "label": "D", "value": 3 }] },
+                    "decoration": { "type": "select", "default": "", "description": "Avatar decoration", "page": "profile", "section": "Collectibles", "order": 4,
+                                    "noun": "decorations", "options": decorations }
                 }),
                 actions: json!({
                     "open": { "label": "Open Custom Profile", "opens": "profile", "page": "profile", "alsoInSettings": true },
-                    "share": { "label": "Share", "page": "profile", "primary": true, "order": 1 },
+                    "share": { "label": "Share", "page": "profile", "primary": true, "saves": true, "order": 1 },
                     "join": { "label": "Join", "page": "profile", "order": 2 }
                 }),
                 restart: true,
@@ -1909,56 +2527,266 @@ mod tests {
         catalog
     }
 
+    fn color_item(page: &Page) -> (Option<u32>, Option<Picker>, Action, Option<Action>) {
+        let Item::Color { value, picker, open, clear, .. } = &page.section("Colors").expect("the colours").items[0] else { panic!("a colour field") };
+        (*value, picker.as_deref().cloned(), open.clone(), clear.clone())
+    }
+
+    fn saved(paths: &Paths, catalog: &Catalog) -> Map<String, Value> {
+        setting_values(paths, PROFILE_PLUGIN, &catalog[PROFILE_PLUGIN].settings)
+    }
+
     #[test]
     fn the_custom_profile_page_edits_the_profile_in_sections() {
         let paths = scratch("profile");
         let catalog = profile_catalog();
-        let mut view = View::default();
+        let view = View::default();
         let page = build(&paths, "profile", &catalog, "0.1.0", &view);
         assert_eq!(page.header.title, "Custom Profile");
         assert_eq!(page.header.status, Some(line("CustomProfile is off", Tone::Bad)));
         let labels: Vec<&str> = page.header.buttons.iter().map(|button| button.label.as_str()).collect();
-        assert_eq!(labels, ["Share", "Join", "Reset"], "its buttons for the page, the one that opens it left out");
+        assert_eq!(labels, ["Share", "Join", "Reset"], "its buttons for the page, the one that opens it left out; no Save with nothing to save");
         assert!(page.header.buttons[0].primary);
         assert!(page.switches().iter().any(|(action, ..)| **action == Action::Plugin(PROFILE_PLUGIN.into())), "off, a switch turns it on");
         let titles: Vec<&str> =
             page.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section.title.as_str()) } else { None }).collect();
-        assert_eq!(titles, ["", "Profile", "Colors", "Badges"], "in the order the plugin declared, not by key");
+        assert_eq!(titles, ["", "Profile", "Colors", "Badges", "Collectibles"], "in the order the plugin declared, not by key");
         assert!(
             page.switches().iter().all(|(action, ..)| !matches!(action, Action::Flag { key, .. } if key == "showOthers")),
             "the plugin's own settings stay in its panel"
         );
-
         let badges = page.section("Badges").unwrap();
-        assert!(matches!(&badges.items[0], Item::Switch { icon: Some(icon), .. } if icon == "StaffBadge"), "a badge with its icon");
-        assert!(matches!(&badges.items[1], Item::Dropdown { dropdown: Dropdown { id: DropdownId::Setting(_), .. }, .. }), "many choices are a drop-down");
-        let Item::Color { value, swatches, clear, placeholder, .. } = &page.section("Colors").unwrap().items[0] else { panic!("a colour field") };
-        assert_eq!((*value, swatches.len(), clear.is_none(), *placeholder), (None, PALETTE.len(), true, true));
+        assert!(
+            matches!(&badges.items[0], Item::Switch { icon: Some(icon), action: Action::Draft(_), .. } if icon == "StaffBadge"),
+            "a badge with its icon, held unsaved"
+        );
+        assert!(
+            matches!(&badges.items[1], Item::Dropdown { dropdown: Dropdown { id: DropdownId::Setting(_), searchable: false, .. }, .. }),
+            "many choices are a drop-down"
+        );
+        let (value, picker, _, clear) = color_item(&page);
+        assert_eq!((value, picker.is_none(), clear.is_none()), (None, true, true), "unset, the picker closed");
+        _ = fs::remove_dir_all(&paths.root);
+    }
 
-        // A colour picked with one click is written as #rrggbb; it shows in the field and can be cleared
-        let pick = swatches[2].action.clone();
-        act(&paths, &pick, true, &mut view).unwrap();
+    #[test]
+    fn changes_on_the_profile_page_wait_for_save() {
+        let paths = scratch("profile-save");
+        let catalog = profile_catalog();
+        let mut view = View::default();
         let page = build(&paths, "profile", &catalog, "0.1.0", &view);
-        let Item::Color { value, text, clear, swatches, .. } = &page.section("Colors").unwrap().items[0] else { panic!("the colour") };
-        assert_eq!((*value, text.as_str()), (Some(PALETTE[2]), "#3498db"));
-        assert!(swatches[2].picked && clear.is_some());
-        assert_eq!(setting_values(&paths, PROFILE_PLUGIN, &catalog[PROFILE_PLUGIN].settings)["accent"], json!("#3498db"));
+        let staff = page.section("Badges").unwrap().items[0].clone();
+        let Item::Switch { action: staff, .. } = staff else { panic!() };
+        assert_eq!(act(&paths, &staff, true, &mut view).unwrap(), None);
+        assert_eq!(saved(&paths, &catalog)["staff"], json!(false), "nothing is written yet");
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        assert_eq!(page.header.status, Some(line("Unsaved changes", Tone::Warning)));
+        let labels: Vec<&str> = page.header.buttons.iter().map(|button| button.label.as_str()).collect();
+        assert_eq!(labels, ["Save", "Discard", "Share", "Join", "Reset"]);
+        assert!(page.header.buttons[0].primary && !page.header.buttons[2].primary, "Save is the one filled button");
+        assert!(page.switches().iter().any(|(action, _, _, on)| **action == staff && *on), "the page shows the change");
+        let Some(Block::Section(end)) = page.blocks.last() else { panic!() };
+        assert!(matches!(&end.items[0], Item::Warning { button, .. } if button.action == Action::Save(PROFILE_PLUGIN.into())), "a Save card ends the page");
+
+        // Discard forgets it
+        act(&paths, &Action::Discard(PROFILE_PLUGIN.into()), true, &mut view).unwrap();
+        assert!(!view.has_unsaved(PROFILE_PLUGIN));
+        assert!(build(&paths, "profile", &catalog, "0.1.0", &view).switches().iter().any(|(action, _, _, on)| **action == staff && !*on));
+
+        // Save writes everything at once, and asks no restart
+        act(&paths, &staff, true, &mut view).unwrap();
+        let name = Action::Draft(Box::new(Action::Edit { plugin: PROFILE_PLUGIN.into(), key: "username".into(), number: false, from: String::new() }));
+        act(&paths, &name, true, &mut view).unwrap();
+        for c in "panda".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        assert_eq!(
+            act(&paths, &Action::Save(PROFILE_PLUGIN.into()), true, &mut view).unwrap(),
+            Some(Effect::Saved { plugin: PROFILE_PLUGIN.into(), then: None }),
+            "what was being typed is saved with the rest"
+        );
+        let values = saved(&paths, &catalog);
+        assert_eq!((values["staff"].clone(), values["username"].clone()), (json!(true), json!("panda")));
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        assert_eq!(page.header.status, Some(line("CustomProfile is off", Tone::Bad)), "off says so even after a save");
+        assert!(
+            page.blocks.iter().all(|block| !matches!(block, Block::Section(section) if section.items.iter().any(|item| matches!(item, Item::Warning { .. })))),
+            "no restart card and no save card"
+        );
+        assert_eq!(act(&paths, &Action::Save(PROFILE_PLUGIN.into()), true, &mut view).unwrap(), None, "nothing more to save");
+
+        // Share saves what changed first, then goes to the plugin
+        act(&paths, &staff, false, &mut view).unwrap();
+        let share = page.header.buttons.iter().find(|button| button.label == "Share").unwrap().action.clone();
+        assert_eq!(act(&paths, &share, true, &mut view).unwrap(), Some(Effect::Saved { plugin: PROFILE_PLUGIN.into(), then: Some("share".into()) }));
+        assert_eq!(saved(&paths, &catalog)["staff"], json!(false));
+        assert_eq!(act(&paths, &share, true, &mut view).unwrap(), Some(Effect::PluginAction { plugin: PROFILE_PLUGIN.into(), key: "share".into() }));
+
+        // Reset shows the defaults, to be saved too; the plugin's own settings stay
+        set_setting(&paths, PROFILE_PLUGIN, "showOthers", json!(false)).unwrap();
+        let reset = page.header.buttons.iter().find(|button| button.label == "Reset").unwrap().action.clone();
+        act(&paths, &reset, true, &mut view).unwrap();
+        assert_eq!(saved(&paths, &catalog)["username"], json!("panda"), "not before Save");
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        assert!(page.section("Profile").unwrap().items.iter().any(|item| matches!(item, Item::Text { placeholder: true, .. })), "the page shows the default");
+        act(&paths, &Action::Save(PROFILE_PLUGIN.into()), true, &mut view).unwrap();
+        let values = saved(&paths, &catalog);
+        assert_eq!((values["username"].clone(), values["showOthers"].clone()), (json!(""), json!(false)));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_colour_is_picked_from_its_square_hue_bar_numbers_or_presets() {
+        let paths = scratch("picker");
+        let catalog = profile_catalog();
+        let mut view = View::default();
+        let (_, _, open, _) = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view));
+        act(&paths, &open, true, &mut view).unwrap();
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        let (_, picker, _, _) = color_item(&page);
+        let picker = picker.expect("its field opens the picker");
+        assert_eq!(
+            (picker.cells.len(), picker.columns, picker.hues.len(), picker.presets.len()),
+            (PICKER_COLUMNS * PICKER_ROWS, PICKER_COLUMNS, PICKER_HUES, PALETTE.len())
+        );
+        let fields: Vec<&str> = picker.fields.iter().map(|field| field.label.as_str()).collect();
+        assert_eq!(fields, ["R", "G", "B"]);
+        assert!(picker.cells.iter().all(|cell| !cell.picked), "nothing set, nothing marked");
+        assert_eq!(picker.cells[PICKER_COLUMNS - 1].rgb, 0xff0000, "top right: the hue at its fullest");
+        assert_eq!(picker.cells[PICKER_COLUMNS * (PICKER_ROWS - 1)].rgb, 0x000000, "bottom: black");
+        // The controls go: the colour's field, the square, the eyedropper, the hues, the numbers, their switch, the presets
+        let controls: Vec<Action> = page.controls().iter().map(Control::action).collect();
+        let at = controls.iter().position(|action| *action == open).unwrap();
+        assert_eq!(controls[at + 1], picker.cells[0].action);
+        assert_eq!(controls[at + 1 + picker.cells.len()], Action::Dropper);
+        assert_eq!(controls[at + 2 + picker.cells.len()], picker.hues[0].action);
+
+        // The square: a shade of the hue shown
+        act(&paths, &picker.cells[PICKER_COLUMNS - 1].action, true, &mut view).unwrap();
+        let (value, picker, _, clear) = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view));
+        let picker = picker.expect("picking keeps it open");
+        assert_eq!((value, clear.is_some()), (Some(0xff0000), true));
+        assert!(picker.cells[PICKER_COLUMNS - 1].picked && picker.hues[0].picked);
+        assert_eq!(picker.fields.iter().map(|field| field.text.as_str()).collect::<Vec<_>>(), ["255", "0", "0"]);
+
+        // The hue bar: another hue, the same saturation and brightness
+        act(&paths, &picker.hues[12].action, true, &mut view).unwrap();
+        let (value, picker, _, _) = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view));
+        assert_eq!((value, picker.as_ref().unwrap().hue), (Some(hsv_to_rgb(125.0, 1.0, 1.0)), 125));
+
+        // The numbers, as RGB, HSL and hex
+        let picker = picker.unwrap();
+        act(&paths, &picker.fields[2].action, true, &mut view).unwrap();
+        type_key(&paths, &mut view, Key::DeleteWord);
+        for c in "200".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        type_key(&paths, &mut view, Key::Done);
+        assert_eq!(color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).0, Some(hsv_to_rgb(125.0, 1.0, 1.0) & 0xffff00 | 200));
+        act(&paths, &Action::PickerMode, true, &mut view).unwrap();
+        let picker = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).1.unwrap();
+        assert_eq!(picker.fields.iter().map(|field| field.label.as_str()).collect::<Vec<_>>(), ["H", "S", "L"]);
+        act(&paths, &Action::PickerMode, true, &mut view).unwrap();
+        let picker = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).1.unwrap();
+        assert_eq!(picker.fields.len(), 1, "one hex field");
+        act(&paths, &picker.fields[0].action, true, &mut view).unwrap();
+        view.draft.clear();
+        for c in "#abc".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        let typing = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).1.unwrap();
+        assert!(typing.fields[0].active && typing.fields[0].text == "#abc", "the field shows what is typed");
+        type_key(&paths, &mut view, Key::Done);
+        assert_eq!(color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).0, Some(0xaabbcc), "#rgb is #rrggbb");
+
+        // A preset, and its hue follows; the eyedropper's colour lands in the same setting
+        act(&paths, &picker.presets[10].action, true, &mut view).unwrap();
+        let picker = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).1.unwrap();
+        assert_eq!(picker.hue, (rgb_to_hsv(PALETTE[10]).0.round() as u16) % 360);
+        assert_eq!(act(&paths, &Action::Dropper, true, &mut view).unwrap(), Some(Effect::Dropper));
+        assert!(color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).1.unwrap().dropping);
+        assert!(dropped(&paths, &mut view, 0x123456).unwrap());
+        assert!(!dropped(&paths, &mut view, 0x654321).unwrap(), "one click, one colour");
+        assert_eq!(color_item(&build(&paths, "profile", &catalog, "0.1.0", &view)).0, Some(0x123456));
+        assert_eq!(saved(&paths, &catalog)["accent"], json!(""), "all of it unsaved until Save");
+        act(&paths, &Action::Save(PROFILE_PLUGIN.into()), true, &mut view).unwrap();
+        assert_eq!(saved(&paths, &catalog)["accent"], json!("#123456"));
+
+        // Its field closes it again
+        let (_, picker, open, _) = color_item(&build(&paths, "profile", &catalog, "0.1.0", &view));
+        assert!(picker.is_none(), "saving closes it");
+        act(&paths, &open, true, &mut view).unwrap();
+        act(&paths, &open, true, &mut view).unwrap();
+        assert!(view.picker.is_none());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn colour_numbers_convert_both_ways() {
+        for rgb in [0x000000, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0x5865f2, 0xeb459e, 0x808080, 0x123456] {
+            let (h, s, v) = rgb_to_hsv(rgb);
+            assert_eq!(hsv_to_rgb(h, s, v), rgb, "hsv {rgb:06x}");
+            let (h, s, l) = rgb_to_hsl(rgb);
+            assert_eq!(hsl_to_rgb(h, s, l), rgb, "hsl {rgb:06x}");
+        }
+        assert_eq!(parse_typed_color("#fA0"), Some(0xffaa00));
         assert_eq!(parse_color("3498DB"), Some(0x3498db));
         assert_eq!(parse_color("#12345"), None);
+        assert_eq!(typed_part(Some(0x102030), 0.0, Part::Green, "300"), Some(0x10ff30), "a channel past 255 is 255");
+        assert_eq!(typed_part(None, 0.0, Part::Lightness, "50%"), Some(0xff0000), "unset, a number starts from the full hue");
+        assert_eq!(
+            typed_part(Some(0x808080), 240.0, Part::Saturation, "100"),
+            Some(hsl_to_rgb(240.0, 1.0, rgb_to_hsl(0x808080).2)),
+            "a grey takes the square's hue"
+        );
+        assert_eq!(typed_part(Some(0x102030), 0.0, Part::Red, "x"), None);
+    }
 
-        // The change needs a restart: a gold card says so, with the button
-        let Some(Block::Section(first)) = page.blocks.first() else { panic!() };
-        let Item::Warning { title, text, button } = &first.items[0] else { panic!("the restart card comes first") };
-        assert_eq!((title.as_str(), button.action.clone()), ("Restart required", Action::Relaunch { plain: false }));
-        assert!(text.contains("CustomProfile"));
-        assert!(matches!(page.control(0), Some(Control::Button(Action::PluginAction { .. }))), "the header's buttons, then the card's");
+    #[test]
+    fn a_drop_down_of_many_choices_has_a_search() {
+        let paths = scratch("browse");
+        let catalog = profile_catalog();
+        let mut view = View::default();
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        let Item::Dropdown { dropdown, .. } = &page.section("Collectibles").unwrap().items[0] else { panic!("a drop-down") };
+        assert!(dropdown.searchable && dropdown.options.is_empty() && dropdown.search.is_none(), "closed, it carries only what is picked");
+        assert_eq!(dropdown.text, "None");
+        let find = dropdown.toggle();
+        assert!(matches!(find, Action::Find(DropdownId::Setting(_))));
+        assert_eq!(act(&paths, &find, true, &mut view).unwrap(), Some(Effect::Search), "opening it types into its search");
+        assert!(view.takes_keys());
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        let Item::Dropdown { dropdown, .. } = &page.section("Collectibles").unwrap().items[0] else { panic!() };
+        let (search, again) = dropdown.search.clone().expect("open, its search shows");
+        assert_eq!((search.placeholder.as_str(), search.active), ("Search 61 decorations…", true));
+        assert_eq!((dropdown.options.len(), dropdown.more), (MAX_FOUND, 61 - MAX_FOUND));
+        let controls: Vec<Action> = page.controls().iter().map(Control::action).collect();
+        let at = controls.iter().position(|action| *action == Action::Dropdown(None)).expect("open, its field closes it");
+        assert_eq!((controls[at + 1].clone(), controls[at + 2].clone()), (again.clone(), dropdown.options[0].action.clone()), "the search, then the choices");
 
-        // Reset puts the page's settings back and nothing else
-        set_setting(&paths, PROFILE_PLUGIN, "showOthers", json!(false)).unwrap();
-        let reset = page.header.buttons.last().unwrap().action.clone();
-        act(&paths, &reset, true, &mut view).unwrap();
-        let values = setting_values(&paths, PROFILE_PLUGIN, &catalog[PROFILE_PLUGIN].settings);
-        assert_eq!((values["accent"].clone(), values["showOthers"].clone()), (json!(""), json!(false)));
+        for c in "deco 1".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        let Item::Dropdown { dropdown, .. } = &page.section("Collectibles").unwrap().items[0] else { panic!() };
+        let labels: Vec<&str> = dropdown.options.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(labels.len(), 1 + 10 + 4, "Deco 1, 10 to 19, then 21, 31, 41 and 51: {labels:?}");
+        assert_eq!(dropdown.more, 0);
+
+        // A click elsewhere stops the typing and keeps the list; picking closes it
+        type_key(&paths, &mut view, Key::Done);
+        assert!(!view.finding && view.dropdown.is_some());
+        act(&paths, &again, true, &mut view).unwrap();
+        assert!(view.finding && view.find == "deco 1", "its search takes keys again, keeping what was typed");
+        act(&paths, &dropdown.options[0].action, true, &mut view).unwrap();
+        assert!(view.dropdown.is_none() && view.find.is_empty() && !view.takes_keys());
+        let page = build(&paths, "profile", &catalog, "0.1.0", &view);
+        let Item::Dropdown { dropdown, .. } = &page.section("Collectibles").unwrap().items[0] else { panic!() };
+        assert_eq!(dropdown.text, "Deco 1");
+        // Escape closes it
+        act(&paths, &dropdown.toggle(), true, &mut view).unwrap();
+        type_key(&paths, &mut view, Key::Cancel);
+        assert!(view.dropdown.is_none() && !view.takes_keys());
         _ = fs::remove_dir_all(&paths.root);
     }
 

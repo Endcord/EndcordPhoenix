@@ -144,7 +144,16 @@ impl Plugins {
 
             let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
             if settings_text != known.settings_text {
-                for (key, value) in values(settings_text.as_deref()) {
+                let fresh = values(settings_text.as_deref());
+                // A setting left out of the file now (Reset) goes back to its default in the plugin too
+                let dropped: Vec<String> = known.applied.keys().filter(|key| !fresh.contains_key(*key)).cloned().collect();
+                for key in dropped {
+                    let Some(default) = known.schema.get(&key).and_then(|setting| setting.get("default")) else { continue };
+                    if let Err(error) = engine.set_setting(id.clone(), key.clone(), default.to_string()) {
+                        log.warn(&format!("{id}: setting {key} not put back to its default: {error}"));
+                    }
+                }
+                for (key, value) in fresh {
                     if known.applied.get(&key) == Some(&value) {
                         continue;
                     }

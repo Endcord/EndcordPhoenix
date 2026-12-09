@@ -220,3 +220,36 @@ fn discord_lets_the_scroll_wheel_through_its_own_floating_layers() {
     }
     assert_eq!(found, 2, "both of Discord's own uses were read");
 }
+
+#[test]
+#[ignore = "needs the installed Phoenix Discord.exe"]
+fn phoenix_draws_the_gradients_the_colour_picker_writes() {
+    // The quad shader's own reflection (its RDEF chunk) names each field of gpui's Background with its offset: the
+    // picker writes a linear gradient there, field by field, so they must sit where it writes them
+    use endcord::native_map::style;
+    let path = installed_exe();
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let needle: &[u8] = b"gradient_angle_or_pattern_height\0colors\0color\0percentage\0";
+    let at = bytes.windows(needle.len()).position(|window| window == needle).expect("the quad shader is in the build");
+    let rdef = bytes[..at].windows(4).rposition(|window| window == b"RDEF").expect("its reflection");
+    let size = u32::from_le_bytes(bytes[rdef + 4..rdef + 8].try_into().unwrap()) as usize;
+    let chunk = &bytes[rdef + 8..rdef + 8 + size];
+    let named = |offset: u32, name: &str| chunk[offset as usize..].starts_with(name.as_bytes()) && chunk[offset as usize + name.len()] == 0;
+    // Members are (name, type, offset), each a u32
+    let words: Vec<u32> = chunk.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect();
+    let offset_of = |name: &str| -> Option<u32> {
+        words.windows(3).find_map(|member| ((member[0] as usize) < chunk.len() && named(member[0], name) && member[2] < 0x100).then_some(member[2]))
+    };
+    let fields = [
+        ("tag", 0),
+        ("color_space", 4),
+        ("solid", 8),
+        ("gradient_angle_or_pattern_height", style::GRADIENT_ANGLE),
+        ("colors", style::GRADIENT_STOPS),
+        ("pad", style::GRADIENT_STOPS + 40),
+    ];
+    for (name, offset) in fields {
+        assert_eq!(offset_of(name), Some(offset as u32), "{name}");
+    }
+    assert_eq!((offset_of("color"), offset_of("percentage")), (Some(0), Some(16)), "a stop: its colour, then where it sits");
+}

@@ -137,6 +137,8 @@ struct GroupTables {
 
 /// Hide Endcord (F8) has taken the group out of the sidebar
 static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Whether CustomProfile is on, kept current by the watch thread and the settings page: its row shows only then
+static PROFILE_ON: AtomicBool = AtomicBool::new(false);
 /// Whether the Hide Endcord plugin is on, kept current by the watch thread
 static HIDE_ENDCORD: AtomicBool = AtomicBool::new(false);
 
@@ -209,6 +211,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         return;
     }
 
+    PROFILE_ON.store(Config::load(paths).enabled(endcord_common::page::PROFILE_PLUGIN), Ordering::Relaxed);
     let listed = unsafe { install_group(image, &map, Config::load(paths).settings_location, log) };
     STARTED_AT.store(now_millis(), Ordering::Relaxed);
     GROUP_ON.store(listed, Ordering::Relaxed);
@@ -358,11 +361,15 @@ unsafe fn hook(
     }
 }
 
-/// The per-id filter: yes for our ids (so the sidebar lists them), Discord's own answer for every other id. The id
-/// arrives as a pointer to its byte, the second argument.
+/// The per-id filter: for our ids, whether the sidebar lists the row (every row, but Custom Profile only while
+/// CustomProfile is on); Discord's own answer for every other id. The id arrives as a pointer to its byte, the second
+/// argument.
 unsafe extern "C-unwind" fn filter_detour(context: usize, byte: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
-    if GROUP_ON.load(Ordering::Relaxed) && byte != 0 && entry_index(unsafe { *(byte as *const u8) }).is_some() {
-        return 1;
+    if GROUP_ON.load(Ordering::Relaxed)
+        && byte != 0
+        && let Some(index) = entry_index(unsafe { *(byte as *const u8) })
+    {
+        return usize::from(listed(index));
     }
     let original: Call = unsafe { std::mem::transmute(FILTER_ORIGINAL.load(Ordering::Relaxed)) };
     unsafe { original(context, byte, c, d, e, f) }
@@ -752,6 +759,19 @@ pub(crate) fn move_group(location: SettingsLocation) {
     }
     let place = unsafe { tables.fill(location) };
     log_info(&format!("settings: Endcord Settings group moved to {location:?} (group {place})"));
+}
+
+/// Whether entry `index` is listed in the sidebar now
+fn listed(index: usize) -> bool {
+    ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed)
+}
+
+/// The page that edits CustomProfile's profile
+const PROFILE_PAGE: &str = "profile";
+
+/// Whether CustomProfile is on: the watch thread's word, and the settings page's when it is switched there
+pub(crate) fn set_profile_on(on: bool) {
+    PROFILE_ON.store(on, Ordering::Relaxed);
 }
 
 /// The watch thread's word on whether Hide Endcord is on

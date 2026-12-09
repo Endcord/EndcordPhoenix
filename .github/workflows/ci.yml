@@ -40,3 +40,6 @@ jobs:
       - name: Clippy the portable crates (Linux)
         if: runner.os == 'Linux'
         run: cargo clippy -p endcord-runtime -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
+      - name: Test the profiles mirror (Linux)
+        if: runner.os == 'Linux'
+        run: node --test tools/profiles-mirror/

@@ -139,6 +139,20 @@ pub(crate) fn plugin_action(plugin: String, key: String) {
     loader.engine.post(move |engine| engine.action(&plugin, &key));
 }
 
+/// Plugin buttons waiting for a save to reach their plugins: the watch thread hands them over right after it applied
+/// the settings files, so the plugin acts on what was saved
+static AFTER_SAVE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// A page saved `plugin`'s settings: once the plugin has them, it gets `then` (a button of its own), or `saved`
+pub(crate) fn after_save(plugin: String, then: Option<String>) {
+    let key = then.unwrap_or_else(|| "saved".to_owned());
+    AFTER_SAVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((plugin, key));
+}
+
+fn take_after_save() -> Vec<(String, String)> {
+    std::mem::take(&mut *AFTER_SAVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
 /// Set by the settings page; the watch thread loads every plugin again on its next tick
 static RELOAD: AtomicBool = AtomicBool::new(false);
 /// The config's Debug logging, kept current by the watch thread: every event handed to the plugins is logged (its name,
@@ -396,6 +410,11 @@ fn watch() {
                 }
             }
             settings::set_hide_endcord(config.enabled("hide-endcord"));
+            settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
+            // Buttons pressed on a page that saved first: the plugins have the saved settings now
+            for (plugin, key) in take_after_save() {
+                loader.engine.post(move |engine| engine.action(&plugin, &key));
+            }
             window::keep_title();
             // The key hook goes on Discord's UI thread once its window is up: F8 for Hide Endcord, and the search box
             if let Some(thread) = window::ui_thread() {

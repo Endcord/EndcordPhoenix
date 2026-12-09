@@ -131,10 +131,14 @@ pub const ICON_CHEVRON_UP: u16 = 0x0078;
 pub const ICON_CHECK: u16 = 0x006f;
 /// Pencil, for the Custom Profile row
 pub const ICON_PENCIL: u16 = 0x01e5;
+/// EyeDropper and ArrowsUpDown, in a colour picker: pick a colour off the screen, switch how its numbers show
+pub const ICON_EYEDROPPER: u16 = 0x0119;
+pub const ICON_ARROWS_UP_DOWN: u16 = 0x0023;
 
 /// Icons a plugin's setting may name (`icon` in its schema), by their name in Discord's icon set and their number in it
 /// on this build
 pub const ICON_NAMES: &[(&str, u16)] = &[
+    ("ArrowsUpDown", 0x0023),
     ("Badge", 0x002a),
     ("BoostGem", 0x003d),
     ("BoostTier1", 0x0040),
@@ -145,11 +149,14 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("CircleInformation", 0x007b),
     ("Clock", 0x0088),
     ("Crown", 0x009c),
+    ("EyeDropper", 0x0119),
     ("Gift", 0x0139),
     ("Heart", 0x0155),
     ("Image", 0x015d),
     ("ImageSparkle", 0x0163),
+    ("Letters", 0x0175),
     ("Link", 0x0177),
+    ("MagicWand", 0x0183),
     ("NitroWheel", 0x01ab),
     ("Orbs", 0x01ad),
     ("PaintPalette", 0x01ae),
@@ -157,6 +164,7 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("Pencil", 0x01e5),
     ("PencilSparkle", 0x01e6),
     ("Quests", 0x01ff),
+    ("Save", 0x0217),
     ("Server", 0x0221),
     ("Shield", 0x0229),
     ("ShieldUser", 0x022c),
@@ -214,6 +222,11 @@ pub mod style {
     pub const CORNER_RADII: usize = 0x130;
     /// `Option<Fill>`: `0u64` is a solid colour, its `Hsla` at +8, then 0x30 bytes of gradient left zero
     pub const BACKGROUND: usize = 0x150;
+    /// The background's tag for a linear gradient (gpui's `BackgroundTag::LinearGradient`), and where in the background
+    /// its angle (f32 degrees) and its two colour stops (`Hsla`, then an f32 from 0 to 1) are
+    pub const LINEAR_GRADIENT: u32 = 1;
+    pub const GRADIENT_ANGLE: usize = 0x18;
+    pub const GRADIENT_STOPS: usize = 0x1c;
     /// `Option<Position>`: 1 is Absolute
     pub const POSITION: usize = 0x275;
     /// `Edges<Option<Length>>` inset: top, right, bottom, left, each `{tag u32 (0 = pixels), f32}`

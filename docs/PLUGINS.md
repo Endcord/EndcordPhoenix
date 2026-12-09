@@ -103,23 +103,37 @@ message itself.
   button.
 - **CustomProfile:** Endcord's data model, badge order, Nitro rules and sharing format, so profiles go both ways
   between Phoenix and Electron.
-  - **Editor.** A "Custom Profile" row (a pencil) in Endcord's settings group holds the editor, by section: names,
-    pictures, colours (each with 24 colours to pick and a `#rrggbb` field), account, badges (each with a Discord icon)
-    and collectibles. "Open Custom Profile" is in the plugin's settings, as in Endcord. Endcord's pencil in Discord's
-    header bar has no counterpart: Phoenix draws that bar itself.
+  - **Editor.** A "Custom Profile" row (a pencil) in Endcord's settings group holds the editor while CustomProfile is
+    on, by section: names, pictures, profile colours, decorations and effects, the display name's style, badges (each
+    with a Discord icon) and the account. "Open Custom Profile" is in the plugin's settings too, as in Endcord.
+    Endcord's pencil in Discord's header bar has no counterpart: Phoenix draws that bar itself.
+  - **Save.** As in Endcord's window, changes wait for **Save** (or **Discard**). A saved profile shows from then on,
+    no restart needed: in every profile Discord opens and every user it loads. What it already had loaded (your name in
+    the corner, a profile open since before) shows it once Discord loads it again; a restart refreshes everything at
+    once.
+  - **Colours.** Each colour opens a picker: a square of shades of one hue, a hue bar, an eyedropper (the next click
+    anywhere in Discord takes the colour under the mouse; Escape puts it away), the colour's numbers as RGB, HSL or hex,
+    and 24 colours to pick with one click.
+  - **Decorations, effects, nameplates, frames.** Picked by name from Discord's shop, as Endcord's window lists them:
+    711 decorations, 376 profile effects, 294 nameplates and 84 frames, as the shop listed them on 2026-12-09. Each list
+    has a search. Endcord reads the shop live; Phoenix gives plugins no way to, so items newer than that aren't listed.
+    Frames are shared with Endcord's Electron users, but Phoenix doesn't draw them from Endcord yet.
+  - **Display name style.** Discord's twelve fonts and eight effects by name, and two colours.
   - **Badges.** With custom badges set they replace the account's own Discord badges, for you and for others' shared
     profiles, as in Endcord; badges other plugins add (GlobalBadges) stay after them.
   - **Names.** As in Endcord, a shared profile changes others' username; the display name changes only for you.
   - **Pictures.** Yours may be any https picture (only you see one that isn't on Discord's CDN); shared ones must be on
     Discord's CDN, as Endcord shares them.
-  - **Not available on Phoenix:** the account creation date (Phoenix reads it from the id; it is still shared), shop
-    pickers for decorations, effects, frames, nameplates and name styles (their ids are typed), presets and other
-    accounts' profiles.
-  - **Sharing.** Endcord posts your profile to the profiles channel by itself and reads the channel's history. Phoenix
-    gives plugins neither (no request as your account, no history), so you send it: **Share** copies the message, or
-    type `/shareprofile` in #profiles. Endcord reminds you once per change, and warns once, as Endcord does, when
-    you aren't in the Endcord server. Others' profiles are read as Discord delivers the channel's messages and kept
-    between starts.
+  - **Not available on Phoenix:** the account creation date (Phoenix reads it from the id; it is still shared),
+    presets and other accounts' profiles.
+  - **Sharing.** The message is Endcord's own format, `ecp1 ` and the profile as JSON, which every Endcord version
+    reads. Endcord posts it to the profiles channel by itself and reads the channel's history; Phoenix gives plugins
+    neither (no request as your account, no history), so you send it: **Share** saves and copies the message, or type
+    `/shareprofile` in #profiles. A save says whether your profile changed since you last shared it, and you're
+    warned once, as Endcord does, when you aren't in the Endcord server.
+  - **Others' profiles** come from the profiles mirror, a copy of #profiles that a GitHub Action keeps with a bot
+    (`docs/PROFILES-MIRROR.md`), read every ten minutes, and from the channel's messages as Discord delivers them. They
+    are kept between starts.
 - **EncryptedMessage:** the chat-bar lock is the "Encrypt what I send" switch and the technique a number; an encrypted
   message you receive shows its text under it (Endcord decrypts it from the message menu). The ciphertext matches
   Endcord's byte for byte, so both versions read each other.
@@ -143,8 +157,8 @@ message itself.
   off the screen before Discord says it was deleted), and your own edits' earlier versions go in a small card under
   the message, so the text Discord puts in the edit box stays yours. Endcord's red overlay has no counterpart.
 - **Plugins that need a restart** (`restartNeeded`): CustomProfile, FakeNitro, FakeProfileThemes, NoProfileThemes and
-  GlobalBadges change users and profiles as Discord loads them; turning them on or off, or changing CustomProfile,
-  shows a "Restart required" card at the top of the Plugins page, as in Endcord.
+  GlobalBadges change users and profiles as Discord loads them; turning them on or off shows a "Restart required" card
+  at the top of the Plugins page, as in Endcord. CustomProfile's own changes need none: they show once saved.
 - **Messages Discord loads from history** (scrolling up, opening a channel) come through a request whose answer isn't
   hooked, so the plugins that change messages as they arrive reach live messages only.
 

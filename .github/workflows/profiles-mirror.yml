@@ -1,0 +1,72 @@
+name: Profiles mirror
+
+# Copies #profiles on the Endcord server to the `profiles-mirror` branch as profiles.json, where CustomProfile on Phoenix
+# reads it (raw.githubusercontent.com). Needs the PROFILES_BOT_TOKEN secret: a bot in the Endcord server that can read
+# #profiles, with the Message Content intent. See docs/PROFILES-MIRROR.md.
+
+on:
+  schedule:
+    # GitHub may start a scheduled run some minutes late; the plugin reads the copy every ten minutes
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: profiles-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check for the bot's token
+        id: token
+        env:
+          PROFILES_BOT_TOKEN: ${{ secrets.PROFILES_BOT_TOKEN }}
+        run: |
+          if [ -z "$PROFILES_BOT_TOKEN" ]; then
+            echo "PROFILES_BOT_TOKEN isn't set, so there is nothing to copy. See docs/PROFILES-MIRROR.md." >> "$GITHUB_STEP_SUMMARY"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          path: source
+
+      - uses: actions/setup-node@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          node-version: 22
+
+      - name: Read the channel
+        if: steps.token.outputs.present == 'true'
+        env:
+          PROFILES_BOT_TOKEN: ${{ secrets.PROFILES_BOT_TOKEN }}
+        run: node source/tools/profiles-mirror/mirror.mjs profiles.json
+
+      - name: Publish it on the profiles-mirror branch
+        if: steps.token.outputs.present == 'true'
+        env:
+          REPOSITORY: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --quiet --depth 1 --branch profiles-mirror "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" mirror \
+            || git init --quiet --initial-branch profiles-mirror mirror
+          cd mirror
+          # Only the profiles count as a change, not the time it was made
+          if [ -f profiles.json ] && cmp -s <(jq -S 'del(.updated)' profiles.json) <(jq -S 'del(.updated)' ../profiles.json); then
+            echo "No profile changed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cp ../profiles.json profiles.json
+          git add profiles.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Profiles as of $(jq -r .updated profiles.json)"
+          git push --quiet "https://x-access-token:${TOKEN}@github.com/${REPOSITORY}.git" HEAD:profiles-mirror
+          echo "$(jq '.profiles | length' profiles.json) profiles published." >> "$GITHUB_STEP_SUMMARY"
