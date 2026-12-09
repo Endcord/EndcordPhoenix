@@ -480,6 +480,8 @@ pub struct PluginStatus {
     pub errors: u32,
     /// How long its last load and start took, in milliseconds
     pub millis: u32,
+    /// What its JavaScript runtime holds, in KiB, sampled every half minute
+    pub memory_kb: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

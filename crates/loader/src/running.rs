@@ -317,12 +317,17 @@ impl Plugins for EngineThread {
     }
 }
 
+/// Seconds between samples of each plugin's memory
+const MEMORY_EVERY: u64 = 30;
+
 /// Applies folder changes every second, and every few seconds writes the status if anything changed
 fn watch(chores: Chores) {
     let Some(loader) = LOADER.get() else { return };
     let mut ticks = 0u64;
     // Once Discord has stayed up this long, the start was a good one (see `endcord_common::boot`)
     let (up, mut proved) = (std::time::Instant::now(), false);
+    // Each running plugin's runtime memory, in KiB, as last sampled
+    let mut memory: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     (chores.start)();
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -367,15 +372,27 @@ fn watch(chores: Chores) {
                 loader.engine.post(move |engine| engine.action(&plugin, &key));
             }
             (chores.tick)();
+            // Asked before the status is locked, since the engine may be busy for a moment
+            let sampled = ticks.is_multiple_of(MEMORY_EVERY);
+            if sampled {
+                let ids: Vec<String> = statuses.iter().filter(|plugin| plugin.running).map(|plugin| plugin.id.clone()).collect();
+                let sizes = loader.engine.call(Duration::from_millis(200), move |engine| {
+                    ids.into_iter().map(|id| (engine.memory(&id).map_or(0, |bytes| u32::try_from(bytes / 1024).unwrap_or(u32::MAX)), id)).collect::<Vec<_>>()
+                });
+                if let Some(sizes) = sizes {
+                    memory = sizes.into_iter().map(|(kb, id)| (id, kb)).collect();
+                }
+            }
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let counters = loader.stats.snapshot();
             let counters_changed = counters != status.counters;
             let mut statuses = statuses;
             for plugin in &mut statuses {
                 plugin.errors = loader.host.errors(&plugin.id);
+                plugin.memory_kb = memory.get(&plugin.id).copied().unwrap_or(0);
             }
             let errors_changed = statuses.iter().zip(&status.plugins).any(|(now, was)| now.errors != was.errors);
-            if changed || (ticks.is_multiple_of(5) && (counters_changed || errors_changed)) {
+            if changed || sampled || (ticks.is_multiple_of(5) && (counters_changed || errors_changed)) {
                 if counters_changed {
                     loader.log.info(&format!(
                         "gateway: {} frames, {} events to plugins, {} replaced, {} dropped",

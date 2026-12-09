@@ -299,6 +299,7 @@ impl Plugins {
                 error: known.error.clone(),
                 errors: 0,
                 millis: known.millis,
+                memory_kb: 0,
             })
             .collect()
     }

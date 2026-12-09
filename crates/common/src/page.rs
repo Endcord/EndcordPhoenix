@@ -982,6 +982,12 @@ pub fn diagnostics(paths: &Paths) -> String {
                 let listed: Vec<String> = slow.iter().take(5).map(|plugin| format!("{} {} ms", plugin.id, plugin.millis)).collect();
                 line(format!("Slowest plugin starts: {}", listed.join(", ")));
             }
+            let mut heavy: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.memory_kb > 0).collect();
+            heavy.sort_by_key(|plugin| std::cmp::Reverse(plugin.memory_kb));
+            if !heavy.is_empty() {
+                let listed: Vec<String> = heavy.iter().take(5).map(|plugin| format!("{} {} KiB", plugin.id, plugin.memory_kb)).collect();
+                line(format!("Most memory: {}", listed.join(", ")));
+            }
             for plugin in status.plugins.iter().filter(|plugin| plugin.error.is_some() || plugin.errors > 0) {
                 let error = plugin.error.as_deref().map(|error| format!(", {error}")).unwrap_or_default();
                 line(format!("  plugin {}: {} errors{error}", plugin.id, plugin.errors));
@@ -3005,7 +3011,15 @@ mod tests {
             state: "running".into(),
             discord: DiscordBuild { fingerprint: crate::TESTED_BUILDS[0].into(), path: format!("{home}/Discord.exe") },
             hooks: vec![HookStatus { name: "client.typing".into(), active: true, problem: None }],
-            plugins: vec![PluginStatus { id: "translate".into(), name: "Translate".into(), running: true, error: None, errors: 3, millis: 120 }],
+            plugins: vec![PluginStatus {
+                id: "translate".into(),
+                name: "Translate".into(),
+                running: true,
+                error: None,
+                errors: 3,
+                millis: 120,
+                memory_kb: 900,
+            }],
             ..Status::default()
         };
         status.save(&paths).unwrap();
@@ -3015,7 +3029,7 @@ mod tests {
         let text = diagnostics(&paths);
         assert!(text.contains("Endcord 0.1.0") && text.contains(", tested") && text.contains("hook client.typing on"));
         assert!(text.contains("plugin translate: 3 errors"));
-        assert!(text.contains("Slowest plugin starts: translate 120 ms"));
+        assert!(text.contains("Slowest plugin starts: translate 120 ms") && text.contains("Most memory: translate 900 KiB"));
         assert!(text.contains("line 99 in ~") && !text.contains("line 39 "), "the last sixty lines");
         assert!(!text.contains(&home), "the user's folder is shortened");
         _ = fs::remove_dir_all(&paths.root);
@@ -3053,6 +3067,7 @@ mod tests {
             error: error.map(str::to_owned),
             errors,
             millis: 0,
+            memory_kb: 0,
         };
         let warnings = |paths: &Paths| -> Vec<(String, String)> {
             let page = build(paths, "overview", &Catalog::new(), "0.1.0", &View::default());
