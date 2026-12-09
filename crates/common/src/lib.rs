@@ -548,6 +548,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "message-logger",
     "message-notifier",
     "more-commands",
+    "moyai",
     "no-blocked-messages",
     "no-dm-while-streaming",
     "no-f1",

@@ -415,3 +415,27 @@ fn keywords_notify_and_are_logged() {
     assert_eq!(host.toasts().iter().filter(|(_, text)| text.contains("v2.4")).count(), 1);
     no_errors(&host);
 }
+
+#[test]
+fn moyai_booms_once_per_moyai_in_your_channel() {
+    let (mut engine, host) = with("moyai");
+    event(&mut engine, "READY", json!({ "user": { "id": "1", "username": "me" }, "relationships": [{ "id": "3", "type": 2 }] }));
+    host.set_current_channel("100");
+    event(&mut engine, "MESSAGE_CREATE", message("101", None, friend(), "🗿"));
+    event(&mut engine, "MESSAGE_CREATE", message("100", None, json!({ "id": "3", "username": "blocked" }), "🗿"));
+    event(&mut engine, "MESSAGE_CREATE", message("100", None, json!({ "id": "4", "username": "bot", "bot": true }), "🗿"));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    engine.run_timers();
+    assert!(host.sounds().is_empty(), "another channel, a blocked user and a bot");
+
+    event(&mut engine, "MESSAGE_CREATE", message("100", None, friend(), "🗿 look 🗿 <:moyai_hd:123456789012345678>"));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    engine.run_timers();
+    assert_eq!(host.sounds().len(), 3, "two moyai and a custom one");
+    assert!(host.sounds()[0].ends_with("moyai.mp3"));
+
+    event(&mut engine, "MESSAGE_REACTION_ADD", json!({ "channel_id": "100", "user_id": "2", "message_author_id": "1", "emoji": { "name": "🗿" } }));
+    event(&mut engine, "VOICE_CHANNEL_EFFECT_SEND", json!({ "channel_id": "500", "user_id": "2", "emoji": { "name": "moai" } }));
+    assert_eq!(host.sounds().len(), 5);
+    no_errors(&host);
+}

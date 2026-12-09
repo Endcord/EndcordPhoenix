@@ -4,7 +4,7 @@ Endcord for Discord's native desktop client, Phoenix (Rust and GPUI). A loader w
 JavaScript plugins, and adds Endcord's pages to Discord's own User Settings. Original code under GPL-3.0-or-later: fork
 it, and keep your fork open.
 
-The loader, the gateway hook, the settings pages and 63 built-in plugins work against the real Phoenix build. Plugins
+The loader, the gateway hook, the settings pages and 64 built-in plugins work against the real Phoenix build. Plugins
 reach gateway events, the messages you send, your typing, your voice state, the names of files you send, the profiles
 you open, users' fields and the pictures Phoenix loads. A general HTTP hook is the main piece still missing.
 
@@ -31,7 +31,7 @@ time, and Endcord keeps running on the web client.
 | `crates/loader` | `endcord.dll`, loaded into Discord. Finds its code, hooks the gateway, runs the engine and draws Endcord's settings pages |
 | `crates/launcher` | Installs updates, then starts Discord with the loader. `endcord-launch` is the CLI |
 | `crates/common` | What the loader and the launcher share: config, status, updates, the built-in plugins, and the content of Endcord's pages |
-| `plugins/` | The 63 built-in plugins, as plain JS |
+| `plugins/` | The 64 built-in plugins, as plain JS |
 | `manifests/phoenix.json` | The locators the loader resolves in a build |
 | `types/endcord.d.ts` | The plugin API |
 

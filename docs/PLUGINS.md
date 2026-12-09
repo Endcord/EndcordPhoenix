@@ -1,6 +1,6 @@
 # Plugins
 
-The 63 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 64 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -39,6 +39,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility | gateway |
 | MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications | gateway |
 | MoreCommands | `more-commands` | /choose, /rolldice, /flipcoin, /ask, /randomnumber, /mock, /morse, /uwuify, /freaky, /slap, /lenny and more faces | Commands, Fun | requests |
+| Moyai | `moyai` | Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel. | Fun | gateway, net |
 | NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat | gateway |
 | NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications | gateway |
 | NoF1 | `no-f1` | Disables F1 help bind | Utility | none |
@@ -184,7 +185,8 @@ Phoenix and the Electron build.
   it in the clear. The ciphertext matches Endcord's byte for byte, so both versions read each other.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
-- HopOn, MessageNotifier and AntiSnitch treat the channel you last typed in as the channel you're in.
+- HopOn, MessageNotifier, AntiSnitch and Moyai treat the channel you last typed in as the channel you're in. Moyai
+  has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
 - Message Logger shows deleted messages in red by default (Endcord's "Red text", done by colouring an `ansi` code
   block), or marked, or crossed out. Your own are logged too. A message you delete comes back as a message, because
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small
