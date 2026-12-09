@@ -14,6 +14,8 @@
 //!   cache\               locator results per Discord build          (loader)
 //!   updates\             the last update check and a staged update  (launcher)
 //! ```
+//!
+//! On Linux the home is `~/.local/share/EndcordPhoenix`, on macOS `~/Library/Application Support/EndcordPhoenix`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,11 +47,11 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `ENDCORD_HOME`, else `%APPDATA%\EndcordPhoenix`. A pre-rename `%APPDATA%\EndcordNative` is moved there first so
-    /// settings and plugins carry over.
+    /// `ENDCORD_HOME`, else `EndcordPhoenix` in the platform's [`data_folder`]. A pre-rename `EndcordNative` there is
+    /// moved first so settings and plugins carry over.
     pub fn discover() -> Self {
         let root = std::env::var_os(HOME_VARIABLE).map(PathBuf::from).unwrap_or_else(|| {
-            let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let appdata = data_folder(std::env::consts::OS, |name| std::env::var_os(name).map(PathBuf::from));
             let root = appdata.join(HOME_FOLDER);
             let old = appdata.join(OLD_HOME_FOLDER);
             if !root.exists() && old.is_dir() {
@@ -103,6 +105,17 @@ impl Paths {
     pub fn guard(&self) -> PathBuf {
         self.root.join("guard.json")
     }
+}
+
+/// Where `os` keeps per-user app data: `%APPDATA%`, `~/Library/Application Support`, or `$XDG_DATA_HOME` falling back
+/// to `~/.local/share`. The current folder when the variable it needs is missing.
+pub fn data_folder(os: &str, var: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    let folder = match os {
+        "windows" => var("APPDATA"),
+        "macos" | "ios" => var("HOME").map(|home| home.join("Library").join("Application Support")),
+        _ => var("XDG_DATA_HOME").filter(|path| path.has_root()).or_else(|| var("HOME").map(|home| home.join(".local").join("share"))),
+    };
+    folder.unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Writes through a temporary file and a rename so readers never see half a file. Each write gets its own temporary
@@ -489,6 +502,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("endcord-common-{name}-{}", std::process::id()));
         _ = fs::remove_dir_all(&root);
         Paths::at(root)
+    }
+
+    #[test]
+    fn each_platform_has_its_data_folder() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| PathBuf::from(value))
+        };
+        let home = env(&[("HOME", "/home/a"), ("APPDATA", "C:/Users/a/AppData/Roaming")]);
+        assert_eq!(data_folder("windows", home), PathBuf::from("C:/Users/a/AppData/Roaming"));
+        assert_eq!(data_folder("linux", home), Path::new("/home/a").join(".local").join("share"));
+        assert_eq!(data_folder("macos", home), Path::new("/home/a").join("Library").join("Application Support"));
+        assert_eq!(data_folder("linux", env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")])), PathBuf::from("/data"));
+        assert_eq!(data_folder("linux", env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "relative")])), Path::new("/home/a").join(".local").join("share"));
+        assert_eq!(data_folder("freebsd", env(&[])), PathBuf::from("."));
     }
 
     #[test]
