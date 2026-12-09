@@ -1,6 +1,6 @@
 # Plugins
 
-The 64 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 65 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -46,6 +46,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | NoProfileThemes | `no-profile-themes` | Completely removes Nitro profile themes from everyone but yourself | Appearance | requests |
 | NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
 | oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
+| PingNotifications | `ping-notifications` | Customizable notifications with improved mention formatting | Chat, Friends, Notifications, Servers | gateway |
 | OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
 | RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests |
@@ -185,7 +186,7 @@ Phoenix and the Electron build.
   it in the clear. The ciphertext matches Endcord's byte for byte, so both versions read each other.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
-- HopOn, MessageNotifier, AntiSnitch and Moyai treat the channel you last typed in as the channel you're in. Moyai
+- HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel you're in. Moyai
   has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
 - Message Logger shows deleted messages in red by default (Endcord's "Red text", done by colouring an `ansi` code
   block), or marked, or crossed out. Your own are logged too. A message you delete comes back as a message, because
@@ -198,6 +199,8 @@ Phoenix and the Electron build.
 - NoDMWhileStreaming makes DMs arrive silent while you stream, and a notification counts them afterwards. Phoenix's DM
   list isn't changed.
 - NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
+- PingNotifications reads mutes from what Discord sends at start and as you change them, and a click on its
+  notification doesn't open the message.
 - RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.

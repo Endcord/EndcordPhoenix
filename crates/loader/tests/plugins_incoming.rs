@@ -439,3 +439,42 @@ fn moyai_booms_once_per_moyai_in_your_channel() {
     assert_eq!(host.sounds().len(), 5);
     no_errors(&host);
 }
+
+#[test]
+fn ping_notifications_tell_you_about_mentions_and_dms_unless_muted() {
+    let (mut engine, host) = with("ping-notifications");
+    event(
+        &mut engine,
+        "READY",
+        json!({
+            "user": { "id": "1", "username": "me" }, "sessions": [{ "session_id": "all", "status": "online" }],
+            "guilds": [{ "id": "200", "channels": [{ "id": "100", "name": "general", "type": 0 }, { "id": "110", "name": "muted", "type": 0 }, { "id": "120", "name": "under", "type": 0, "parent_id": "130" }] }],
+            "private_channels": [{ "id": "400", "type": 1 }],
+            "relationships": [{ "id": "2", "type": 1 }, { "id": "3", "type": 2 }],
+            "user_guild_settings": { "entries": [{ "guild_id": "200", "muted": false, "channel_overrides": [{ "channel_id": "110", "muted": true }, { "channel_id": "130", "muted": true }] }] }
+        }),
+    );
+    let mut ping = message("100", Some("200"), friend(), "hey <@1> look");
+    ping["mentions"] = json!([{ "id": "1", "username": "me" }]);
+    event(&mut engine, "MESSAGE_CREATE", ping.clone());
+    assert_eq!(host.toasts().last().unwrap().1, "Friend in general: hey @me look");
+
+    let toasts = host.toasts().len();
+    ping["channel_id"] = json!("110");
+    event(&mut engine, "MESSAGE_CREATE", ping.clone());
+    ping["channel_id"] = json!("120");
+    event(&mut engine, "MESSAGE_CREATE", ping.clone());
+    event(&mut engine, "MESSAGE_CREATE", message("100", Some("200"), friend(), "no ping"));
+    event(&mut engine, "MESSAGE_CREATE", message("400", None, json!({ "id": "3", "username": "blocked" }), "hi"));
+    assert_eq!(host.toasts().len(), toasts, "a muted channel, a muted category, no mention, a blocked user");
+
+    event(&mut engine, "MESSAGE_CREATE", message("400", None, friend(), "in a dm"));
+    assert_eq!(host.toasts().last().unwrap().1, "Friend in DM: in a dm");
+    host.set_current_channel("400");
+    event(&mut engine, "MESSAGE_CREATE", message("400", None, friend(), "while you're here"));
+    assert_eq!(host.toasts().len(), toasts + 1, "not the channel you're in");
+    event(&mut engine, "SESSIONS_REPLACE", json!([{ "session_id": "all", "status": "dnd" }]));
+    event(&mut engine, "MESSAGE_CREATE", message("401", None, friend(), "dnd"));
+    assert_eq!(host.toasts().len(), toasts + 1, "nothing on Do Not Disturb");
+    no_errors(&host);
+}
