@@ -111,7 +111,7 @@ fn send(command: Command) {
     }
 }
 
-/// Once, on its own thread: from the cache, else from GitHub with Windows' curl
+/// Once, on its own thread: from the cache, else from GitHub
 fn fetch_sheet() {
     if SHEET.get().is_some() || FETCHING.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -139,17 +139,8 @@ fn fetch_sheet() {
 }
 
 fn download(url: &str) -> Option<Vec<u8>> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let output = std::process::Command::new(system.join("System32").join("curl.exe"))
-        .args(["--fail", "--silent", "--location", "--max-time", "30", "--proto", "=https", url])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+    let (status, bytes) = crate::net::get_bytes(url).ok()?;
+    ((200..300).contains(&status) && !bytes.is_empty()).then_some(bytes)
 }
 
 /// What a pet shows this tick
