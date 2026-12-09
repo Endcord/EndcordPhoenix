@@ -188,4 +188,13 @@ go on. The next start counts it in `guard.json` and leaves that feature off on t
 page's Turn back on, `endcord-launch --reset-guard`, or a newer Endcord. Calls into Discord's original functions with
 plain data (JSON, text, numbers) run outside the scope, so a crash of Discord's own doesn't turn a feature off.
 
+### Starts that end early
+
+The crash guard only sees faults it can pin on a feature. `common/src/boot.rs` catches the rest: an abort, a hang that
+gets killed, a crash somewhere else. The loader writes `starting.json` at init and removes it after 30 seconds up, at a
+normal exit (`DllMain`), or when the launcher closes Discord itself. If it's still there at the next start, that start
+ended early. After three in a row, one start runs with every plugin that's on kept off, and the Endcord page names
+the plugins turned on since Discord last stayed up (`last-good.json`). Plugins turned on during that start still
+start. The next start is normal again. Windows only for now: elsewhere a normal exit isn't told apart yet.
+
 What's done and what comes next is in [ROADMAP.md](ROADMAP.md).

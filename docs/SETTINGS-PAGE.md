@@ -427,6 +427,10 @@ Run these in order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: i
    - Publish a test release with a higher version.
    - Start through an installed `endcord-launch`: it prints `downloading Endcord …` then `updated Endcord to …`.
    - Discord's Updater page says "Up to date".
+   - "Go back to v…" restarts Discord on the previous version. If it can't, the Updater page says why in red.
+6. Starts that end early. Close Discord from Task Manager within 30 s of starting it, three times. The fourth start
+   shows "Plugins are off for this start" on the Endcord page, with the plugins turned on since it last stayed up.
+   Relaunch brings them back. Closing Discord normally, or with Relaunch, never counts.
 
 ## Rules
 
