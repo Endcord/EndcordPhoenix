@@ -81,6 +81,13 @@ the update check once, and `--dry-run` checks a build in a Discord that never ru
 `endcord-check` (or `endcord-check <Discord.exe>`) runs every lookup against the build and lists what still works and
 what a failure turns off.
 
+On Linux and macOS it loads in report-only mode (see [PLATFORMS.md](docs/PLATFORMS.md)), with a C compiler for QuickJS:
+
+```
+cargo build --release -p endcord-launcher -p endcord-loader
+target/release/endcord-launch --exe /path/to/discord-phoenix
+```
+
 ## Settings
 
 There is no separate Endcord window. Discord's User Settings sidebar gets an "Endcord Settings" group, above the Nitro
