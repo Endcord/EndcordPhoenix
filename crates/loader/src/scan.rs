@@ -113,12 +113,20 @@ pub fn locate(image: &Image<'_>, cache_dir: &Path, fingerprint: &str) -> Result<
     let manifest_hash = fnv(MANIFEST);
     let cache = cache_dir.join(format!("{fingerprint}.json"));
 
-    if let Some((functions, gates)) = read_cache(&cache, &manifest_hash, image)
-        && functions.len() == manifest.locators.len()
-    {
-        let statuses = functions.iter().map(|(name, function)| found(name, function)).collect();
+    // A build where some locator missed is cached too, so it isn't scanned again on every start while Discord waits
+    if let Some((functions, gates)) = read_cache(&cache, &manifest_hash, image) {
+        let statuses = manifest
+            .locators
+            .iter()
+            .map(|locator| match functions.iter().find(|(name, _)| *name == locator.name) {
+                Some((name, function)) => found(name, function),
+                None => missing(&locator.name, "nothing in this build matches"),
+            })
+            .collect();
         let gate_statuses = gate_statuses(&manifest, &gates);
-        return Ok(Located { functions, gates, statuses, gate_statuses, from_cache: true, millis: started.elapsed().as_millis() as u64 });
+        let complete = functions.len() == manifest.locators.len();
+        let located = Located { functions, gates, statuses, gate_statuses, from_cache: true, millis: started.elapsed().as_millis() as u64 };
+        return if complete { Ok(located) } else { Err(located) };
     }
 
     let index = XrefIndex::build(image);
@@ -133,10 +141,6 @@ pub fn locate(image: &Image<'_>, cache_dir: &Path, fingerprint: &str) -> Result<
         resolved_gates.iter().filter_map(|entry| entry.outcome.found().map(|function| (entry.name.to_owned(), function))).collect();
     let millis = started.elapsed().as_millis() as u64;
     let located = Located { functions, gates, statuses, gate_statuses, from_cache: false, millis };
-    if located.functions.len() != manifest.locators.len() {
-        return Err(located);
-    }
-
     if let Some(functions) = write_cached(&located.functions, image)
         && let Some(gates) = write_cached(&located.gates, image)
     {
@@ -145,7 +149,7 @@ pub fn locate(image: &Image<'_>, cache_dir: &Path, fingerprint: &str) -> Result<
             _ = write_atomic(&cache, &json);
         }
     }
-    Ok(located)
+    if located.functions.len() == manifest.locators.len() { Ok(located) } else { Err(located) }
 }
 
 fn status(entry: &Resolved<'_>) -> LocatorStatus {
