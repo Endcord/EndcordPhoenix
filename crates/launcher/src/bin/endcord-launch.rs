@@ -306,6 +306,9 @@ fn main() -> ExitCode {
 /// How long a check is trusted before GitHub is asked again
 #[cfg(windows)]
 const CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
+/// How long a check that failed is trusted
+#[cfg(windows)]
+const RETRY_FAILED_MS: u64 = 10 * 60 * 1000;
 
 /// A command-line path made absolute against the working folder, or left as it is
 #[cfg(any(windows, unix))]
@@ -358,8 +361,12 @@ fn look_for_update(paths: &endcord_common::Paths) {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
-    let recent = update::load_check(paths)
-        .filter(|check| check.current == env!("CARGO_PKG_VERSION") && check.problem.is_none() && now.saturating_sub(check.checked_at) < CHECK_EVERY_MS);
+    // A failed check (no release yet, no network) is asked again sooner than a good one, but not on every start, since
+    // Discord waits for it
+    let recent = update::load_check(paths).filter(|check| {
+        let wait = if check.problem.is_none() { CHECK_EVERY_MS } else { RETRY_FAILED_MS };
+        check.current == env!("CARGO_PKG_VERSION") && now.saturating_sub(check.checked_at) < wait
+    });
     let check = recent.unwrap_or_else(|| updater::check(paths));
     if let Some(problem) = &check.problem {
         println!("update check: {problem}");
