@@ -228,7 +228,8 @@ Phoenix and the Electron build.
   Translating your messages before sending makes the send wait for the translation (up to about 3 s). "Translate last message" shows the last
   message in your channel translated, in a notification and on the clipboard.
 - VoiceJoinMessages tells you in a Windows notification, where Endcord writes a line only you see into the friend's
-  DM. The setting that made those lines silent goes with them.
+  DM. The setting that made those lines silent goes with them. Without Discord's permission data it can't tell which
+  private channels you see, so it skips channels hidden from @everyone rather than name one you can't.
 - ZeroWidthSanitizer keeps a zero-width joiner between two emoji, since it makes them one, as in a family or a flag.
 
 ### All plugins
