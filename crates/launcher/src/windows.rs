@@ -120,13 +120,19 @@ unsafe fn remote_call(process: HANDLE, start: usize, parameter: *const c_void, t
     let mut code = 0u32;
     // SAFETY: `thread` is open until it drops, and GetExitCodeThread writes only `code`.
     unsafe {
-        if WaitForSingleObject(thread.0, timeout.as_millis().min(u32::MAX as u128 - 1) as u32) != WAIT_OBJECT_0 {
+        let millis = |duration: Duration| duration.as_millis().min(u32::MAX as u128 - 1) as u32;
+        // Past the timeout, init may be halfway through patching Discord's code, and resuming Discord then would run
+        // it half-patched. A slow first scan gets more time to finish before Discord goes on regardless.
+        if WaitForSingleObject(thread.0, millis(timeout)) != WAIT_OBJECT_0 && WaitForSingleObject(thread.0, millis(LATE_INIT)) != WAIT_OBJECT_0 {
             return Ok(None);
         }
         GetExitCodeThread(thread.0, &mut code);
     }
     Ok(Some(code))
 }
+
+/// How much longer a remote call that ran past its timeout is waited for
+const LATE_INIT: Duration = Duration::from_secs(90);
 
 /// Loads `dll` into the process and runs its `endcord_init` there
 ///
