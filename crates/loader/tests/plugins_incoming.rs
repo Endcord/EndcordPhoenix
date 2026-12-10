@@ -498,3 +498,30 @@ fn a_timed_mute_ends_on_its_own() {
     assert_eq!(host.toasts().last().unwrap().1, "Friend in general: hey @me", "the mute ended in 2000");
     no_errors(&host);
 }
+
+#[test]
+fn voice_join_messages_tell_you_when_a_friend_joins_a_call() {
+    let (mut engine, host) = with("voice-join-messages");
+    event(
+        &mut engine,
+        "READY",
+        json!({
+            "user": { "id": "1", "username": "me" },
+            "users": [friend(), { "id": "3", "username": "other" }],
+            "relationships": [{ "id": "2", "type": 1 }],
+            "guilds": [{ "id": "200", "channels": [{ "id": "500", "name": "talk", "type": 2 }], "voice_states": [{ "user_id": "3", "channel_id": "500" }] }]
+        }),
+    );
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": "500", "guild_id": "200" }));
+    assert_eq!(host.toasts().last().unwrap().1, "Friend joined #talk with other");
+    let count = host.toasts().len();
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": "500", "guild_id": "200" }));
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "3", "channel_id": null, "guild_id": "200" }));
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "3", "channel_id": "500", "guild_id": "200" }));
+    assert_eq!(host.toasts().len(), count, "a state that didn't move, a leave, and someone who isn't a friend");
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": null, "guild_id": "200" }));
+    set(&mut engine, "voice-join-messages", "friendDirectMessagesShowMemberCount", json!(true));
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": "500", "guild_id": "200" }));
+    assert_eq!(host.toasts().last().unwrap().1, "Friend joined #talk with 1 other: other");
+    no_errors(&host);
+}

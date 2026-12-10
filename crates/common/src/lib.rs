@@ -592,6 +592,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "translate",
     "unindent",
     "vibe-check",
+    "voice-join-messages",
     "webcam-start-notifier",
     "whos-watching",
     "write-upper-case",

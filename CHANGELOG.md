@@ -10,7 +10,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   press. A fresh install is pointed at them.
 - Turkish. Language under General translates every page and the plugins' settings; the sidebar follows after a
   relaunch.
-- Six plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications and PolishWording.
+- Seven plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording and
+  VoiceJoinMessages.
 - Install a plugin from a copied link, and update plugins that came that way.
 - Plugin profiles, settings snapshots you can restore, and Copy diagnostics for bug reports.
 - `endcord-check` lists what works on a Discord build and what a failure turns off.

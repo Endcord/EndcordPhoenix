@@ -1,6 +1,6 @@
 # Plugins
 
-The 66 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 67 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -71,6 +71,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Translate | `translate` | Translate messages with Google Translate | Chat, Utility | gateway, requests, net, clipboard |
 | Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility | gateway, requests |
 | VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun | none |
+| VoiceJoinMessages | `voice-join-messages` | Notifies you when a friend joins a voice channel, with who else is there | Servers, Utility, Voice | gateway |
 | WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications | gateway, net |
 | WhosWatching | `whos-watching` | See who is watching your stream | Activity | gateway, clipboard |
 | WriteUpperCase | `write-upper-case` | Capitalizes the first letter of each sentence you send | Appearance, Customization, Chat | requests |
@@ -226,6 +227,8 @@ Phoenix and the Electron build.
 - Translate uses Google Translate only. DeepL and Kagi want credentials in request headers, which plugins can't send.
   Translating your messages before sending makes the send wait for the translation (up to about 3 s). "Translate last message" shows the last
   message in your channel translated, in a notification and on the clipboard.
+- VoiceJoinMessages tells you in a Windows notification, where Endcord writes a line only you see into the friend's
+  DM. The setting that made those lines silent goes with them.
 - ZeroWidthSanitizer keeps a zero-width joiner between two emoji, since it makes them one, as in a family or a flag.
 
 ### All plugins
@@ -274,3 +277,4 @@ To try the newest ports in a live Discord, turn each on, then:
 - Moyai: type in a channel, then have someone send 🗿 there. One boom per 🗿, up to ten.
 - PingNotifications: have someone @mention you in a channel you haven't typed in. Mute that channel and it stops.
 - PolishWording: send "dont do that". It goes out as "don't do that".
+- VoiceJoinMessages: have a friend join a voice channel you can see. A notification names it and who else is there.
