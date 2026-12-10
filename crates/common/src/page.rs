@@ -1496,7 +1496,13 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Drop
     }
     let query = view.find.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
-    let mut found: Vec<Button> = options.into_iter().filter(|option| words.iter().all(|word| option.label.to_lowercase().contains(word))).collect();
+    let mut found: Vec<Button> = options
+        .into_iter()
+        .filter(|option| {
+            let label = searchable(&option.label);
+            words.iter().all(|word| label.contains(word))
+        })
+        .collect();
     let more = found.len().saturating_sub(MAX_FOUND);
     found.truncate(MAX_FOUND);
     let search = Search { placeholder: format!("Search {total} {what}…"), query: view.find.clone(), active: view.finding, clear: false };
@@ -1692,16 +1698,16 @@ fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool
     let mut text = format!("{} {} {}", name.to_lowercase(), id, initials(name));
     if let Some(meta) = meta {
         text.push(' ');
-        text.push_str(&meta.description.to_lowercase());
+        text.push_str(&searchable(&meta.description));
         for tag in &meta.tags {
             text.push(' ');
-            text.push_str(&tag.to_lowercase());
+            text.push_str(&searchable(tag));
         }
         if query.chars().count() >= 3 {
             for setting in meta.settings.as_object().into_iter().flat_map(|settings| settings.values()) {
                 if let Some(description) = setting.get("description").and_then(Value::as_str) {
                     text.push(' ');
-                    text.push_str(&description.to_lowercase());
+                    text.push_str(&searchable(description));
                 }
             }
         }
@@ -2036,14 +2042,30 @@ fn safety(paths: &Paths, version: &str) -> Section {
 
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
+    let language = crate::i18n::Language::from_code(Config::load(paths).language.as_deref());
+    BUILDING_IN.with(|building| building.set(language));
     let mut built = match page {
         "plugins" => plugins(paths, catalog, view),
         "updates" => updater(paths, version),
         "profile" => profile(paths, catalog, view),
         _ => endcord(paths, version, view),
     };
-    localize(&mut built, crate::i18n::Language::from_code(Config::load(paths).language.as_deref()));
+    localize(&mut built, language);
     built
+}
+
+thread_local! {
+    /// The language of the page being built, so a search also finds what the page shows rather than only the English
+    static BUILDING_IN: std::cell::Cell<crate::i18n::Language> = const { std::cell::Cell::new(crate::i18n::Language::English) };
+}
+
+/// `text` lowercased, then its translation lowercased when the page is in another language, for a search to look in
+fn searchable(text: &str) -> String {
+    let lower = text.to_lowercase();
+    match crate::i18n::translate(BUILDING_IN.with(std::cell::Cell::get), text) {
+        Some(translated) => format!("{lower} {}", translated.to_lowercase()),
+        None => lower,
+    }
 }
 
 /// Puts every label, description and note of `page` in `language`. What people typed, and names, stay as they are.
@@ -3300,6 +3322,20 @@ mod tests {
             .filter_map(|card| if let Card::Plugin { name, .. } = card { Some(name.as_str()) } else { None })
             .collect();
         assert!(!names.is_empty() && names.iter().all(|name| !name.contains("Eklenti")), "plugin names stay: {names:?}");
+
+        // A search finds a plugin by the words the page shows
+        let mut catalog = silent_typing();
+        catalog.get_mut("silent-typing").unwrap().description = "Hide that you are typing".into();
+        let search = |query: &str| {
+            let view = View { query: query.into(), ..View::default() };
+            build(&paths, "plugins", &catalog, "0.1.0", &view)
+                .blocks
+                .iter()
+                .filter_map(|block| if let Block::Grid(grid) = block { Some(grid.cards.len()) } else { None })
+                .sum::<usize>()
+        };
+        assert_eq!(search("göstergesini"), 1, "the Turkish description");
+        assert_eq!(search("typing"), 1, "and the English one");
 
         act(&paths, &Action::Language("en".into()), true, &mut view).unwrap();
         assert_eq!(Config::load(&paths).language, None, "English is the default, so it isn't written");

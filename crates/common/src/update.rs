@@ -479,11 +479,14 @@ pub struct Integrity {
 /// Hashes the files the last update put in and records whether they still match. None when no update put them in.
 pub fn check_installed(paths: &Paths, install: &Path, now: u64) -> Option<Integrity> {
     let installed: Installed = serde_json::from_slice(&fs::read(paths.installed()).ok()?).ok()?;
-    let changed = installed
-        .files
-        .iter()
-        .find(|(file, hash)| fs::read(install.join(file)).ok().is_none_or(|bytes| sha256::hex(&bytes) != **hash))
-        .map(|(file, _)| file.clone());
+    let differs = |file: &String, hash: &String| fs::read(install.join(file)).ok().is_none_or(|bytes| sha256::hex(&bytes) != *hash);
+    // Nothing matches: Endcord was put in by hand since, so the record is about files that are gone
+    if installed.files.iter().all(|(file, hash)| differs(file, hash)) {
+        _ = fs::remove_file(paths.installed());
+        _ = fs::remove_file(paths.integrity());
+        return None;
+    }
+    let changed = installed.files.iter().find(|(file, hash)| differs(file, hash)).map(|(file, _)| file.clone());
     let integrity = Integrity { version: installed.version, checked_at: now, changed };
     if let Ok(json) = serde_json::to_vec_pretty(&integrity) {
         _ = write_atomic(&paths.integrity(), &json);
@@ -702,6 +705,14 @@ mod tests {
         fs::write(install.join("endcord-launch.exe"), b"something else").unwrap();
         assert_eq!(check_installed(&paths, &install, 6).unwrap().changed.as_deref(), Some("endcord-launch.exe"));
         assert_eq!(integrity(&paths).unwrap().checked_at, 6);
+        fs::write(install.join("endcord-launch.exe"), b"0.2.0 launcher").unwrap();
+        // Every file different: put in by hand since, so the record goes rather than claim they changed
+        let kept_installed = fs::read(paths.installed()).unwrap();
+        fs::write(install.join("endcord.dll"), b"by hand").unwrap();
+        fs::write(install.join("endcord-launch.exe"), b"by hand").unwrap();
+        assert!(check_installed(&paths, &install, 8).is_none() && !paths.installed().exists() && integrity(&paths).is_none());
+        fs::write(paths.installed(), kept_installed).unwrap();
+        fs::write(install.join("endcord.dll"), b"0.2.0 dll").unwrap();
         fs::write(install.join("endcord-launch.exe"), b"0.2.0 launcher").unwrap();
         fs::write(paths.update_check(), b"{}").unwrap();
         assert_eq!(roll_back(&paths, &install).unwrap().as_deref(), Some("0.1.0"));

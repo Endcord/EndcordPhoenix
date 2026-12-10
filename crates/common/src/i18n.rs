@@ -76,7 +76,6 @@ fn part(text: &str) -> String {
 fn fill(text: &str, patterns: &[(&'static str, &'static str)]) -> Option<(String, &'static str)> {
     let (english, template, parts) =
         patterns.iter().filter_map(|(english, turkish)| Some((*english, *turkish, captures(english, text)?))).max_by_key(|(english, _, _)| english.len())?;
-    let parts: Vec<String> = parts.into_iter().map(part).collect();
     let mut out = String::new();
     let mut next = 0;
     let mut rest = template;
@@ -105,21 +104,52 @@ fn fill(text: &str, patterns: &[(&'static str, &'static str)]) -> Option<(String
     Some((out, english))
 }
 
-/// The parts of `text` where `template` has `{}` (any text) or `{#}` (digits only), if the rest of it matches. Each
-/// part is the shortest that lets the next fixed text follow.
-fn captures<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
-    // The fixed pieces, and whether the part after each must be a number
+/// What a part of a pattern may hold
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    /// `{}`: any text, translated where it can be
+    Any,
+    /// `{#}`: digits
+    Number,
+    /// `{=}`: names (plugins, files, what someone typed), copied as they are; only the "and" of a list is translated
+    Names,
+    /// `{w}`: one word, translated where it can be
+    Word,
+    /// `{~}`: text that has a translation of its own, or the pattern doesn't fit
+    Known,
+}
+
+/// A part as it goes into the Turkish, or None when it doesn't fit its slot
+fn put(slot: Slot, found: &str) -> Option<String> {
+    match slot {
+        Slot::Any => Some(part(found)),
+        Slot::Number => found.bytes().all(|byte| byte.is_ascii_digit()).then(|| found.to_owned()),
+        Slot::Names => Some(match found.rsplit_once(" and ") {
+            Some((rest, last)) => format!("{rest} ve {last}"),
+            None => found.to_owned(),
+        }),
+        Slot::Word => (!found.contains(char::is_whitespace)).then(|| part(found)),
+        Slot::Known => whole(found).or_else(|| fill(found, i18n_tr::NESTED).map(|(found, _)| found)),
+    }
+}
+
+/// The parts of `text` where `template` has a slot (see [`Slot`]), each as it goes into the Turkish, if the rest of it
+/// matches. Each part is the shortest that lets the next fixed text follow.
+fn captures(template: &str, text: &str) -> Option<Vec<String>> {
+    const SLOTS: [(&str, Slot); 5] = [("{}", Slot::Any), ("{#}", Slot::Number), ("{=}", Slot::Names), ("{w}", Slot::Word), ("{~}", Slot::Known)];
     let mut pieces = Vec::new();
-    let mut numbers = Vec::new();
+    let mut slots = Vec::new();
     let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        let number = rest[open..].starts_with("{#}");
-        if !number && !rest[open..].starts_with("{}") {
-            break;
+    'scan: while let Some(open) = rest.find('{') {
+        for (marker, slot) in SLOTS {
+            if rest[open..].starts_with(marker) {
+                pieces.push(&rest[..open]);
+                slots.push(slot);
+                rest = &rest[open + marker.len()..];
+                continue 'scan;
+            }
         }
-        pieces.push(&rest[..open]);
-        numbers.push(number);
-        rest = &rest[open + if number { 3 } else { 2 }..];
+        break;
     }
     pieces.push(rest);
     if pieces.len() < 2 {
@@ -138,10 +168,10 @@ fn captures<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
             rest.find(piece)?
         };
         let found = &rest[..at];
-        if found.is_empty() || (numbers[index] && !found.bytes().all(|byte| byte.is_ascii_digit())) {
+        if found.is_empty() {
             return None;
         }
-        parts.push(found);
+        parts.push(put(slots[index], found)?);
         rest = &rest[at + piece.len()..];
     }
     rest.is_empty().then_some(parts)
@@ -172,6 +202,11 @@ mod tests {
         assert_eq!(tr("Alpha didn't start (it threw). Beta logged 9 errors").as_deref(), Some("Alpha başlamadı (it threw). Beta 9 hata kaydetti"));
         assert_eq!(tr("BoldText"), None, "names stay");
         assert_eq!(tr("New Rocker"), None, "a font's name isn't a count");
+        assert_eq!(tr("Message Logger crashed Discord on this build").as_deref(), Some("Message Logger bu sürümde Discord'u çökertti"), "names stay");
+        assert_eq!(tr("No plugins match \"Plugins\"").as_deref(), Some("\"Plugins\" ile eşleşen eklenti yok"), "what was typed stays");
+        assert_eq!(tr("Endcord is great with friends"), None, "a description isn't a status");
+        assert_eq!(tr("Failed to load the thing"), None);
+        assert_eq!(tr("Failed 5 min ago").as_deref(), Some("Başarısız, 5 dk önce"));
         assert_eq!(tr("New 3").as_deref(), Some("Yeni 3"));
         assert_eq!(tr("Something nobody translated"), None);
         assert_eq!(translate(Language::English, "Plugins"), None);
