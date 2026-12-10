@@ -525,3 +525,25 @@ fn voice_join_messages_tell_you_when_a_friend_joins_a_call() {
     assert_eq!(host.toasts().last().unwrap().1, "Friend joined #talk with 1 other: other");
     no_errors(&host);
 }
+
+#[test]
+fn voice_join_messages_skip_hidden_channels_and_learn_late_voice_states() {
+    let (mut engine, host) = with("voice-join-messages");
+    let hidden = json!({ "id": "501", "name": "secret", "type": 2, "permission_overwrites": [{ "id": "200", "type": 0, "allow": "0", "deny": "1024" }] });
+    event(
+        &mut engine,
+        "READY",
+        json!({
+            "user": { "id": "1", "username": "me" }, "users": [friend()],
+            "relationships": [{ "id": "2", "type": 1 }],
+            "guilds": [{ "id": "200", "channels": [{ "id": "500", "name": "talk", "type": 2 }, hidden] }]
+        }),
+    );
+    event(&mut engine, "READY_SUPPLEMENTAL", json!({ "guilds": [{ "id": "200", "voice_states": [{ "user_id": "2", "channel_id": "500" }] }] }));
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": "501", "guild_id": "200" }));
+    assert!(host.toasts().is_empty(), "already in voice before, so a move; and the channel is hidden anyway");
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": null, "guild_id": "200" }));
+    event(&mut engine, "VOICE_STATE_UPDATE", json!({ "user_id": "2", "channel_id": "501", "guild_id": "200" }));
+    assert!(host.toasts().is_empty(), "a channel @everyone can't see isn't announced");
+    no_errors(&host);
+}

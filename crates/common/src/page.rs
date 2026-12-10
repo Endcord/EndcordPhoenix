@@ -2386,8 +2386,11 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         }
         Action::AddPack(id) if on => {
             let Some(pack) = PACKS.iter().find(|pack| pack.id == id) else { return Ok(None) };
-            _ = crate::snapshot::take(paths, "pack", now_millis());
             let mut config = Config::load(paths);
+            if pack.plugins.iter().all(|plugin| config.enabled(plugin)) {
+                return Ok(None);
+            }
+            _ = crate::snapshot::take(paths, "pack", now_millis());
             for plugin in pack.plugins {
                 if !config.enabled(plugin) {
                     note_change(view, plugin, None);

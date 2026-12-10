@@ -108,7 +108,7 @@ pub fn launch(launch: &Launch<'_>) -> Result<Launched, Error> {
 /// # Safety
 /// `start` must be the address, in `process`, of a function taking one pointer-sized argument, and `parameter` what it
 /// expects there. Nothing runs in this process.
-unsafe fn remote_call(process: HANDLE, start: usize, parameter: *const c_void, timeout: Duration) -> Result<Option<u32>, String> {
+unsafe fn remote_call(process: HANDLE, start: usize, parameter: *const c_void, timeout: Duration, late: Duration) -> Result<Option<u32>, String> {
     // SAFETY: never called here, only passed as the remote thread's start. Both callers pass a non-zero address.
     let routine: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { std::mem::transmute(start) };
     // SAFETY: the caller vouches for `start` and `parameter` inside `process`, a handle it holds open.
@@ -123,7 +123,7 @@ unsafe fn remote_call(process: HANDLE, start: usize, parameter: *const c_void, t
         let millis = |duration: Duration| duration.as_millis().min(u32::MAX as u128 - 1) as u32;
         // Past the timeout, init may be halfway through patching Discord's code, and resuming Discord then would run
         // it half-patched. A slow first scan gets more time to finish before Discord goes on regardless.
-        if WaitForSingleObject(thread.0, millis(timeout)) != WAIT_OBJECT_0 && WaitForSingleObject(thread.0, millis(LATE_INIT)) != WAIT_OBJECT_0 {
+        if WaitForSingleObject(thread.0, millis(timeout)) != WAIT_OBJECT_0 && (late.is_zero() || WaitForSingleObject(thread.0, millis(late)) != WAIT_OBJECT_0) {
             return Ok(None);
         }
         GetExitCodeThread(thread.0, &mut code);
@@ -164,7 +164,7 @@ unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Re
     // SAFETY: a NUL-terminated name looked up in a loaded module.
     let load_library = unsafe { GetProcAddress(kernel32, c"LoadLibraryW".as_ptr() as *const u8) }.ok_or("LoadLibraryW not found")? as usize;
     // SAFETY: LoadLibraryW takes one pointer, and `remote` holds the NUL-terminated path in that process.
-    let loaded = unsafe { remote_call(process, load_library, remote, timeout) };
+    let loaded = unsafe { remote_call(process, load_library, remote, timeout, Duration::ZERO) };
     // A thread still inside LoadLibraryW may read the path yet, so the block is only freed once the call has returned
     if !matches!(loaded, Ok(None)) {
         // SAFETY: no remote thread uses the block any more.
@@ -181,7 +181,7 @@ unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Re
     let base = module_base(pid, name).ok_or("the library loaded but isn't in Discord's module list")?;
     let offset = export_offset(&dll, c"endcord_init").ok_or("the library has no endcord_init")?;
     // SAFETY: the same library is mapped there at `base`, so this is its `endcord_init`, which takes one pointer it ignores.
-    Ok(match unsafe { remote_call(process, base + offset, null(), timeout) }? {
+    Ok(match unsafe { remote_call(process, base + offset, null(), timeout, LATE_INIT) }? {
         Some(0) => Init::Running,
         Some(1) => Init::Refused,
         Some(_) => Init::Failed,

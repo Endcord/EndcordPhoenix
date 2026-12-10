@@ -110,7 +110,8 @@ fn write_cached(functions: &[(String, Function)], image: &Image<'_>) -> Option<V
 pub fn locate(image: &Image<'_>, cache_dir: &Path, fingerprint: &str) -> Result<Located, Located> {
     let started = Instant::now();
     let manifest = Manifest::parse(MANIFEST).expect("the manifest is checked by the tests");
-    let manifest_hash = fnv(MANIFEST);
+    // The version too: an Endcord update can find what an older one missed, with the same manifest
+    let manifest_hash = fnv(&format!("{MANIFEST}{}", env!("CARGO_PKG_VERSION")));
     let cache = cache_dir.join(format!("{fingerprint}.json"));
 
     // A build where some locator missed is cached too, so it isn't scanned again on every start while Discord waits

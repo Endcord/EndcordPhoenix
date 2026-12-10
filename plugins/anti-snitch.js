@@ -70,8 +70,11 @@ export default definePlugin({
             if (voice.get(me) !== String(state.channel_id) || !snitch(user)) return;
             alarm(`SNITCH ALERT: User ${user} (${nameOf(user)}) detected`);
         });
-        ctx.gateway.on("GUILD_CREATE", guild => {
+        const learnVoice = guild => {
             for (const state of guild.voice_states ?? []) voice.set(String(state.user_id), state.channel_id ? String(state.channel_id) : null);
-        });
+        };
+        ctx.gateway.on("GUILD_CREATE", learnVoice);
+        // Discord may send who is in voice a moment after READY
+        ctx.gateway.on("READY_SUPPLEMENTAL", supplement => (supplement.guilds ?? []).forEach(learnVoice));
     }
 });

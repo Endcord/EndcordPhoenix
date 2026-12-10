@@ -25,6 +25,8 @@ export default definePlugin({
         };
         ctx.gateway.on("READY", ready => (ready?.guilds ?? []).forEach(guild => learn(guild?.voice_states)));
         ctx.gateway.on("GUILD_CREATE", guild => learn(guild?.voice_states));
+        // Discord may send who is in voice a moment after READY
+        ctx.gateway.on("READY_SUPPLEMENTAL", supplement => (supplement?.guilds ?? []).forEach(guild => learn(guild?.voice_states)));
         ctx.gateway.on("VOICE_STATE_UPDATE", state => {
             const me = ctx.discord.me()?.id;
             const user = String(state.user_id);

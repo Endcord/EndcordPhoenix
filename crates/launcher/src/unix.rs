@@ -54,13 +54,15 @@ pub fn running(exe: &Path) -> Vec<u32> {
             })
             .collect();
     }
-    // `comm` is the full path of the executable on macOS
-    let Ok(output) = Command::new("ps").args(["-axo", "pid=,comm="]).output() else { return Vec::new() };
+    // `comm` is the path the program was started by on macOS; -ww keeps a long one whole
+    let Ok(output) = Command::new("ps").args(["-axww", "-o", "pid=,comm="]).output() else { return Vec::new() };
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let (pid, command) = line.trim_start().split_once(' ')?;
-            (Path::new(command.trim()) == wanted).then(|| pid.parse().ok()).flatten()
+            let command = Path::new(command.trim());
+            let same = command == wanted || command.canonicalize().is_ok_and(|path| path == wanted);
+            same.then(|| pid.parse().ok()).flatten()
         })
         .collect()
 }

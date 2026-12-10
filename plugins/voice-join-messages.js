@@ -35,8 +35,16 @@ export default definePlugin({
         const person = user => {
             if (user?.id) names.set(String(user.id), user.global_name || user.username || String(user.id));
         };
+        // A channel @everyone can't see is left out, so a friend in a private call isn't announced. VIEW_CHANNEL is 1 << 10.
+        const hidden = (channel, guildId) =>
+            (channel.permission_overwrites ?? []).some(overwrite => String(overwrite.id) === String(guildId) && (BigInt(overwrite.deny ?? 0) & 1024n) !== 0n);
+        const learnChannel = (channel, guildId) => {
+            if (channel.type !== 2 && channel.type !== 13) return;
+            if (hidden(channel, guildId)) channels.delete(String(channel.id));
+            else channels.set(String(channel.id), channel.name);
+        };
         const learnGuild = guild => {
-            for (const channel of guild.channels ?? []) channels.set(String(channel.id), channel.name);
+            for (const channel of guild.channels ?? []) learnChannel(channel, guild.id);
             for (const member of guild.members ?? []) person(member.user);
             for (const state of guild.voice_states ?? []) if (state.channel_id) voice.set(String(state.user_id), String(state.channel_id));
         };
@@ -53,6 +61,11 @@ export default definePlugin({
             (ready.relationships ?? []).forEach(learnRelationship);
         });
         ctx.gateway.on("GUILD_CREATE", learnGuild);
+        // Discord may send who is in voice a moment after READY
+        ctx.gateway.on("READY_SUPPLEMENTAL", supplement => (supplement.guilds ?? []).forEach(learnGuild));
+        ctx.gateway.on("CHANNEL_CREATE", channel => channel.guild_id && learnChannel(channel, channel.guild_id));
+        ctx.gateway.on("CHANNEL_UPDATE", channel => channel.guild_id && learnChannel(channel, channel.guild_id));
+        ctx.gateway.on("CHANNEL_DELETE", channel => channels.delete(String(channel.id)));
         ctx.gateway.on("RELATIONSHIP_ADD", learnRelationship);
         ctx.gateway.on("RELATIONSHIP_UPDATE", learnRelationship);
         ctx.gateway.on("RELATIONSHIP_REMOVE", relationship => relationships.delete(String(relationship.id)));
