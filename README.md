@@ -99,7 +99,7 @@ settings: a header card with the page's buttons, then sections of cards.
 | Page | What it has |
 |---|---|
 | Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for a start that runs with plugins held back, what a crash turned off and plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the language (English or Turkish), the Endcord and Plugins folders, installing a plugin from a copied link and updating such plugins. Developer: debug logging, the crash probe, the log, reload plugins, clear cache, copy diagnostics for a bug report, and what this start cost. Troubleshooting: safe mode and settings snapshots to restore. About: the Endcord server, the source code, and whether this Discord build was tested |
-| Plugins | Counts that filter the list, a search, Show and tag filters, then a card per plugin, two to a row, with its POPULAR or NEW tag, a settings gear and its switch. The gear opens the plugin's settings in a panel over the cards. Profiles under the cards save and switch sets of plugins, and three starter packs (Popular, Privacy, Streaming) turn on a set with one press. Your own plugins go in the Plugins folder |
+| Plugins | Counts that filter the list, a search, Show and tag filters, then a card per plugin, two to a row, with its POPULAR, NEW, YOURS or RISKY tag, a settings gear and its switch. The gear opens the plugin's settings in a panel over the cards. Profiles under the cards save and switch sets of plugins, and three starter packs (Popular, Privacy, Streaming) turn on a set with one press. Your own plugins go in the Plugins folder |
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
 | Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, Go back to the version before the last update, and a Safety section: whether updates are signed, whether the installed files still match the update that put them in, and whether a version is kept to go back to. Each says "waiting" until something has checked it |
 
@@ -126,10 +126,11 @@ runs) and `endcord-check.exe`, a zip of them for a manual install, and `SHA256SU
 `endcord-launch` downloads the files over WinHTTP and installs them only if each matches its hash in `SHA256SUMS` and
 is a whole x86-64 binary of the right kind, and, once release keys are pinned, only if `SHA256SUMS` is signed by one
 ([RELEASING.md](docs/RELEASING.md)). With updates on (the default), it looks for a newer release at most once an
-hour, before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
+hour (ten minutes after a failed check), before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
 `endcord.exe` and `WebView2Loader.dll` an older release left behind. A build from source (`target\debug`,
 `target\release`) never updates itself.
 
 The files an update replaced are kept. "Go back" on the Updater page (or `endcord-launch --rollback`) puts them back
-and restarts Discord, and the skipped version isn't offered again. An update that keeps ending early, even with
+and restarts Discord, and the skipped version isn't offered again. Update automatically turns off until you turn it
+back on. An update that keeps ending early, even with
 plugins held back, and never stayed up since it went in, is undone the same way on its own.

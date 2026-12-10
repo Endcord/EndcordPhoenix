@@ -32,14 +32,16 @@ Everything lives under `%APPDATA%\EndcordPhoenix`:
 | Path | What |
 |---|---|
 | `config.json` | Which plugins are on, update options, Endcord's own options |
+| `plugins/` | Your own plugins, as `.js` files |
 | `settings/<id>.json` | Each plugin's options |
 | `storage/` | Data plugins keep, at most 4 MB each |
-| `snapshots/` | Copies of `config.json` and every plugin's settings: one a day and one before a profile switch, fourteen at most. The Endcord page restores them |
+| `snapshots/` | Copies of `config.json` and every plugin's settings: one a day, and one before a profile switch, a pack or a restore; fourteen at most, seven of them daily. The Endcord page restores them |
 | `status.json` | What the loader found, hooked and runs |
+| `starting.json`, `last-good.json` | Starts that ended early, and the plugins of the last one that stayed up |
 | `crash.json` | A fault inside one of Endcord's hooks, written as it happens and read at the next start |
 | `guard.json` | Crashes per Discord build. A hook that crashed stays off on that build until the Endcord page or `endcord-launch --reset-guard` turns it back on |
 | `logs/endcord.log` | The log |
-| `updates/` | The last update check, and a staged update that `endcord-launch` puts in place before it starts Discord |
+| `updates/` | The last check (`check.json`), a staged update that `endcord-launch` puts in place before it starts Discord, the version it replaced (`previous/`), and what the update installed and whether it still matches (`installed.json`, `integrity.json`) |
 | `cache/` | Per-build maps of Discord's code, and oneko's sprite sheet |
 
 The loader watches `config.json` and `settings/` and applies changes live, so a file edited by hand works the same as a
@@ -69,7 +71,7 @@ section back before Discord's load path runs.
 - One QuickJS runtime per plugin, made when it starts and freed when it stops. Each plugin has its own global scope,
   memory limit (64 MB by default), interrupt deadline and promise job queue, so it can't read, change, starve or break
   another. The engine's entry points (`__endcord`) can't be overwritten from plugin code.
-- Each call has a time budget, 50 ms by default. A plugin over budget is interrupted (it can't catch that) and the event
+- Each call has a time budget, 50 ms by default and a second for `start()`. A plugin over budget is interrupted (it can't catch that) and the event
   passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
   plugin per turn. A plugin whose jobs fill every turn for ten seconds is stopped and says so in a toast.
 - A plugin's storage and settings files hold at most 4 MB each, and it has at most 6 of the 16 web requests that can
@@ -84,7 +86,7 @@ section back before Discord's load path runs.
 - Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
 - Endcord's own updates come as separate files checked against the release's `SHA256SUMS` and for being whole x86-64
   binaries of the right kind, over WinHTTP. Once release keys are pinned, `SHA256SUMS` itself must carry a signature
-  made off GitHub ([RELEASING.md](RELEASING.md)). Neither the launcher nor the loader starts another program.
+  made off GitHub ([RELEASING.md](RELEASING.md)). Nothing downloaded is ever run as a program.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
 - A locator finds exactly one function or it fails. Locators are data in a JSON manifest, not code. Several matches is a
@@ -183,8 +185,8 @@ names. `cargo run --release -p endcord-loader --example native_shapes` measures 
 
 ### Crash guard
 
-Each detour runs in a scope naming its feature (`guard.rs`). A vectored exception handler notes an access violation or
-illegal instruction inside a scope, in a hook's trampoline, or anywhere in `endcord.dll`, to `crash.json` without allocating, and lets the crash
+Each detour runs in a scope naming its feature (`guard.rs`). A vectored exception handler notes an access violation, illegal
+or privileged instruction, or integer division by zero inside a scope, in a hook's trampoline, or anywhere in `endcord.dll`, to `crash.json` without allocating, and lets the crash
 go on. The next start counts it in `guard.json` and leaves that feature off on that Discord build, until the Endcord
 page's Turn back on, `endcord-launch --reset-guard`, or a newer Endcord. Calls into Discord's original functions with
 plain data (JSON, text, numbers) run outside the scope, so a crash of Discord's own doesn't turn a feature off.

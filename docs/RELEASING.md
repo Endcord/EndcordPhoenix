@@ -11,7 +11,7 @@
    ```
 
    Until the signature is up, the Updater page says the release "isn't signed yet" and installs nothing. The next check,
-   an hour later or from the button, picks it up.
+   ten minutes later or from the button, picks it up.
 
 ## Signed updates
 

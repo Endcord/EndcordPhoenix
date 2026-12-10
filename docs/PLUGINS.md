@@ -249,7 +249,7 @@ Phoenix and the Electron build.
 - PerformanceMode and ThemeLibrary work on Discord's web stores and stylesheets, which Phoenix doesn't have.
 - FakeDeafen makes others believe you can't hear them while you can. It isn't included.
 - NoNitroUpsell works through Discord's premium-type override. It isn't included.
-- Anything else of Endcord's that is a button, panel, menu or style inside Discord's views, which is most of its 486
+- Anything else of Endcord's that is a button, panel, menu or style inside Discord's views, which is most of its
   plugins.
 
 ## Tests

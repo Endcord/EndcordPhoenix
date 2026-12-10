@@ -133,7 +133,7 @@ export interface FetchInit {
     body?: string;
 }
 
-/** Needs `net`. HTTPS only, through WinHTTP, never with Discord's cookies or credentials. Answers up to 8 MB */
+/** Needs `net`. HTTPS only, through WinHTTP on Windows and curl elsewhere, never with Discord's cookies or credentials. Answers up to 8 MB */
 export interface Net {
     fetch(url: string, init?: FetchInit): Promise<{ status: number; ok: boolean; text(): Promise<string>; json(): Promise<any> }>;
     /**

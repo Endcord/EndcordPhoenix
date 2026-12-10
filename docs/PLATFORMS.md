@@ -19,15 +19,15 @@ starts Discord with `libendcord.so` added to the end of `LD_PRELOAD` and passes 
 without Endcord. The library's constructor takes itself out of `LD_PRELOAD`, so Discord's child processes start
 without it, and starts a thread that:
 
-- reads Discord's executable through `/proc/self/exe` and runs the lookups `endcord-check` runs. Until sigscan reads
-  ELF, the report is its parse error.
+- reads Discord's executable through `/proc/self/exe`, runs the lookups `endcord-check` runs and reports what they
+  find.
 - writes `status.json` with the state `report-only`.
 - runs the plugins with what needs no hooks: settings, storage, timers, logs, and `net.fetch` through `curl`.
 
 Nothing in Discord's memory is read or written. Hooks wait until the calling conventions and offsets are measured on
 a real build. Home: `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
 
-`endcord-check <path>` runs the same lookups against a build on disk, from any OS, once sigscan reads its format.
+`endcord-check <path>` runs the same lookups against a build on disk, from any OS.
 
 ### macOS
 
