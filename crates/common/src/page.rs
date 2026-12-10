@@ -286,6 +286,8 @@ pub enum Action {
     SaveProfile,
     /// Turn on exactly the plugins of this profile
     UseProfile(String),
+    /// Turn on the plugins of a starter pack, by its id, leaving the others as they are
+    AddPack(String),
     ForgetProfile(String),
     /// Put these settings of a plugin back to their defaults
     Reset {
@@ -1659,6 +1661,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
             "daily" => "Daily",
             "profile" => "Before switching profiles",
             "restore" => "Before restoring",
+            "pack" => "Before adding a pack",
             _ => "Saved",
         };
         let on = plural(snapshot.plugins_on(), "plugin", "plugins");
@@ -1874,8 +1877,52 @@ fn profiles(paths: &Paths) -> Section {
         });
     }
     section.button("Save the plugins that are on now", "Switch back to this set later", button("Save", Action::SaveProfile));
+    for pack in PACKS {
+        let all_on = pack.plugins.iter().all(|id| config.enabled(id));
+        let label = if all_on { format!("{} pack, all on", pack.name) } else { format!("{} pack", pack.name) };
+        section.button(label, pack.description, button("Add", Action::AddPack(pack.id.into())));
+    }
     section
 }
+
+/// A set of plugins added with one press, as Electron Endcord's starter packs. Plugins that carry a warning (they can get
+/// an account in trouble) are never in one.
+pub struct Pack {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub plugins: &'static [&'static str],
+}
+
+pub const PACKS: &[Pack] = &[
+    Pack {
+        id: "popular",
+        name: "Popular",
+        description: "What Endcord users turn on most: your own profile look, deleted messages kept and silent typing",
+        plugins: &["custom-profile", "message-logger", "hide-endcord", "relationship-notifier", "silent-typing"],
+    },
+    Pack {
+        id: "privacy",
+        name: "Privacy",
+        description: "Typing without showing it, links without trackers, fake links pointed out, no password sent by mistake",
+        plugins: &[
+            "silent-typing",
+            "clear-urls",
+            "anonymise-file-names",
+            "zero-width-sanitizer",
+            "secret-guard",
+            "suspicious-links",
+            "streamer-shield",
+            "blur-nsfw",
+        ],
+    },
+    Pack {
+        id: "streaming",
+        name: "Streaming",
+        description: "No DM pop-ups or messages on stream, and who's watching",
+        plugins: &["streamer-shield", "no-dm-while-streaming", "whos-watching"],
+    },
+];
 
 /// The plugin the Custom Profile page edits
 pub const PROFILE_PLUGIN: &str = "custom-profile";
@@ -2335,6 +2382,18 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             }
             config.save(paths).map(|()| None)
         }
+        Action::AddPack(id) if on => {
+            let Some(pack) = PACKS.iter().find(|pack| pack.id == id) else { return Ok(None) };
+            _ = crate::snapshot::take(paths, "pack", now_millis());
+            let mut config = Config::load(paths);
+            for plugin in pack.plugins {
+                if !config.enabled(plugin) {
+                    note_change(view, plugin, None);
+                    config.plugins.insert((*plugin).to_owned(), true);
+                }
+            }
+            config.save(paths).map(|()| None)
+        }
         Action::ForgetProfile(name) if on => config_change(&|config| _ = config.plugin_profiles.remove(name)).map(|()| None),
         Action::TurnBackOn if on => {
             let fingerprint = Status::load(paths).map(|status| status.discord.fingerprint).filter(|fingerprint| !fingerprint.is_empty());
@@ -2452,6 +2511,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::UpdateLinked
         | Action::SaveProfile
         | Action::UseProfile(_)
+        | Action::AddPack(_)
         | Action::ForgetProfile(_)
         | Action::Open(_)
         | Action::Relaunch { .. }
@@ -3237,6 +3297,24 @@ mod tests {
         assert!(notes.iter().any(|note| note.starts_with("This start: Discord's code found in") && note.ends_with("1 plugin started in 120 ms")), "{notes:?}");
         assert!(text.contains("line 99 in ~") && !text.contains("line 39 "), "the last sixty lines");
         assert!(!text.contains(&home), "the user's folder is shortened");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_pack_turns_its_plugins_on_and_leaves_the_rest() {
+        let paths = scratch("pack");
+        let mut view = View::default();
+        tab::set_plugin(&paths, "bold-text", true).unwrap();
+        assert_eq!(act(&paths, &Action::AddPack("privacy".into()), true, &mut view).unwrap(), None);
+        let config = Config::load(&paths);
+        let privacy = PACKS.iter().find(|pack| pack.id == "privacy").unwrap();
+        assert!(privacy.plugins.iter().all(|id| config.enabled(id)));
+        assert!(config.enabled("bold-text"), "what was on stays on");
+        assert!(crate::snapshot::list(&paths).iter().any(|snapshot| snapshot.kind == "pack"), "a snapshot to go back to");
+        let page = build(&paths, "plugins", &Catalog::new(), "0.1.0", &view);
+        let section = page.section("Profiles").unwrap();
+        assert!(section.items.iter().any(|item| matches!(item, Item::Button { label, .. } if label == "Privacy pack, all on")));
+        assert_eq!(act(&paths, &Action::AddPack("nope".into()), true, &mut view).unwrap(), None);
         _ = fs::remove_dir_all(&paths.root);
     }
 

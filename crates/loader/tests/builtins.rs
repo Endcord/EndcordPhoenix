@@ -957,3 +957,16 @@ fn turkish_pages_leave_nothing_in_english() {
     _ = std::fs::remove_dir_all(&root);
     assert!(left.is_empty(), "{} lines are still in English", left.len());
 }
+
+/// Each starter pack names built-ins that exist, and none that carries a warning
+#[test]
+fn starter_packs_hold_real_plugins_and_nothing_risky() {
+    let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
+    for pack in endcord_common::page::PACKS {
+        for id in pack.plugins {
+            let builtin = BUILTIN.iter().find(|builtin| builtin.id == *id).unwrap_or_else(|| panic!("{} pack: {id} isn't built in", pack.name));
+            let info = engine.load(&format!("{}-{id}", pack.id), builtin.source).unwrap();
+            assert!(info.warning.is_none(), "{} pack: {id} carries a warning", pack.name);
+        }
+    }
+}
