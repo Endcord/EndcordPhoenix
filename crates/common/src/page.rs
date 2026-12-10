@@ -1743,7 +1743,9 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         counts.push(count("New", fresh, Filter::New));
     }
     counts.push(Button { label: format!("Total {total}"), action: Action::Filter(Filter::All), primary: false });
-    let header = Header { title: "Plugins".into(), subtitle: String::new(), status: None, buttons: Vec::new(), filters: counts };
+    // A fresh install has everything off: point at a start, as Electron Endcord's welcome does
+    let status = (enabled == 0).then(|| line("Nothing is on yet. Start with a pack under Profiles, or pick your own", Tone::Muted));
+    let header = Header { title: "Plugins".into(), subtitle: String::new(), status, buttons: Vec::new(), filters: counts };
 
     let mut shows = vec![Filter::All, Filter::Enabled, Filter::Disabled, Filter::New];
     if yours {

@@ -251,6 +251,7 @@ pub(crate) const EXACT: &[(&str, &str)] = &[
     ("None", "Yok"),
     ("Not checked yet", "Henüz denetlenmedi"),
     ("Not set", "Ayarlanmadı"),
+    ("Nothing is on yet. Start with a pack under Profiles, or pick your own", "Henüz hiçbir şey açık değil. Profiller altındaki bir paketle başla ya da kendin seç"),
     ("Notifications", "Bildirimler"),
     ("Notifications for mentions, DMs and friends' messages", "Bahsetmeler, DM'ler ve arkadaşlarının mesajları için bildirimler"),
     ("Notifies you when a friend, group chat, or server removes you", "Bir arkadaş, grup sohbeti ya da sunucu seni çıkarınca bildirir"),
