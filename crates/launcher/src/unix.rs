@@ -42,15 +42,25 @@ pub fn spawn(preload: &Preload) -> Result<Child, Error> {
     command.spawn().map_err(|error| Error::Start(error.to_string()))
 }
 
-/// Processes running `exe`, found through `/proc` on Linux. Elsewhere there's no cheap way to ask, so none are found.
+/// Processes running `exe`: through `/proc` on Linux, and `ps` where there is no `/proc` (macOS)
 pub fn running(exe: &Path) -> Vec<u32> {
     let Ok(wanted) = exe.canonicalize() else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-            (std::fs::read_link(entry.path().join("exe")).ok()? == wanted).then_some(pid)
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        return entries
+            .flatten()
+            .filter_map(|entry| {
+                let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+                (std::fs::read_link(entry.path().join("exe")).ok()? == wanted).then_some(pid)
+            })
+            .collect();
+    }
+    // `comm` is the full path of the executable on macOS
+    let Ok(output) = Command::new("ps").args(["-axo", "pid=,comm="]).output() else { return Vec::new() };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, command) = line.trim_start().split_once(' ')?;
+            (Path::new(command.trim()) == wanted).then(|| pid.parse().ok()).flatten()
         })
         .collect()
 }
