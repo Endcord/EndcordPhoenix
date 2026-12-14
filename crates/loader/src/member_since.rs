@@ -55,6 +55,23 @@ fn locate(image: &Image<'_>, fingerprint: &str, paths: &Paths) -> Result<Functio
 /// # Safety
 /// `image` is Discord's live module, and this runs in init, before Discord's main thread does.
 pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    // SAFETY: forwarded from `install`.
+    unsafe { install_at(image, fingerprint, paths, log, None, hooks, statuses) };
+}
+
+/// Like [`install`], patching at `base + rva` when `base` is `Some`.
+///
+/// # Safety
+/// See [`install`] and [`crate::live_code`].
+pub unsafe fn install_at(
+    image: &Image<'_>,
+    fingerprint: &str,
+    paths: &Paths,
+    log: &Arc<Log>,
+    base: Option<usize>,
+    hooks: &mut Vec<Hook>,
+    statuses: &mut Vec<HookStatus>,
+) {
     if guard::held_back(Feature::MemberSince, "profile.member_since", statuses) {
         return;
     }
@@ -67,7 +84,8 @@ pub unsafe fn install(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: 
             return;
         }
     };
-    let Some(code) = image.read(function.begin, (function.end - function.begin) as usize) else { return };
+    // SAFETY: forwarded from `install_at`.
+    let Some(code) = (unsafe { crate::live_code(image, base, function.begin, function.end) }) else { return };
     // SAFETY: the bounds come from the exception table, so `code` is the whole function, and no thread runs it yet.
     match unsafe { Hook::install(code, format_detour as *const () as usize) } {
         Ok(hook) => {

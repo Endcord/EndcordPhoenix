@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use endcord_common::{HookStatus, Paths, write_atomic};
 use endcord_hook::Hook;
 use endcord_runtime::Outcome;
-use endcord_sigscan::{Function, Image};
+use endcord_sigscan::{Format, Function, Image};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::{Deserialize, Serialize};
 
@@ -80,32 +80,36 @@ fn text_starts(image: &Image<'_>, rva: u32, prefix: &str) -> bool {
     image.read(rva, prefix.len()).is_some_and(|bytes| bytes == prefix.as_bytes())
 }
 
-/// In a serializer: the offset of the field written under `key`. The key is loaded as `lea rdx,[key]` with its length in
-/// `r8d`, and the field's address as `lea r9,[self+offset]` just before it.
+/// In a serializer: the offset of the field written under `key`.
+/// Win64 passes `(ser, key_ptr, key_len, &field)` in `(rcx, rdx, r8d, r9)`.
+/// SysV x86-64 passes them in `(rdi, rsi, edx, rcx)`.
 fn field_offset(image: &Image<'_>, code: &[Instruction], key: &str) -> Option<u32> {
+    let sysv = image.format() != Format::Pe;
+    let (key_reg, len_reg, field_reg) = if sysv { (Register::RSI, Register::EDX, Register::RCX) } else { (Register::RDX, Register::R8D, Register::R9) };
     (0..code.len()).find_map(|at| {
         let instruction = &code[at];
         let names_key = instruction.code() == Code::Lea_r64_m
-            && instruction.op0_register() == Register::RDX
+            && instruction.op0_register() == key_reg
             && instruction.is_ip_rel_memory_operand()
             && text_starts(image, instruction.ip_rel_memory_address() as u32, key);
-        let length_follows = code[at + 1..code.len().min(at + 4)].iter().any(|instruction| {
+        let length_follows = code[at.saturating_sub(2)..code.len().min(at + 4)].iter().any(|instruction| {
             instruction.mnemonic() == Mnemonic::Mov
-                && instruction.op0_register() == Register::R8D
+                && instruction.op0_register() == len_reg
                 && instruction.op1_kind() == OpKind::Immediate32
                 && instruction.immediate32() == key.len() as u32
         });
         if !names_key || !length_follows {
             return None;
         }
-        code[at.saturating_sub(4)..at].iter().rev().find_map(|instruction| {
+        let field_lea = |instruction: &Instruction| {
             (instruction.code() == Code::Lea_r64_m
-                && instruction.op0_register() == Register::R9
+                && instruction.op0_register() == field_reg
                 && instruction.memory_index() == Register::None
                 && instruction.memory_base() != Register::RIP)
                 .then(|| instruction.memory_displacement64() as u32)
                 .filter(|&offset| offset < 0x1000)
-        })
+        };
+        code[at.saturating_sub(4)..at].iter().rev().find_map(field_lea).or_else(|| code[at + 1..code.len().min(at + 5)].iter().find_map(field_lea))
     })
 }
 
@@ -150,15 +154,19 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
         .into_iter()
         .filter(|function| !function.guessed && function.end - function.begin < 0x80)
         .filter(|function| {
-            // `lea r8,["UserProfile…"]; mov r9d,0Bh`: the struct's name as serde passes it
+            // `lea r8,["UserProfile…"]; mov r9d,0Bh` on Win64; on SysV `(rdx, ecx)` with sret or `(rsi, edx)` without
             let code = instructions(image, function);
-            code.iter().any(|instruction| {
-                instruction.code() == Code::Lea_r64_m
-                    && instruction.op0_register() == Register::R8
-                    && instruction.is_ip_rel_memory_operand()
-                    && image.read(instruction.ip_rel_memory_address() as u32, 12).is_some_and(|bytes| &bytes[..11] == b"UserProfile" && bytes[11] == b'u')
-            }) && code.iter().any(|instruction| {
-                instruction.op0_register() == Register::R9D && instruction.op1_kind() == OpKind::Immediate32 && instruction.immediate32() == 11
+            let pairs: &[(Register, Register)] =
+                if image.format() != Format::Pe { &[(Register::RDX, Register::ECX), (Register::RSI, Register::EDX)] } else { &[(Register::R8, Register::R9D)] };
+            pairs.iter().any(|&(name_reg, len_reg)| {
+                code.iter().any(|instruction| {
+                    instruction.code() == Code::Lea_r64_m
+                        && instruction.op0_register() == name_reg
+                        && instruction.is_ip_rel_memory_operand()
+                        && image.read(instruction.ip_rel_memory_address() as u32, 12).is_some_and(|bytes| &bytes[..11] == b"UserProfile" && bytes[11] == b'u')
+                }) && code.iter().any(|instruction| {
+                    instruction.op0_register() == len_reg && instruction.op1_kind() == OpKind::Immediate32 && instruction.immediate32() == 11
+                })
             })
         })
         .collect();
@@ -199,15 +207,17 @@ fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
     Some(Site { begin: function.begin, end: function.end, offset })
 }
 
-/// The media loader copies the request from `r8` to a register first (`mov R,r8`), then reads its URL as
-/// `mov rdx,[R+X]` (pointer) and `mov r8,[R+X+8]` (length), so the `String` is at `X - 8`
-fn url_offset(code: &[Instruction]) -> Option<u32> {
+/// The media loader copies the request from arg3 (`r8` on Win64, `rdx` on SysV) to a register first, then reads its
+/// URL as `(ptr, len)` at `X` and `X + 8`, so the `String` is at `X - 8`.
+fn url_offset(image: &Image<'_>, code: &[Instruction]) -> Option<u32> {
+    let sysv = image.format() != Format::Pe;
+    let arg3 = if sysv { Register::RDX } else { Register::R8 };
     let request = code.iter().take(24).find_map(|instruction| {
         (instruction.mnemonic() == Mnemonic::Mov
             && instruction.op_count() == 2
             && instruction.op0_kind() == OpKind::Register
             && instruction.op1_kind() == OpKind::Register
-            && instruction.op1_register() == Register::R8)
+            && instruction.op1_register() == arg3)
             .then(|| instruction.op0_register())
     })?;
     let loads = |instruction: &Instruction, register: Register| {
@@ -218,11 +228,13 @@ fn url_offset(code: &[Instruction]) -> Option<u32> {
             && instruction.memory_base() == request
             && instruction.memory_index() == Register::None
     };
+    let pairs: &[(Register, Register)] =
+        if sysv { &[(Register::RSI, Register::RDX), (Register::RDI, Register::RSI)] } else { &[(Register::RDX, Register::R8)] };
     code.iter().take(64).collect::<Vec<_>>().windows(2).find_map(|pair| {
         let (pointer, length) = (pair[0], pair[1]);
         let at = pointer.memory_displacement64();
-        (loads(pointer, Register::RDX) && loads(length, Register::R8) && length.memory_displacement64() == at + 8 && (8..0x400).contains(&at))
-            .then(|| at as u32 - 8)
+        let matched = pairs.iter().any(|&(p, l)| loads(pointer, p) && loads(length, l));
+        (matched && length.memory_displacement64() == at + 8 && (8..0x400).contains(&at)).then(|| at as u32 - 8)
     })
 }
 
@@ -248,7 +260,7 @@ fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
     found.sort();
     found.dedup();
     let [loader] = found[..] else { return None };
-    let offset = url_offset(&instructions(image, &loader))?;
+    let offset = url_offset(image, &instructions(image, &loader))?;
     Some(Site { begin: loader.begin, end: loader.end, offset })
 }
 
@@ -298,8 +310,25 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites 
 /// A miss is logged and listed in the status, never fatal.
 ///
 /// # Safety
-/// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
+/// `index` is over Discord's live module (or file image with `base`), and this runs before Discord's main thread runs.
 pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    // SAFETY: forwarded from `install`.
+    unsafe { install_at(index, fingerprint, paths, log, None, hooks, statuses) };
+}
+
+/// Like [`install`], patching at `base + rva` when `base` is `Some` (Unix file scan + mapped ELF base).
+///
+/// # Safety
+/// See [`install`] and [`crate::live_code`].
+pub unsafe fn install_at(
+    index: &LazyIndex<'_, '_>,
+    fingerprint: &str,
+    paths: &Paths,
+    log: &Arc<Log>,
+    base: Option<usize>,
+    hooks: &mut Vec<Hook>,
+    statuses: &mut Vec<HookStatus>,
+) {
     let image = index.image();
     let started = Instant::now();
     let sites = locate(index, fingerprint, paths);
@@ -322,7 +351,8 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
             continue;
         };
         let checked = image.function_containing(site.begin).filter(|function| function.begin == site.begin && function.end == site.end && !function.guessed);
-        let Some(code) = checked.and_then(|function| image.read(function.begin, (function.end - function.begin) as usize)) else {
+        // SAFETY: forwarded from `install_at`.
+        let Some(code) = checked.and_then(|function| unsafe { crate::live_code(image, base, function.begin, function.end) }) else {
             statuses.push(HookStatus { name: name.into(), active: false, problem: Some("the exception table disagrees".into()) });
             continue;
         };
@@ -354,12 +384,12 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
 unsafe fn read_string<'a>(at: usize) -> Option<&'a str> {
     // SAFETY: `readable` only queries memory, and each read comes after it vouches for exactly those bytes.
     unsafe {
-        if !crate::settings::readable(at, 24) {
+        if !crate::readable(at, 24) {
             return None;
         }
         let pointer = std::ptr::read_unaligned((at + 8) as *const usize);
         let length = std::ptr::read_unaligned((at + 16) as *const usize);
-        if length == 0 || length > MOST || !crate::settings::readable(pointer, length) {
+        if length == 0 || length > MOST || !crate::readable(pointer, length) {
             return None;
         }
         std::str::from_utf8(std::slice::from_raw_parts(pointer as *const u8, length)).ok()
@@ -454,7 +484,7 @@ unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: 
     let wanted = std::panic::catch_unwind(|| {
         // SAFETY: reads the three flags of the state Discord passed, only once `readable` vouches for them.
         let [mute, deaf, video] = unsafe {
-            if !crate::settings::readable(mute_at, 3) {
+            if !crate::readable(mute_at, 3) {
                 return None;
             }
             std::ptr::read_unaligned(mute_at as *const [u8; 3])
@@ -518,7 +548,7 @@ unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usi
     let replacement = std::panic::catch_unwind(|| {
         // SAFETY: the bytes Discord passed for this call, viewed only once `readable` vouches for all of them.
         let body = unsafe {
-            if bytes == 0 || length == 0 || length > MOST || !crate::settings::readable(bytes, length) {
+            if bytes == 0 || length == 0 || length > MOST || !crate::readable(bytes, length) {
                 return None;
             }
             std::slice::from_raw_parts(bytes as *const u8, length)

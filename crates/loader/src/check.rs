@@ -8,7 +8,7 @@ use endcord_sigscan::{Function, Image, Manifest};
 use serde::Serialize;
 
 use crate::scan::{LazyIndex, MANIFEST};
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 use crate::{actions, member_since, serde_hooks, typing};
 use crate::{native_map, settings_map};
 
@@ -87,13 +87,13 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
         if missing.is_empty() { Ok(format!("all {} found", numbers.len())) } else { Err(format!("gone: {}", missing.join(", "))) }
     }));
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     hooked_sites(image, &index, &mut checks);
     checks
 }
 
-/// What only the Windows loader hooks, beyond the manifest
-#[cfg(windows)]
+/// What the loader hooks beyond the manifest
+#[cfg(any(windows, unix))]
 fn hooked_sites(image: &Image<'_>, index: &LazyIndex<'_, '_>, checks: &mut Vec<Check>) {
     let sites = serde_hooks::derive(index);
     for (name, feature, site) in [

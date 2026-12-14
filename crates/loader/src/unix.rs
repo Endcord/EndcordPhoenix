@@ -123,8 +123,8 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
 
     let mut status = running::starting_status(SystemTime::now());
     let mut problems = Vec::new();
-    let gateway_fn = match report(&log, &mut status) {
-        Ok(found) => found,
+    let scanned = match report(&log, &mut status) {
+        Ok(found) => Some(found),
         Err(problem) => {
             log.error(&problem);
             problems.push(problem);
@@ -140,10 +140,10 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
 
     let report_only = environment().is_some_and(|env| env.iter().any(|(k, v)| k == "ENDCORD_REPORT_ONLY" && !v.is_empty()));
     let hooked = if !report_only
-        && let Some(function) = gateway_fn
+        && let Some((bytes, fingerprint, Some(function))) = scanned
         && engine.is_ok()
     {
-        install_gateway_hook(&log, function, &mut status)
+        install_linux_hooks(&paths, &log, &bytes, &fingerprint, function, &mut status)
     } else {
         false
     };
@@ -169,11 +169,11 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
 const CHORES: Chores = Chores { start: || {}, config: |_| {}, tick: || {} };
 
 /// Runs the lookups `endcord-check` runs against Discord's executable on disk, into the status.
-/// Returns `gateway.frame` when resolved with exact bounds.
-fn report(log: &Log, status: &mut Status) -> Result<Option<Function>, String> {
+/// Returns the executable bytes, fingerprint, and `gateway.frame` when resolved with exact bounds.
+fn report(log: &Log, status: &mut Status) -> Result<(Vec<u8>, String, Option<Function>), String> {
     let (path, bytes) = executable()?;
     let fingerprint = scan::file_fingerprint(&bytes);
-    status.discord = DiscordBuild { path: path.display().to_string(), fingerprint };
+    status.discord = DiscordBuild { path: path.display().to_string(), fingerprint: fingerprint.clone() };
     let image = Image::parse(&bytes, Layout::File).map_err(|error| format!("Discord's executable doesn't parse: {error}"))?;
     let started = Instant::now();
     let checks = check::run(&image);
@@ -203,51 +203,68 @@ fn report(log: &Log, status: &mut Status) -> Result<Option<Function>, String> {
             }
         })
         .collect();
-    Ok(gateway_fn)
+    Ok((bytes, fingerprint, gateway_fn))
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-fn install_gateway_hook(_log: &Log, _function: Function, _status: &mut Status) -> bool {
+fn install_linux_hooks(_paths: &Paths, _log: &Arc<Log>, _bytes: &[u8], _fingerprint: &str, _gateway_fn: Function, _status: &mut Status) -> bool {
     false
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn install_gateway_hook(log: &Log, function: Function, status: &mut Status) -> bool {
-    if guard::held_back(Feature::Gateway, "gateway.frame", &mut status.hooks) {
-        return false;
-    }
+fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint: &str, gateway_fn: Function, status: &mut Status) -> bool {
     let Some(base) = main_image_base() else {
         log.warn("gateway.frame: couldn't find main executable base address");
         status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some("couldn't find image base".into()) });
         return false;
     };
-    let address = base.wrapping_add(function.begin as usize);
-    let len = (function.end - function.begin) as usize;
-    if !readable(address, len) {
-        log.warn(&format!("gateway.frame: {address:#x} ({len} bytes) isn't readable"));
-        status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some("target code isn't readable".into()) });
-        return false;
-    }
-    // SAFETY: `address..address+len` is a verified readable function in the main executable, which stays mapped for the
-    // process lifetime, and `on_frame` matches the measured Linux SysV x86-64 signature.
-    let code = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
-    // SAFETY: `code` is a whole function from `.eh_frame`, and `on_frame` has the handler's signature.
-    match unsafe { Hook::install(code, on_frame as *const () as usize) } {
-        Ok(hook) => {
-            FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
-            guard::trampoline(hook.original(), Feature::Gateway);
-            log.info(&format!("hooked gateway.frame at {:#x} (trampoline {:#x})", hook.target(), hook.original()));
-            status.hooks.push(HookStatus { name: "gateway.frame".into(), active: true, problem: None });
-            // Keep the trampoline mapped for the process lifetime
-            std::mem::forget(hook);
-            true
+    let mut hooks: Vec<Hook> = Vec::new();
+    let mut any_hook = false;
+    if !guard::held_back(Feature::Gateway, "gateway.frame", &mut status.hooks) {
+        let address = base.wrapping_add(gateway_fn.begin as usize);
+        let len = (gateway_fn.end - gateway_fn.begin) as usize;
+        if readable(address, len) {
+            // SAFETY: `address..address+len` is a verified readable function in the main executable, which stays mapped
+            // for the process lifetime, and `on_frame` matches the measured Linux SysV x86-64 signature.
+            let code = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
+            // SAFETY: `code` is a whole function from `.eh_frame`, and `on_frame` has the handler's signature.
+            match unsafe { Hook::install(code, on_frame as *const () as usize) } {
+                Ok(hook) => {
+                    FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
+                    guard::trampoline(hook.original(), Feature::Gateway);
+                    log.info(&format!("hooked gateway.frame at {:#x} (trampoline {:#x})", hook.target(), hook.original()));
+                    status.hooks.push(HookStatus { name: "gateway.frame".into(), active: true, problem: None });
+                    hooks.push(hook);
+                    any_hook = true;
+                }
+                Err(error) => {
+                    log.error(&format!("gateway.frame hook failed: {error}"));
+                    status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some(error.to_string()) });
+                }
+            }
+        } else {
+            log.warn(&format!("gateway.frame: {address:#x} ({len} bytes) isn't readable"));
+            status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some("target code isn't readable".into()) });
         }
-        Err(error) => {
-            log.error(&format!("gateway.frame hook failed: {error}"));
-            status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some(error.to_string()) });
-            false
+    }
+
+    if let Ok(image) = Image::parse(bytes, Layout::File) {
+        let index = scan::LazyIndex::new(&image);
+        // SAFETY: `base` is the live main executable's mapped base from `dl_iterate_phdr`, and each installer verifies
+        // function bounds and readable memory before patching.
+        unsafe {
+            crate::serde_hooks::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
+            crate::actions::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
+            crate::typing::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
+            crate::member_since::install_at(&image, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
         }
     }
+    if !hooks.is_empty() {
+        any_hook = true;
+        // Keep trampolines mapped for the process lifetime
+        std::mem::forget(hooks);
+    }
+    any_hook
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -270,8 +287,8 @@ type FrameHandler = unsafe extern "C-unwind" fn(usize, usize, *const FrameBytes,
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LARGEST_FRAME: usize = 256 << 20;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn readable(address: usize, len: usize) -> bool {
+#[cfg(unix)]
+pub(crate) fn readable(address: usize, len: usize) -> bool {
     const MS_ASYNC: c_int = 1;
     unsafe extern "C" {
         fn msync(addr: *mut c_void, length: usize, flags: c_int) -> c_int;

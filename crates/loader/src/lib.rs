@@ -23,9 +23,9 @@ pub mod shape;
 #[cfg(all(windows, gate))]
 mod gate;
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod actions;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod cached;
 pub mod gif;
 #[cfg(windows)]
@@ -34,17 +34,17 @@ mod native_page;
 mod notify;
 #[cfg(windows)]
 mod pets;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod serde_hooks;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod images;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod member_since;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod sound;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub mod typing;
 #[cfg(windows)]
 mod window;
@@ -57,3 +57,33 @@ mod unix;
 
 #[cfg(windows)]
 pub use windows::endcord_init;
+
+#[cfg(windows)]
+pub(crate) fn readable(address: usize, len: usize) -> bool {
+    settings::readable(address, len)
+}
+
+#[cfg(unix)]
+pub(crate) fn readable(address: usize, len: usize) -> bool {
+    unix::readable(address, len)
+}
+
+/// Live code slice for hooking `begin..end`: on Windows `image` is mapped, on Unix `base` is the mapped ELF base.
+///
+/// # Safety
+/// When `base` is `Some`, it must be the live main executable's mapped image base.
+#[cfg(any(windows, unix))]
+pub(crate) unsafe fn live_code<'a>(image: &'a endcord_sigscan::Image<'_>, base: Option<usize>, begin: u32, end: u32) -> Option<&'a [u8]> {
+    let len = end.checked_sub(begin)? as usize;
+    match base {
+        None => image.read(begin, len),
+        Some(base) => {
+            let addr = base.checked_add(begin as usize)?;
+            if !readable(addr, len) {
+                return None;
+            }
+            // SAFETY: caller guarantees `base` is the live main executable, and `addr..addr+len` is mapped and readable.
+            Some(unsafe { std::slice::from_raw_parts(addr as *const u8, len) })
+        }
+    }
+}

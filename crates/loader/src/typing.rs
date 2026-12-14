@@ -53,6 +53,23 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Result
 /// # Safety
 /// `index` is over Discord's live module, and this runs in init, before Discord's main thread runs.
 pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    // SAFETY: forwarded from `install`.
+    unsafe { install_at(index, fingerprint, paths, log, None, hooks, statuses) };
+}
+
+/// Like [`install`], patching at `base + rva` when `base` is `Some`.
+///
+/// # Safety
+/// See [`install`] and [`crate::live_code`].
+pub unsafe fn install_at(
+    index: &LazyIndex<'_, '_>,
+    fingerprint: &str,
+    paths: &Paths,
+    log: &Arc<Log>,
+    base: Option<usize>,
+    hooks: &mut Vec<Hook>,
+    statuses: &mut Vec<HookStatus>,
+) {
     if guard::held_back(Feature::Typing, "client.typing", statuses) {
         return;
     }
@@ -66,7 +83,8 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
             return;
         }
     };
-    let Some(code) = image.read(function.begin, (function.end - function.begin) as usize) else { return };
+    // SAFETY: forwarded from `install_at`.
+    let Some(code) = (unsafe { crate::live_code(image, base, function.begin, function.end) }) else { return };
     // SAFETY: the bounds come from the exception table, so `code` is the whole function, and no thread runs it yet.
     match unsafe { Hook::install(code, typing_detour as *const () as usize) } {
         Ok(hook) => {

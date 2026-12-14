@@ -158,9 +158,9 @@ impl Host for PhoenixHost {
     }
 
     fn current_channel(&self) -> Option<String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         return crate::serde_hooks::last_channel().map(|channel| channel.to_string());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, unix)))]
         None
     }
 
@@ -199,9 +199,9 @@ impl Host for PhoenixHost {
     }
 
     fn image(&self, plugin: &str, url: &str) -> Option<String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         return crate::images::add(plugin, url);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, unix)))]
         {
             _ = (plugin, url);
             None
@@ -209,9 +209,9 @@ impl Host for PhoenixHost {
     }
 
     fn unimage(&self, plugin: &str) {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         crate::images::release(plugin);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, unix)))]
         let _ = plugin;
     }
 
