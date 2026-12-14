@@ -13,14 +13,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use crate::guard::Feature;
-use endcord_common::{DiscordBuild, HookStatus, LOADER_FILE, LocatorStatus, PRELOAD, Paths, REPORT_ONLY, Status};
+use endcord_common::{DiscordBuild, HookStatus, LOADER_FILE, PRELOAD, Paths, REPORT_ONLY, Status};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use endcord_hook::Hook;
 use endcord_sigscan::{Function, Image, Layout};
 
 use crate::log::{Log, unix_millis};
 use crate::running::{self, Chores};
-use crate::{check, gateway, guard, scan};
+use crate::{gateway, guard, scan};
 
 const NOT_MEASURED: &str = "report only: hooks aren't measured on this platform yet";
 
@@ -123,8 +123,9 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
 
     let mut status = running::starting_status(SystemTime::now());
     let mut problems = Vec::new();
-    let scanned = match report(&log, &mut status) {
-        Ok(found) => Some(found),
+    let report_only = environment().is_some_and(|env| env.iter().any(|(k, v)| k == "ENDCORD_REPORT_ONLY" && !v.is_empty()));
+    let loaded = match load_executable(&log, &paths, &mut status) {
+        Ok(loaded) => Some(loaded),
         Err(problem) => {
             log.error(&problem);
             problems.push(problem);
@@ -138,12 +139,11 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
         problems.push(problem);
     }
 
-    let report_only = environment().is_some_and(|env| env.iter().any(|(k, v)| k == "ENDCORD_REPORT_ONLY" && !v.is_empty()));
     let hooked = if !report_only
-        && let Some((bytes, fingerprint, Some(function))) = scanned
+        && let Some((bytes, fingerprint, Some(gateway_fn))) = loaded
         && engine.is_ok()
     {
-        install_linux_hooks(&paths, &log, &bytes, &fingerprint, function, &mut status)
+        install_linux_hooks(&paths, &log, &bytes, &fingerprint, gateway_fn, &mut status)
     } else {
         false
     };
@@ -168,41 +168,27 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
 /// Nothing to keep up: no window, no UI hooks yet
 const CHORES: Chores = Chores { start: || {}, config: |_| {}, tick: || {} };
 
-/// Runs the lookups `endcord-check` runs against Discord's executable on disk, into the status.
-/// Returns the executable bytes, fingerprint, and `gateway.frame` when resolved with exact bounds.
-fn report(log: &Log, status: &mut Status) -> Result<(Vec<u8>, String, Option<Function>), String> {
+/// Reads Discord's executable and resolves the manifest (cached per build fingerprint so repeat starts take milliseconds).
+fn load_executable(log: &Log, paths: &Paths, status: &mut Status) -> Result<(Vec<u8>, String, Option<Function>), String> {
     let (path, bytes) = executable()?;
     let fingerprint = scan::file_fingerprint(&bytes);
     status.discord = DiscordBuild { path: path.display().to_string(), fingerprint: fingerprint.clone() };
     let image = Image::parse(&bytes, Layout::File).map_err(|error| format!("Discord's executable doesn't parse: {error}"))?;
     let started = Instant::now();
-    let checks = check::run(&image);
+    let located = match scan::locate(&image, &paths.cache(), &fingerprint) {
+        Ok(located) | Err(located) => located,
+    };
     status.scan_ms = started.elapsed().as_millis() as u64;
-    let found = checks.iter().filter(|check| check.ok()).count();
-    log.info(&format!("{found} of {} lookups found something in {} ms", checks.len(), status.scan_ms));
-    let mut gateway_fn = None;
-    if let Ok(manifest) = endcord_sigscan::Manifest::parse(scan::MANIFEST) {
-        let index = scan::LazyIndex::new(&image);
-        let (xrefs, table) = index.get();
-        for resolved in manifest.resolve(&image, xrefs, table) {
-            if resolved.name == "gateway.frame"
-                && let Some(function) = resolved.outcome.found()
-                && !function.guessed
-            {
-                gateway_fn = Some(function);
-            }
-        }
-    }
-    status.locators = checks
-        .into_iter()
-        .map(|check| match check.result {
-            Ok(found) => LocatorStatus { name: check.name, found: Some(found), problem: None },
-            Err(problem) => {
-                log.warn(&format!("{}: {problem}", check.name));
-                LocatorStatus { name: check.name, found: None, problem: Some(problem) }
-            }
-        })
-        .collect();
+    status.from_cache = located.from_cache;
+    let gateway_fn = located.functions.iter().find(|(name, _)| name == "gateway.frame").map(|(_, function)| *function).filter(|function| !function.guessed);
+    status.locators = located.statuses;
+    log.info(&format!(
+        "located {} of {} manifest entries in {} ms{}",
+        located.functions.len(),
+        status.locators.len(),
+        status.scan_ms,
+        if located.from_cache { " (cached)" } else { "" }
+    ));
     Ok((bytes, fingerprint, gateway_fn))
 }
 
