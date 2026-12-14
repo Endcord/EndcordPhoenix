@@ -496,7 +496,16 @@ fn handle_desktop_install(paths: &endcord_common::Paths, install: bool) -> ExitC
         eprintln!("HOME isn't set");
         return ExitCode::from(1);
     };
-    let apps = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("applications");
+    let apps = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("applications");
+    let autostart = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"))
+        .join("autostart/endcord-phoenix.desktop");
     let desktop = apps.join("endcord-phoenix.desktop");
     if !install {
         match std::fs::remove_file(&desktop) {
@@ -507,6 +516,7 @@ fn handle_desktop_install(paths: &endcord_common::Paths, install: bool) -> ExitC
                 return ExitCode::from(1);
             }
         }
+        _ = std::fs::remove_file(&autostart);
         _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
         return ExitCode::SUCCESS;
     }
@@ -552,10 +562,26 @@ fn handle_desktop_install(paths: &endcord_common::Paths, install: bool) -> ExitC
     .find(|p| p.is_file())
     .map(|p| p.display().to_string())
     .unwrap_or_else(|| "discord".to_owned());
+    let escape_exec = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '"' | '`' | '$' | '\\' => {
+                    out.push('\\');
+                    out.push(ch);
+                }
+                '%' => out.push_str("%%"),
+                _ => out.push(ch),
+            }
+        }
+        out
+    };
     let launcher = bin_dir.join("endcord-launch");
+    let default_root = endcord_common::Paths::discover().root;
+    let home_arg = if paths.root != default_root { format!(" --home \"{}\"", escape_exec(&paths.root.to_string_lossy())) } else { String::new() };
     let entry = format!(
-        "[Desktop Entry]\nName=Discord Phoenix (Endcord)\nComment=Discord Phoenix with Endcord\nExec=\"{}\" --restart\nIcon={icon}\nType=Application\nCategories=Network;InstantMessaging;\nStartupWMClass=discord\n",
-        launcher.display()
+        "[Desktop Entry]\nName=Discord Phoenix (Endcord)\nComment=Discord Phoenix with Endcord\nExec=\"{}\"{home_arg} --restart\nIcon={icon}\nType=Application\nCategories=Network;InstantMessaging;\nStartupWMClass=discord\n",
+        escape_exec(&launcher.to_string_lossy())
     );
     if let Err(error) = std::fs::create_dir_all(&apps).and_then(|()| std::fs::write(&desktop, entry)) {
         eprintln!("couldn't write {}: {error}", desktop.display());

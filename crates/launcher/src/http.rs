@@ -128,20 +128,43 @@ fn request(url: &str, accept: Option<&str>, limit: usize, timeout: Duration) -> 
 
 #[cfg(not(windows))]
 fn request(url: &str, accept: Option<&str>, limit: usize, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
     let mut command = std::process::Command::new("curl");
     command.args(["--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--user-agent", USER_AGENT]);
     command.arg("--max-time").arg(timeout.as_secs().to_string()).arg("--max-filesize").arg(limit.to_string());
     if let Some(accept) = accept {
         command.arg("--header").arg(format!("Accept: {accept}"));
     }
-    let output = command.args(["--write-out", "\n%{http_code}"]).arg(url).output().map_err(|error| format!("couldn't run curl: {error}"))?;
+    let mut child = command
+        .args(["--write-out", "\n%{http_code}"])
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("couldn't run curl: {error}"))?;
+    let mut body = Vec::new();
+    // Bound chunked responses too: `curl --max-filesize` only checks Content-Length.
+    let cap = limit.saturating_add(32);
+    if let Some(stdout) = child.stdout.take() {
+        stdout.take(cap as u64 + 1).read_to_end(&mut body).map_err(|error| format!("couldn't read curl output: {error}"))?;
+    }
+    if body.len() > cap {
+        _ = child.kill();
+        _ = child.wait();
+        return Err(format!("the answer is larger than {} MB", limit >> 20));
+    }
+    let output = child.wait_with_output().map_err(|error| format!("couldn't wait on curl: {error}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let mut body = output.stdout;
     let split = body.iter().rposition(|&byte| byte == b'\n').ok_or("curl gave no status")?;
     let status = std::str::from_utf8(&body[split + 1..]).ok().and_then(|code| code.trim().parse().ok()).ok_or("curl gave no status")?;
     body.truncate(split);
+    if body.len() > limit {
+        return Err(format!("the answer is larger than {} MB", limit >> 20));
+    }
     Ok((status, body))
 }
 

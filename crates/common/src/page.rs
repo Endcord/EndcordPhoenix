@@ -1561,11 +1561,12 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
 
     let mut general = Section::new("General");
     #[cfg(windows)]
-    let (login_label, min_desc) = ("Start with Windows", "Starts in the taskbar when opened with Windows");
+    {
+        general.switch(Action::StartOnLogin, "Start with Windows", "Opens Discord with Endcord when you sign in", config.start_on_login);
+        general.switch(Action::StartMinimized, "Start minimized", "Starts in the taskbar when opened with Windows", config.start_minimized);
+    }
     #[cfg(not(windows))]
-    let (login_label, min_desc) = ("Start on login", "Starts minimized when opened on login");
-    general.switch(Action::StartOnLogin, login_label, "Opens Discord with Endcord when you sign in", config.start_on_login);
-    general.switch(Action::StartMinimized, "Start minimized", min_desc, config.start_minimized);
+    general.switch(Action::StartOnLogin, "Start on login", "Opens Discord with Endcord when you sign in", config.start_on_login);
     let locations = SettingsLocation::ALL
         .iter()
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
@@ -1589,6 +1590,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
 
     let mut developer = Section::new("Developer");
     developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
+    #[cfg(windows)]
     developer.switch(Action::CrashProbe, "Crash probe", "Logs where Discord crashes. Takes effect after a relaunch.", config.crash_probe);
     developer.button("Log", "Endcord's log, including plugin messages", button("Open", Action::Open(Place::Log)));
     developer.button("Reload plugins", "Reads every plugin file again", button("Reload", Action::Reload));

@@ -108,18 +108,22 @@ pub fn phoenix_exe() -> Option<PathBuf> {
         ];
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
-            // Official Discord Canary / PTB / Stable Phoenix installs under ~/.config/<channel>/phoenix-<ver>/bin/discord-phoenix
+            let config_root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|path| path.is_absolute()).unwrap_or_else(|| home.join(".config"));
+            // Official Discord Canary / PTB / Stable Phoenix installs under $XDG_CONFIG_HOME/<channel>/phoenix-<ver>/bin/discord-phoenix
             for channel in ["discordcanary", "discordptb", "discord"] {
-                if let Ok(entries) = std::fs::read_dir(home.join(".config").join(channel)) {
-                    let mut versions: Vec<PathBuf> = entries
+                if let Ok(entries) = std::fs::read_dir(config_root.join(channel)) {
+                    let mut versions: Vec<(Option<endcord_common::update::Version>, String, PathBuf)> = entries
                         .flatten()
-                        .map(|entry| entry.path())
-                        .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("phoenix-")))
-                        .map(|dir| dir.join("bin/discord-phoenix"))
-                        .filter(|exe| exe.is_file())
+                        .filter_map(|entry| {
+                            let dir = entry.path();
+                            let name = dir.file_name()?.to_str()?.to_owned();
+                            let parsed = endcord_common::update::Version::parse(name.strip_prefix("phoenix-")?);
+                            let exe = dir.join("bin/discord-phoenix");
+                            exe.is_file().then_some((parsed, name, exe))
+                        })
                         .collect();
-                    versions.sort();
-                    if let Some(newest) = versions.pop() {
+                    versions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                    if let Some((_, _, newest)) = versions.pop() {
                         return Some(newest);
                     }
                 }

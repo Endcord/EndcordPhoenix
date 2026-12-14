@@ -409,23 +409,35 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
     Ok(Some(staged.version))
 }
 
-/// Copies `files` from `from` into `install`. A file in use is renamed to `<name>.old` first, which Windows and Unix
-/// both allow for a running program.
+/// Copies `files` from `from` into `install`. On Unix, each file is copied to a sibling temp path and atomically
+/// renamed into place so a running process's mmap'd shared library is never overwritten in place. On Windows, a file
+/// in use is renamed to `<name>.old` first.
 fn put_in_place(from: &Path, install: &Path, files: &[String]) -> io::Result<()> {
     for file in files {
         let source = from.join(file);
         let to = install.join(file);
-        if to.exists() && fs::copy(&source, &to).is_ok() {
+        #[cfg(unix)]
+        {
+            let tmp = install.join(format!("{file}.new"));
+            _ = fs::remove_file(&tmp);
+            fs::copy(&source, &tmp)?;
+            make_executable(&tmp);
+            fs::rename(&tmp, &to)?;
+        }
+        #[cfg(not(unix))]
+        {
+            if to.exists() && fs::copy(&source, &to).is_ok() {
+                make_executable(&to);
+                continue;
+            }
+            if to.exists() {
+                let aside = install.join(format!("{file}.old"));
+                _ = fs::remove_file(&aside);
+                fs::rename(&to, &aside)?;
+            }
+            fs::copy(&source, &to)?;
             make_executable(&to);
-            continue;
         }
-        if to.exists() {
-            let aside = install.join(format!("{file}.old"));
-            _ = fs::remove_file(&aside);
-            fs::rename(&to, &aside)?;
-        }
-        fs::copy(&source, &to)?;
-        make_executable(&to);
     }
     Ok(())
 }

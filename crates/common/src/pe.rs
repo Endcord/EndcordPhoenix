@@ -107,8 +107,9 @@ fn check_elf(bytes: &[u8], shared: bool) -> Result<(), String> {
     }
     let kind = u16_at(bytes, 16).ok_or("its ELF header is cut off")?;
     let machine = u16_at(bytes, 18).ok_or("its ELF header is cut off")?;
-    if !matches!(machine, EM_X86_64 | EM_AARCH64) {
-        return Err(format!("it's built for ELF machine {machine:#06x}, not x86-64 or AArch64"));
+    let expected_machine = if cfg!(target_arch = "aarch64") { EM_AARCH64 } else { EM_X86_64 };
+    if machine != expected_machine {
+        return Err(format!("it's built for ELF machine {machine:#06x}, not {expected_machine:#06x}"));
     }
     if shared && kind != ET_DYN {
         return Err("it isn't a shared library".into());
@@ -122,26 +123,30 @@ fn check_elf(bytes: &[u8], shared: bool) -> Result<(), String> {
     let phnum = usize::from(u16_at(bytes, 56).ok_or("its ELF header is cut off")?);
     let shentsize = usize::from(u16_at(bytes, 58).ok_or("its ELF header is cut off")?);
     let shnum = usize::from(u16_at(bytes, 60).ok_or("its ELF header is cut off")?);
-    if phnum > 0 {
-        if phentsize < 56 {
-            return Err("its program header entry is too small".into());
-        }
-        let table_end = phnum.checked_mul(phentsize).and_then(|size| phoff.checked_add(size)).ok_or("its program header table is cut off")?;
-        if table_end > bytes.len() {
-            return Err("its program header table is cut off".into());
-        }
-        for index in 0..phnum {
-            let header = phoff + index * phentsize;
-            let offset = usize::try_from(u64_at(bytes, header + 8).ok_or("its program header table is cut off")?)
-                .map_err(|_| "a segment runs past the end of the file")?;
-            let filesz = usize::try_from(u64_at(bytes, header + 32).ok_or("its program header table is cut off")?)
-                .map_err(|_| "a segment runs past the end of the file")?;
-            if filesz > 0 && offset.checked_add(filesz).is_none_or(|end| end > bytes.len()) {
-                return Err("it's cut off: a segment runs past the end of the file".into());
-            }
+    if phnum == 0 {
+        return Err("it has no program headers".into());
+    }
+    if phentsize < 56 {
+        return Err("its program header entry is too small".into());
+    }
+    let table_end = phnum.checked_mul(phentsize).and_then(|size| phoff.checked_add(size)).ok_or("its program header table is cut off")?;
+    if table_end > bytes.len() {
+        return Err("its program header table is cut off".into());
+    }
+    for index in 0..phnum {
+        let header = phoff + index * phentsize;
+        let offset =
+            usize::try_from(u64_at(bytes, header + 8).ok_or("its program header table is cut off")?).map_err(|_| "a segment runs past the end of the file")?;
+        let filesz =
+            usize::try_from(u64_at(bytes, header + 32).ok_or("its program header table is cut off")?).map_err(|_| "a segment runs past the end of the file")?;
+        if filesz > 0 && offset.checked_add(filesz).is_none_or(|end| end > bytes.len()) {
+            return Err("it's cut off: a segment runs past the end of the file".into());
         }
     }
     if shoff > 0 && shnum > 0 {
+        if shentsize < 64 {
+            return Err("its section header entry is too small".into());
+        }
         let table_end = shnum.checked_mul(shentsize).and_then(|size| shoff.checked_add(size)).ok_or("its section header table is cut off")?;
         if table_end > bytes.len() {
             return Err("its section header table is cut off".into());
@@ -223,13 +228,17 @@ mod tests {
             bytes[64 + 32..64 + 40].copy_from_slice(&0x20u64.to_le_bytes());
             bytes
         };
-        let so = make(ET_DYN, EM_X86_64);
-        let exe = make(ET_EXEC, EM_X86_64);
-        let arm = make(ET_DYN, EM_AARCH64);
+        let (host_arch, wrong_arch) = if cfg!(target_arch = "aarch64") { (EM_AARCH64, EM_X86_64) } else { (EM_X86_64, EM_AARCH64) };
+        let so = make(ET_DYN, host_arch);
+        let exe = make(ET_EXEC, host_arch);
+        let wrong = make(ET_DYN, wrong_arch);
+        let mut no_phdr = so.clone();
+        no_phdr[56..58].copy_from_slice(&0u16.to_le_bytes());
         assert_eq!(check(&so, Kind::So), Ok(()));
         assert_eq!(check(&so, Kind::Elf), Ok(()));
         assert_eq!(check(&exe, Kind::Elf), Ok(()));
-        assert_eq!(check(&arm, Kind::So), Ok(()));
+        assert!(check(&wrong, Kind::So).is_err(), "wrong arch");
+        assert!(check(&no_phdr, Kind::So).is_err(), "no program headers");
         assert!(check(&exe, Kind::So).is_err());
         assert!(check(&so[..0x110], Kind::So).is_err(), "cut off");
         assert!(check(b"<!doctype html>", Kind::So).is_err());
