@@ -85,7 +85,7 @@ pub fn equivalent(image: &Image<'_>, a: u32, b: u32, depth: u32) -> bool {
     if mask(ca, a) != mask(cb, b) {
         return false;
     }
-    let (ta, tb) = (targets(ca, a), targets(cb, b));
+    let (ta, tb) = (targets(image, ca, a), targets(image, cb, b));
     ta.len() == tb.len()
         && ta.iter().zip(&tb).all(|(&(code_a, x), &(_, y))| {
             x == y
@@ -102,7 +102,7 @@ pub fn equivalent(image: &Image<'_>, a: u32, b: u32, depth: u32) -> bool {
 pub fn deep_hash(image: &Image<'_>, rva: u32, len: usize) -> Option<u64> {
     let code = image.read(rva, len)?;
     let mut hash = self::hash(&mask(code, rva)?);
-    for (branch, target) in targets(code, rva) {
+    for (branch, target) in targets(image, code, rva) {
         if !branch {
             continue;
         }
@@ -117,16 +117,33 @@ fn hash_of(image: &Image<'_>, function: Function) -> Option<u64> {
     body(image, function).map(|masked| hash(&masked))
 }
 
-/// What the code's masked parts point at, in order: (is a branch target, rva)
-fn targets(code: &[u8], rva: u32) -> Vec<(bool, u32)> {
+/// What the code's masked parts point at, in order: (is a branch target, rva). Follows GOT-indirect calls and jumps
+/// (`call/jmp [rip+disp32]`) to their resolved targets when the image holds a pointer there.
+fn targets(image: &Image<'_>, code: &[u8], rva: u32) -> Vec<(bool, u32)> {
     let mut decoder = Decoder::with_ip(64, code, u64::from(rva), DecoderOptions::NONE);
     let mut out = Vec::new();
+    let end = rva.saturating_add(code.len() as u32);
     for instruction in &mut decoder {
         if instruction.is_ip_rel_memory_operand() {
-            out.push((false, instruction.ip_rel_memory_address() as u32));
+            let mem = instruction.ip_rel_memory_address() as u32;
+            let indirect_branch = matches!(instruction.flow_control(), FlowControl::IndirectCall | FlowControl::IndirectBranch);
+            if indirect_branch
+                && let Some(va) = image.pointer(mem)
+                && let Some(target) = va.checked_sub(image.image_base).and_then(|off| u32::try_from(off).ok())
+                && target != 0
+                && image.sections.iter().any(|section| section.is_code() && section.contains(target))
+            {
+                out.push((true, target));
+            } else {
+                out.push((false, mem));
+            }
         }
         if (0..instruction.op_count()).any(|operand| matches!(instruction.op_kind(operand), OpKind::NearBranch64)) && instruction.len() >= 5 {
-            out.push((true, instruction.near_branch_target() as u32));
+            let target = instruction.near_branch_target() as u32;
+            let external = !(rva..end).contains(&target) && matches!(instruction.flow_control(), FlowControl::Call | FlowControl::UnconditionalBranch);
+            if external {
+                out.push((true, target));
+            }
         }
     }
     out

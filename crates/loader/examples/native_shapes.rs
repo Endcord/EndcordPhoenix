@@ -105,7 +105,34 @@ fn main() {
             if debug {
                 eprintln!("{}: {} call sites", builder.name, index.calls_to(rva).count());
             }
-            for site in index.calls_to(rva).take(MAX_SITES) {
+            let mut sites: Vec<u32> = index.calls_to(rva).take(MAX_SITES).collect();
+            if sites.is_empty() {
+                // ELF PIE calls often go through a GOT slot (`FF 15 disp32`)
+                let target_va = image.image_base + u64::from(rva);
+                let mut got_slots = Vec::new();
+                for section in &image.sections {
+                    if !section.is_constant_data() {
+                        continue;
+                    }
+                    for i in 0..section.data.len() / 8 {
+                        let slot = section.rva + (i * 8) as u32;
+                        if image.pointer(slot) == Some(target_va) {
+                            got_slots.push(slot);
+                        }
+                    }
+                }
+                for slot in got_slots {
+                    for site in index.references_to(slot) {
+                        if image.read(site, 2) == Some(&[0xFF, 0x15]) {
+                            sites.push(site);
+                            if sites.len() >= MAX_SITES {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            for site in sites {
                 let Some(caller) = image.function_containing(site) else { continue };
                 if debug {
                     eprintln!("  site {site:#x} in {:#x}..{:#x}", caller.begin, caller.end);
@@ -113,7 +140,8 @@ fn main() {
                 let caller_len = (caller.end - caller.begin) as usize;
                 let Some(caller_raw) = image.read(caller.begin, caller_len) else { continue };
                 let call = (site - caller.begin) as usize;
-                let window_end = call + 5;
+                let call_len = if image.read(site, 2) == Some(&[0xFF, 0x15]) { 6 } else { 5 };
+                let window_end = call + call_len;
                 // Only up to the call: code further on may not decode (jump tables)
                 let Some(before) = caller_raw.get(..window_end) else { continue };
                 let Some(caller_body) = shape::mask(before, caller.begin) else { continue };
