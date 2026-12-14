@@ -26,11 +26,10 @@ use crate::log::Log;
 #[cfg(windows)]
 use crate::native_map::ICON_EYEDROPPER;
 use crate::native_map::{
-    self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK,
-    CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_ARROWS_UP_DOWN, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE,
-    ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME,
-    TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET, icon_named,
-    style,
+    self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK, CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE,
+    HITBOX_BEHAVIOR, ICON_ARROWS_UP_DOWN, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SEARCH,
+    ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG,
+    TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET, icon_named, style,
 };
 #[cfg(not(windows))]
 use crate::native_map::{SWITCH_FIELD_SIZE, TEXT_COLOR_INHERIT, TEXT_COLOR_MODE};
@@ -96,7 +95,7 @@ const MAX_CONTROLS: usize = 1024;
 /// How long a built page is reused before the files are read again
 const REFRESH: Duration = Duration::from_millis(1500);
 /// Space between the header card and the sections, in pixels
-const PAGE_GAP: f32 = 24.0;
+const PAGE_GAP: f32 = 20.0;
 /// Space between a section's title and its card
 const SECTION_GAP: f32 = 8.0;
 /// The narrowest the header's title and subtitle get with buttons beside them
@@ -104,9 +103,14 @@ const HEADER_TEXT_MIN: f32 = 200.0;
 /// The narrowest a row's label gets next to its button or drop-down (a popup leaves about 107 px beside a drop-down)
 const ROW_TEXT_MIN: f32 = 100.0;
 /// Space between the items in a card, either side of a divider
-const ITEM_GAP: f32 = 12.0;
+const ITEM_GAP: f32 = 14.0;
 /// Space inside a card, on every side
-const CARD_PADDING: f32 = 16.0;
+const CARD_PADDING: f32 = 18.0;
+/// Uniform height and proportional minimum widths for buttons
+const BUTTON_HEIGHT: f32 = 34.0;
+const ROW_BUTTON_MIN: f32 = 92.0;
+const HEADER_BUTTON_MIN: f32 = 112.0;
+const CHIP_BUTTON_MIN: f32 = 72.0;
 /// Space between the cards of a grid
 const GRID_GAP: f32 = 12.0;
 /// How strongly the cards behind an open popup show
@@ -245,8 +249,11 @@ struct Builders {
     card_into_any: IntoAny,
     divider_new: New,
     divider_into_any: IntoAny,
+    #[allow(dead_code)]
     button_new: ButtonNew,
+    #[allow(dead_code)]
     button_prepare: ButtonPrepare,
+    #[allow(dead_code)]
     button_into_any: IntoAny,
     clickable_new: ClickableNew,
     clickable_into_any: IntoAny,
@@ -722,24 +729,24 @@ impl Ui<'_> {
             if beside {
                 let mut top = self.row(16.0, true);
                 self.push(&mut top, left);
-                let buttons = self.buttons(&header.buttons, false);
+                let buttons = self.buttons_sized(&header.buttons, false, HEADER_BUTTON_MIN);
                 self.push(&mut top, buttons);
                 children.push(self.finish(&mut top));
             } else {
                 children.push(left);
                 if !header.buttons.is_empty() {
-                    children.push(self.buttons(&header.buttons, true));
+                    children.push(self.buttons_sized(&header.buttons, true, HEADER_BUTTON_MIN));
                 }
             }
             if !header.filters.is_empty() {
-                children.push(self.buttons(&header.filters, true));
+                children.push(self.buttons_sized(&header.filters, true, CHIP_BUTTON_MIN));
             }
             self.card(children, Look::default())
         }
     }
 
-    /// A row of buttons that keeps its width, or flows onto more lines with `wrap`
-    unsafe fn buttons(&mut self, buttons: &[PageButton], wrap: bool) -> Element {
+    /// A row of buttons that keeps its width, or flows onto more lines with `wrap`, each at least `min_width` px wide
+    unsafe fn buttons_sized(&mut self, buttons: &[PageButton], wrap: bool, min_width: f32) -> Element {
         // SAFETY: per [`Ui`]; WRAP is a byte and FLEX_SHRINK an option, both fields of the row's own style.
         unsafe {
             let mut row = self.row(8.0, true);
@@ -750,7 +757,7 @@ impl Ui<'_> {
                 set(style, style::FLEX_SHRINK, some(0.0));
             }
             for button in buttons {
-                if let Some(element) = self.button(&button.label, button.primary) {
+                if let Some(element) = self.button_sized(&button.label, button.primary, min_width) {
                     self.push(&mut row, element);
                 }
             }
@@ -758,13 +765,17 @@ impl Ui<'_> {
         }
     }
 
-    /// A small title over something, 8 px apart
+    /// A small title over something, 8 px apart, slightly inset to align with rounded card corners
     unsafe fn titled(&mut self, title: &str, body: Element) -> Element {
-        // SAFETY: per [`Ui`]; only builder calls, with `body` moved into the column.
+        // SAFETY: per [`Ui`]; only builder calls and a 4 px left inset on the title wrapper.
         unsafe {
             let mut column = self.column(SECTION_GAP);
             if !title.is_empty() {
-                self.push(&mut column, self.text(TEXT_SECTION, title, Tone::Plain));
+                let mut heading = self.row(0.0, true);
+                set(self.style(&mut heading), style::PADDING + 24, pixels(4.0));
+                self.push(&mut heading, self.text(TEXT_SECTION, title, Tone::Plain));
+                let heading = self.finish(&mut heading);
+                self.push(&mut column, heading);
             }
             self.push(&mut column, body);
             self.finish(&mut column)
@@ -928,7 +939,7 @@ impl Ui<'_> {
     unsafe fn actions(&mut self, title: &str, buttons: &[PageButton]) -> Element {
         // SAFETY: per [`Ui`]; only builder calls.
         unsafe {
-            let row = self.buttons(buttons, true);
+            let row = self.buttons_sized(buttons, true, ROW_BUTTON_MIN);
             let card = self.card(vec![row], Look::default());
             self.titled(title, card)
         }
@@ -952,6 +963,9 @@ impl Ui<'_> {
                 }
                 Item::Warning { title, text, button } => {
                     let mut row = self.row(16.0, true);
+                    let style = self.style(&mut row);
+                    set(style, style::PADDING, pixels(2.0));
+                    set(style, style::PADDING + 16, pixels(2.0));
                     let icon = self.icon(ICON_WARNING);
                     self.push(&mut row, icon);
                     let mut left = self.column(2.0);
@@ -962,7 +976,7 @@ impl Ui<'_> {
                     }
                     let left = self.finish(&mut left);
                     self.push(&mut row, left);
-                    let end = self.buttons(std::slice::from_ref(button), false);
+                    let end = self.buttons_sized(std::slice::from_ref(button), false, ROW_BUTTON_MIN);
                     self.push(&mut row, end);
                     Some(self.finish(&mut row))
                 }
@@ -1006,7 +1020,10 @@ impl Ui<'_> {
                 }
                 Item::Button { label, description, button } => {
                     let mut row = self.row(16.0, true);
-                    let mut left = self.column(2.0);
+                    let style = self.style(&mut row);
+                    set(style, style::PADDING, pixels(2.0));
+                    set(style, style::PADDING + 16, pixels(2.0));
+                    let mut left = self.column(3.0);
                     share_at_least(self.style(&mut left), ROW_TEXT_MIN);
                     self.push(&mut left, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
@@ -1014,27 +1031,30 @@ impl Ui<'_> {
                     }
                     let left = self.finish(&mut left);
                     self.push(&mut row, left);
-                    let end = self.buttons(std::slice::from_ref(button), false);
+                    let end = self.buttons_sized(std::slice::from_ref(button), false, ROW_BUTTON_MIN);
                     self.push(&mut row, end);
                     Some(self.finish(&mut row))
                 }
                 Item::Choices { label, description, choices } => {
                     let mut column = self.column(8.0);
-                    let mut titles = self.column(2.0);
+                    let mut titles = self.column(3.0);
                     self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
                         self.push(&mut titles, self.text(TEXT_SMALL, description, Tone::Muted));
                     }
                     let titles = self.finish(&mut titles);
                     self.push(&mut column, titles);
-                    let buttons = self.buttons(choices, true);
+                    let buttons = self.buttons_sized(choices, true, CHIP_BUTTON_MIN);
                     self.push(&mut column, buttons);
                     Some(self.finish(&mut column))
                 }
                 Item::Dropdown { label, description, dropdown } => {
                     // Label and description on the left, the field at the end, and the choices under it when open
                     let mut top = self.row(16.0, true);
-                    let mut titles = self.column(2.0);
+                    let style = self.style(&mut top);
+                    set(style, style::PADDING, pixels(2.0));
+                    set(style, style::PADDING + 16, pixels(2.0));
+                    let mut titles = self.column(3.0);
                     share_at_least(self.style(&mut titles), ROW_TEXT_MIN);
                     self.push(&mut titles, self.text(TEXT_LABEL, label, Tone::Plain));
                     if !description.is_empty() {
@@ -1090,7 +1110,14 @@ impl Ui<'_> {
                     self.push(&mut column, field);
                     Some(self.finish(&mut column))
                 }
-                Item::Note(text) => Some(self.text(TEXT_SMALL, text, Tone::Muted)),
+                Item::Note(text) => {
+                    let mut row = self.row(0.0, true);
+                    let style = self.style(&mut row);
+                    set(style, style::PADDING, pixels(2.0));
+                    set(style, style::PADDING + 16, pixels(2.0));
+                    self.push(&mut row, self.text(TEXT_SMALL, text, Tone::Muted));
+                    Some(self.finish(&mut row))
+                }
             }
         }
     }
@@ -1526,10 +1553,15 @@ impl Ui<'_> {
 
     /// One of Discord's icons as a button with no text (a plugin's settings gear, a close cross)
     unsafe fn icon_button(&mut self, icon_id: u16, label: &str) -> Option<Element> {
-        // SAFETY: per [`Ui`]; only builder calls.
+        // SAFETY: per [`Ui`]; padding and rounded corners go on the Clickable's own style.
         unsafe {
             let icon = self.icon(icon_id);
-            self.clickable(label, vec![icon], false, 4.0)
+            self.clickable_with(label, vec![icon], false, |style| {
+                pad(style, 6.0);
+                for corner in 0..4 {
+                    set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+                }
+            })
         }
     }
 
@@ -1737,20 +1769,20 @@ impl Ui<'_> {
         }
     }
 
-    /// A rounded field with its text or a faint placeholder, a caret while it takes keys, and a cross that empties it.
-    /// Clicking the field sends keys to it.
+    /// A rounded field with a search icon, its text or a faint placeholder, a caret while it takes keys, and a cross
+    /// that empties it. Clicking the field sends keys to it.
     unsafe fn search(&mut self, search: &Search) -> Element {
         // SAFETY: per [`Ui`]; padding and the field look go on the field row's own style.
         unsafe {
-            let mut field = self.row(4.0, true);
+            let mut field = self.row(8.0, true);
             let style = self.style(&mut field);
             set(style, style::PADDING, pixels(5.0));
-            set(style, style::PADDING + 8, pixels(6.0));
+            set(style, style::PADDING + 8, pixels(8.0));
             set(style, style::PADDING + 16, pixels(5.0));
-            set(style, style::PADDING + 24, pixels(8.0));
+            set(style, style::PADDING + 24, pixels(12.0));
             field_look(style, search.active);
 
-            let mut inside = Vec::new();
+            let mut inside = vec![self.icon(ICON_SEARCH)];
             if !search.query.is_empty() {
                 inside.push(self.text(TEXT_LABEL, &search.query, Tone::Plain));
             }
@@ -1873,66 +1905,37 @@ impl Ui<'_> {
         }
     }
 
-    /// Discord's button, its secondary look unless `primary`
-    #[cfg(windows)]
-    unsafe fn button(&mut self, label: &str, primary: bool) -> Option<Element> {
-        let vtable = BUTTON_VTABLE.get()?;
-        let (id, callback_box) = self.control()?;
-        // SAFETY: per [`Ui`]. button_prepare fills BUTTON_INNER bytes, copied back over the button's start, and the
-        // variant byte and callback slot lie inside BUTTON_SIZE, the slot taking a never-freed box and its vtable.
+    /// Consistent, proportional button built on Discord's `Clickable`: uniform 34 px height, 8 px rounded corners,
+    /// crisp border, centred label, and a minimum width that keeps every button across rows and headers aligned.
+    unsafe fn button_sized(&mut self, label: &str, primary: bool, min_width: f32) -> Option<Element> {
+        // SAFETY: per [`Ui`]; every field written lies inside the Clickable's `StyleRefinement` as measured.
         unsafe {
-            let mut label = self.shared_string(label);
-            let mut button = Buf::<BUTTON_SIZE>::new();
-            (self.b.button_new)(button.ptr(), id.as_ptr(), id.len(), label.ptr());
-            *button.ptr().add(BUTTON_VARIANT) = u8::from(!primary);
-            // Every Discord caller puts the inner element through this step before setting the click callback
-            let mut inner = Buf::<BUTTON_INNER>::new();
-            (self.b.button_prepare)(inner.ptr(), button.ptr());
-            std::ptr::copy_nonoverlapping(inner.ptr(), button.ptr(), BUTTON_INNER);
-            let callback = button.ptr().add(BUTTON_CALLBACK);
-            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
-            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
-            let mut element = Buf::<ANY_SIZE>::new();
-            (self.b.button_into_any)(element.ptr(), button.ptr(), &LOCATION);
-            Some(element)
-        }
-    }
-
-    /// Discord's button on Phoenix 2.0 (`leyline::hosted::Button`), secondary unless `primary`
-    #[cfg(not(windows))]
-    unsafe fn button(&mut self, label: &str, primary: bool) -> Option<Element> {
-        const BUTTON_KIND: &str = "button";
-        let vtable = BUTTON_VTABLE.get()?;
-        let (id, callback_box) = self.control()?;
-        // SAFETY: per [`Ui`]. button_new and button_prepare build the 0x260-byte inner element; the remaining fields of
-        // the 0x2c8-byte hosted Button match Discord's callers (ElementId at +0x280, Rc<dyn Fn> at +0x2a8, tag 2 at +0x2c0).
-        unsafe {
-            let mut kind = Buf::<SHARED_STRING_SIZE>::new();
-            *kind.ptr() = 0x18;
-            std::ptr::write_unaligned(kind.ptr().add(8) as *mut usize, BUTTON_KIND.as_ptr() as usize);
-            std::ptr::write_unaligned(kind.ptr().add(16) as *mut usize, BUTTON_KIND.len());
-            let mut label = self.shared_string(label);
-            let mut raw = Buf::<BUTTON_INNER>::new();
-            (self.b.button_new)(raw.ptr(), kind.ptr(), label.ptr());
-            let mut elem_id = [0u8; 0x28];
-            elem_id[0] = 2;
-            elem_id[8] = 0x18;
-            elem_id[0x10..0x18].copy_from_slice(&(id.as_ptr() as usize).to_le_bytes());
-            elem_id[0x18..0x20].copy_from_slice(&id.len().to_le_bytes());
-            let mut inner = Buf::<BUTTON_INNER>::new();
-            (self.b.button_prepare)(inner.ptr(), raw.ptr(), BUTTON_KIND.as_ptr(), BUTTON_KIND.len(), elem_id.as_ptr());
-            let mut button = Buf::<BUTTON_SIZE>::new();
-            std::ptr::copy_nonoverlapping(inner.ptr(), button.ptr(), BUTTON_INNER);
-            *button.ptr().add(BUTTON_VARIANT) = u8::from(!primary);
-            std::ptr::write_unaligned(button.ptr().add(0x260) as *mut u64, u64::MAX);
-            std::ptr::copy_nonoverlapping(elem_id.as_ptr(), button.ptr().add(0x280), elem_id.len());
-            let callback = button.ptr().add(BUTTON_CALLBACK);
-            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
-            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
-            *button.ptr().add(0x2c0) = 2;
-            let mut element = Buf::<ANY_SIZE>::new();
-            (self.b.button_into_any)(element.ptr(), button.ptr(), &LOCATION);
-            Some(element)
+            let text = self.text(TEXT_SMALL_STRONG, label, Tone::Plain);
+            self.clickable_with(label, vec![text], false, |style| {
+                set(style, style::SIZE + 8, pixels(BUTTON_HEIGHT));
+                set(style, style::MIN_WIDTH, pixels(min_width));
+                set(style, style::JUSTIFY, style::CENTER);
+                for (side, value) in [0.0, 14.0, 0.0, 14.0].into_iter().enumerate() {
+                    set(style, style::PADDING + side * 8, pixels(value));
+                }
+                for corner in 0..4 {
+                    set(style, style::CORNER_RADII + corner * 8, pixels(8.0));
+                }
+                for side in 0..4 {
+                    set(style, style::BORDER_WIDTHS + side * 8, pixels(1.0));
+                }
+                let (bg, border) = if primary {
+                    let [h, s, l] = BRAND;
+                    ([h, s, l, 1.0f32], [h, s, (l + 0.08).min(1.0), 0.35f32])
+                } else {
+                    ([0.0f32, 0.0, 1.0, 0.07], [0.0f32, 0.0, 1.0, 0.14])
+                };
+                set(style, style::BACKGROUND, 0u64);
+                set(style, style::BACKGROUND + 8, bg);
+                std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+                set(style, style::BORDER_COLOR, 1u32);
+                set(style, style::BORDER_COLOR + 4, border);
+            })
         }
     }
 }
