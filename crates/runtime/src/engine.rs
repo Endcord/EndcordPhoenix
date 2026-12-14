@@ -273,6 +273,8 @@ struct Vm {
     runtime: Runtime,
     context: Context,
     deadline: Rc<Cell<Option<Instant>>>,
+    /// `null` errors caught by the prelude, checked against memory usage once the call returns
+    null_errors: Rc<RefCell<Vec<String>>>,
     /// Since when its jobs have filled every turn
     busy_since: Cell<Option<Instant>>,
     /// Time spent running its code since it started
@@ -288,7 +290,11 @@ impl Vm {
         let watch = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
         let context = Context::full(&runtime)?;
-        Ok(Self { runtime, context, deadline, busy_since: Cell::new(None), busy: Cell::new(Duration::ZERO) })
+        Ok(Self { runtime, context, deadline, null_errors: Rc::default(), busy_since: Cell::new(None), busy: Cell::new(Duration::ZERO) })
+    }
+
+    fn at_memory_limit(&self, limit: usize) -> bool {
+        usize::try_from(self.runtime.memory_usage().malloc_size).is_ok_and(|used| used.saturating_mul(2) >= limit)
     }
 }
 
@@ -518,7 +524,7 @@ impl Engine {
     ) -> Result<(Vm, String), Error> {
         let vm = Vm::new(&self.options)?;
         vm.context.with(|ctx| {
-            self.bridge(&ctx, id, subscriptions, granted, &vm.deadline)?;
+            self.bridge(&ctx, id, subscriptions, granted, &vm.deadline, &vm.null_errors)?;
             ctx.eval::<(), _>(WEB).catch(&ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
@@ -705,6 +711,7 @@ impl Engine {
         match answer {
             Ok(reply) => Some(reply),
             Err(message) => {
+                let message = if message == "null" && vm.at_memory_limit(self.options.memory_limit) { "out of memory".to_owned() } else { message };
                 let error = self.plugin_error(&plugin.info.id, name, message);
                 self.log_error(&plugin.info.id, &error.to_string());
                 None
@@ -762,12 +769,23 @@ impl Engine {
             let allowed = deadline.max(began + self.options.budget) - began;
             vm.deadline.set(Some(began + allowed));
             if let Err(error) = vm.runtime.execute_pending_job() {
-                let message = error.0.with(|ctx| Err::<(), _>(rquickjs::Error::Exception).catch(&ctx).err().map(|caught| caught.to_string()));
-                self.log_error(id, &self.explain("a promise job", allowed, message.unwrap_or_default()));
+                let mut message =
+                    error.0.with(|ctx| Err::<(), _>(rquickjs::Error::Exception).catch(&ctx).err().map(|caught| caught.to_string())).unwrap_or_default();
+                if message == "null" && vm.at_memory_limit(self.options.memory_limit) {
+                    message = "out of memory".to_owned();
+                }
+                self.log_error(id, &self.explain("a promise job", allowed, message));
             }
         }
         vm.deadline.set(None);
         vm.busy.set(vm.busy.get() + started.elapsed());
+        if !vm.null_errors.borrow().is_empty() {
+            let oom = vm.at_memory_limit(self.options.memory_limit);
+            for during in vm.null_errors.borrow_mut().drain(..) {
+                let message = if oom { "out of memory".to_owned() } else { "null".to_owned() };
+                self.log_error(id, &self.explain(&during, budget, message));
+            }
+        }
         out
     }
 
@@ -784,12 +802,16 @@ impl Engine {
         subscriptions: &Rc<RefCell<Subscriptions>>,
         granted: &[Permission],
         deadline: &Rc<Cell<Option<Instant>>>,
+        null_errors: &Rc<RefCell<Vec<String>>>,
     ) -> Result<(), Error> {
         let native = Object::new(ctx.clone())?;
         let granted: Rc<[Permission]> = granted.into();
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("log", Function::new(ctx.clone(), move |level: String, message: String| host.log(&plugin, Level::parse(&level), &message))?)?;
+
+        let null_errors = null_errors.clone();
+        native.set("nullError", Function::new(ctx.clone(), move |during: String| null_errors.borrow_mut().push(during))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("read", Function::new(ctx.clone(), move |area: String| Area::parse(&area).and_then(|area| host.read(&plugin, area)))?)?;

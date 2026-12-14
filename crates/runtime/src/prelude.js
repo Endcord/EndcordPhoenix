@@ -29,7 +29,11 @@
         warn: (...values) => native.log("warn", text(values)),
         error: (...values) => native.log("error", text(values))
     });
-    const report = (where, error) => log.error(`${where}: ${describe(error)}`);
+    const report = (where, error) => {
+        // QuickJS throws null when OOM prevents allocating InternalError itself
+        if (error === null) return native.nullError(where);
+        log.error(`${where}: ${describe(error)}`);
+    };
 
     globalThis.console = Object.freeze({ log: log.info, info: log.info, debug: log.info, warn: log.warn, error: log.error });
     globalThis.definePlugin = definition => definition;
