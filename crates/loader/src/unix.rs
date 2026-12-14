@@ -1,23 +1,26 @@
 //! Linux and macOS. The library is preloaded into Discord Phoenix (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`) and its
 //! constructor starts a thread that reads Discord's executable from disk, reports what the lookups find there, and runs
-//! the plugins that need no hooks. Nothing is hooked and nothing in Discord's memory is written: the calling conventions
-//! and offsets of these builds haven't been measured.
+//! the plugin engine. On Linux x86-64 it hooks `gateway.frame` when found (unless `ENDCORD_REPORT_ONLY` is set); on
+//! macOS and AArch64 it stays report-only.
 
 use std::ffi::{CStr, OsString, c_char, c_int, c_void};
 use std::io::Write;
-use std::panic::catch_unwind;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
-use endcord_common::{DiscordBuild, LOADER_FILE, LocatorStatus, PRELOAD, Paths, REPORT_ONLY, Status};
-use endcord_sigscan::{Image, Layout};
+use crate::guard::Feature;
+use endcord_common::{DiscordBuild, HookStatus, LOADER_FILE, LocatorStatus, PRELOAD, Paths, REPORT_ONLY, Status};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use endcord_hook::Hook;
+use endcord_sigscan::{Function, Image, Layout};
 
 use crate::log::{Log, unix_millis};
 use crate::running::{self, Chores};
-use crate::{check, scan};
+use crate::{check, gateway, guard, scan};
 
 const NOT_MEASURED: &str = "report only: hooks aren't measured on this platform yet";
 
@@ -117,22 +120,44 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
     let log = running::open_log(&paths);
     _ = SOUND_FOLDER.set(paths.cache().join("sounds"));
     log.info(&format!("Endcord Phoenix {} in Discord on {} (pid {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::process::id()));
-    log.warn(NOT_MEASURED);
 
     let mut status = running::starting_status(SystemTime::now());
-    status.state = REPORT_ONLY.into();
-    let mut problems = vec![NOT_MEASURED.to_owned()];
-    if let Err(problem) = report(&log, &mut status) {
-        log.error(&problem);
-        problems.push(problem);
-    }
+    let mut problems = Vec::new();
+    let gateway_fn = match report(&log, &mut status) {
+        Ok(found) => found,
+        Err(problem) => {
+            log.error(&problem);
+            problems.push(problem);
+            None
+        }
+    };
     let engine = running::spawn_engine(&paths, &log).map(|spawned| running::start_plugins(&paths, &log, spawned, boot, &mut status));
     if let Err(error) = &engine {
         let problem = format!("the plugin engine didn't start: {error}");
         log.error(&problem);
         problems.push(problem);
     }
-    status.problem = Some(problems.join("; "));
+
+    let report_only = environment().is_some_and(|env| env.iter().any(|(k, v)| k == "ENDCORD_REPORT_ONLY" && !v.is_empty()));
+    let hooked = if !report_only
+        && let Some(function) = gateway_fn
+        && engine.is_ok()
+    {
+        install_gateway_hook(&log, function, &mut status)
+    } else {
+        false
+    };
+
+    if hooked {
+        status.state = "running".into();
+    } else {
+        log.warn(NOT_MEASURED);
+        status.state = REPORT_ONLY.into();
+        problems.insert(0, NOT_MEASURED.to_owned());
+    }
+    if !problems.is_empty() {
+        status.problem = Some(problems.join("; "));
+    }
     status.updated_at = unix_millis(SystemTime::now());
     _ = status.save(&paths);
     if let Ok(engine) = engine {
@@ -140,11 +165,12 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
     }
 }
 
-/// Nothing to keep up: no window, no hooks
+/// Nothing to keep up: no window, no UI hooks yet
 const CHORES: Chores = Chores { start: || {}, config: |_| {}, tick: || {} };
 
-/// Runs the lookups `endcord-check` runs against Discord's executable on disk, into the status
-fn report(log: &Log, status: &mut Status) -> Result<(), String> {
+/// Runs the lookups `endcord-check` runs against Discord's executable on disk, into the status.
+/// Returns `gateway.frame` when resolved with exact bounds.
+fn report(log: &Log, status: &mut Status) -> Result<Option<Function>, String> {
     let (path, bytes) = executable()?;
     let fingerprint = scan::file_fingerprint(&bytes);
     status.discord = DiscordBuild { path: path.display().to_string(), fingerprint };
@@ -154,6 +180,19 @@ fn report(log: &Log, status: &mut Status) -> Result<(), String> {
     status.scan_ms = started.elapsed().as_millis() as u64;
     let found = checks.iter().filter(|check| check.ok()).count();
     log.info(&format!("{found} of {} lookups found something in {} ms", checks.len(), status.scan_ms));
+    let mut gateway_fn = None;
+    if let Ok(manifest) = endcord_sigscan::Manifest::parse(scan::MANIFEST) {
+        let index = scan::LazyIndex::new(&image);
+        let (xrefs, table) = index.get();
+        for resolved in manifest.resolve(&image, xrefs, table) {
+            if resolved.name == "gateway.frame"
+                && let Some(function) = resolved.outcome.found()
+                && !function.guessed
+            {
+                gateway_fn = Some(function);
+            }
+        }
+    }
     status.locators = checks
         .into_iter()
         .map(|check| match check.result {
@@ -164,7 +203,215 @@ fn report(log: &Log, status: &mut Status) -> Result<(), String> {
             }
         })
         .collect();
-    Ok(())
+    Ok(gateway_fn)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn install_gateway_hook(_log: &Log, _function: Function, _status: &mut Status) -> bool {
+    false
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn install_gateway_hook(log: &Log, function: Function, status: &mut Status) -> bool {
+    if guard::held_back(Feature::Gateway, "gateway.frame", &mut status.hooks) {
+        return false;
+    }
+    let Some(base) = main_image_base() else {
+        log.warn("gateway.frame: couldn't find main executable base address");
+        status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some("couldn't find image base".into()) });
+        return false;
+    };
+    let address = base.wrapping_add(function.begin as usize);
+    let len = (function.end - function.begin) as usize;
+    if !readable(address, len) {
+        log.warn(&format!("gateway.frame: {address:#x} ({len} bytes) isn't readable"));
+        status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some("target code isn't readable".into()) });
+        return false;
+    }
+    // SAFETY: `address..address+len` is a verified readable function in the main executable, which stays mapped for the
+    // process lifetime, and `on_frame` matches the measured Linux SysV x86-64 signature.
+    let code = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
+    // SAFETY: `code` is a whole function from `.eh_frame`, and `on_frame` has the handler's signature.
+    match unsafe { Hook::install(code, on_frame as *const () as usize) } {
+        Ok(hook) => {
+            FRAME_ORIGINAL.store(hook.original(), Ordering::SeqCst);
+            guard::trampoline(hook.original(), Feature::Gateway);
+            log.info(&format!("hooked gateway.frame at {:#x} (trampoline {:#x})", hook.target(), hook.original()));
+            status.hooks.push(HookStatus { name: "gateway.frame".into(), active: true, problem: None });
+            // Keep the trampoline mapped for the process lifetime
+            std::mem::forget(hook);
+            true
+        }
+        Err(error) => {
+            log.error(&format!("gateway.frame hook failed: {error}"));
+            status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some(error.to_string()) });
+            false
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static FRAME_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static FRAME_ENTERED: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static FRAME_SEEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[repr(C)]
+struct FrameBytes {
+    first: usize,
+    second: usize,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+type FrameHandler = unsafe extern "C-unwind" fn(usize, usize, *const FrameBytes, usize, usize, usize) -> usize;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const LARGEST_FRAME: usize = 256 << 20;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn readable(address: usize, len: usize) -> bool {
+    const MS_ASYNC: c_int = 1;
+    unsafe extern "C" {
+        fn msync(addr: *mut c_void, length: usize, flags: c_int) -> c_int;
+        fn getpagesize() -> c_int;
+    }
+    if address == 0 || len == 0 {
+        return false;
+    }
+    // SAFETY: `getpagesize` has no preconditions.
+    let page = usize::try_from(unsafe { getpagesize() }).unwrap_or(4096).max(4096);
+    let start = address & !(page - 1);
+    let Some(end) = address.checked_add(len) else { return false };
+    let span = end - start;
+    // SAFETY: `msync` with MS_ASYNC only checks whether the page range is mapped, returning ENOMEM if not.
+    unsafe { msync(start as *mut c_void, span, MS_ASYNC) == 0 }
+}
+
+/// The main executable's mapped image base (`dlpi_addr + lowest PT_LOAD p_vaddr`)
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn main_image_base() -> Option<usize> {
+    const PT_LOAD: u32 = 1;
+    #[repr(C)]
+    struct Elf64Phdr {
+        p_type: u32,
+        p_flags: u32,
+        p_offset: u64,
+        p_vaddr: u64,
+        p_paddr: u64,
+        p_filesz: u64,
+        p_memsz: u64,
+        p_align: u64,
+    }
+    #[repr(C)]
+    struct DlPhdrInfo {
+        addr: usize,
+        name: *const c_char,
+        phdr: *const Elf64Phdr,
+        phnum: u16,
+    }
+    type Callback = unsafe extern "C" fn(*mut DlPhdrInfo, usize, *mut c_void) -> c_int;
+    unsafe extern "C" {
+        fn dl_iterate_phdr(callback: Callback, data: *mut c_void) -> c_int;
+    }
+    unsafe extern "C" fn first_main(info: *mut DlPhdrInfo, _size: usize, data: *mut c_void) -> c_int {
+        let _scope = guard::enter(Feature::Gateway);
+        // SAFETY: `dl_iterate_phdr` passes a valid `DlPhdrInfo` and our `&mut Option<usize>` pointer.
+        let info = unsafe { &*info };
+        // SAFETY: `info.name` is a NUL-terminated string from the dynamic linker; empty means the main executable.
+        if !info.name.is_null() && unsafe { *info.name } != 0 {
+            return 0;
+        }
+        // SAFETY: `info.phdr` has `info.phnum` entries from the kernel/linker.
+        let phdrs = unsafe { std::slice::from_raw_parts(info.phdr, usize::from(info.phnum)) };
+        let min_vaddr = phdrs.iter().filter(|ph| ph.p_type == PT_LOAD).map(|ph| ph.p_vaddr).min().unwrap_or(0);
+        // SAFETY: `data` points to `found: Option<usize>` on `main_image_base`'s stack.
+        unsafe { *data.cast::<Option<usize>>() = Some(info.addr.wrapping_add(min_vaddr as usize)) };
+        1
+    }
+    let mut found: Option<usize> = None;
+    // SAFETY: `first_main` does not unwind and only writes to `found`.
+    unsafe { dl_iterate_phdr(first_main, (&raw mut found).cast()) };
+    found
+}
+
+/// # Safety
+/// `data` may point anywhere; each memory range is checked with `readable` before reading.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe fn frame_bytes<'a>(data: *const FrameBytes) -> Option<&'a [u8]> {
+    // SAFETY: every pointer read is preceded by a `readable` check of its exact range.
+    unsafe {
+        if data.is_null() || !readable(data as usize, size_of::<FrameBytes>()) {
+            return None;
+        }
+        let raw = std::ptr::read_unaligned(data);
+        let (pointer, length) = if raw.first != 0 {
+            (raw.first, raw.second)
+        } else {
+            if raw.second == 0 || !readable(raw.second, 24) {
+                return None;
+            }
+            let vec = std::ptr::read_unaligned(raw.second as *const [usize; 3]);
+            (vec[1], vec[2])
+        };
+        if pointer == 0 || length == 0 || length > LARGEST_FRAME || !readable(pointer, length) {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(pointer as *const u8, length))
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const FrameBytes, a4: usize, a5: usize, a6: usize) -> usize {
+    let _scope = guard::enter(Feature::Gateway);
+    // SAFETY: `FRAME_ORIGINAL` is set when installing the hook and points to the valid trampoline.
+    let original: FrameHandler = unsafe { std::mem::transmute(FRAME_ORIGINAL.load(Ordering::Relaxed)) };
+    let entered = FRAME_ENTERED.fetch_add(1, Ordering::Relaxed) + 1;
+    if entered.is_power_of_two()
+        && let Some(log) = running::early_log()
+    {
+        log.info(&format!("gateway detour entered {entered} time(s), loader set: {}", running::loader().is_some()));
+    }
+    let replacement = catch_unwind(AssertUnwindSafe(|| {
+        let loader = running::loader()?;
+        // SAFETY: the slice is only used inside this call before passing on to `original`.
+        let bytes = unsafe { frame_bytes(data) };
+        if !FRAME_SEEN.swap(true, Ordering::Relaxed) {
+            let shape = match bytes {
+                Some(b) => format!("frame_bytes read {} bytes, looks like json={}", b.len(), b.first() == Some(&b'{')),
+                None => "frame_bytes could NOT read the third argument (the calling convention differs)".to_owned(),
+            };
+            loader.log.info(&format!("first gateway frame intercepted on Linux: {shape}; data={:#x}", data as usize));
+        }
+        let bytes = bytes?;
+        let ready = matches!(gateway::peek(bytes), gateway::Peek::Event("READY"));
+        if ready && let Some(user) = gateway::ready_user(bytes) {
+            if let Some(id) = serde_json::from_str::<serde_json::Value>(&user).ok().and_then(|user| user["id"].as_str().map(str::to_owned)) {
+                running::set_me_id(id);
+            }
+            loader.host.sign_in(user);
+        }
+        let overridden = crate::overrides::apply(bytes, running::me_id().as_deref());
+        let bytes = overridden.as_deref().unwrap_or(bytes);
+        if ready {
+            running::set_last_ready(gateway::ready_payload(bytes).map(Arc::from));
+        }
+        gateway::rewrite(bytes, &loader.engine, &loader.stats).or(overridden)
+    }))
+    .ok()
+    .flatten();
+    match replacement {
+        // SAFETY: Discord's own arguments, passed on unchanged.
+        None => guard::discord(|| unsafe { original(out, session, data, a4, a5, a6) }),
+        Some(bytes) => {
+            let view = FrameBytes { first: bytes.as_ptr() as usize, second: bytes.len() };
+            // SAFETY: `view` points to `bytes`, both kept alive until `original` returns.
+            let result = guard::discord(|| unsafe { original(out, session, &view, a4, a5, a6) });
+            drop(bytes);
+            result
+        }
+    }
 }
 
 /// The main executable's path and its bytes on disk
@@ -352,5 +599,15 @@ mod tests {
         assert!(!link_allowed("javascript:alert(1)"));
         assert!(!link_allowed("data:text/html,hi"));
         assert!(!link_allowed("https://example.com/\n"));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn finds_own_image_base_and_checks_readable_memory() {
+        let base = super::main_image_base().expect("main executable base");
+        assert!(base > 0 && super::readable(base, 4));
+        // SAFETY: `base` is the mapped ELF header checked readable right above.
+        assert_eq!(unsafe { std::slice::from_raw_parts(base as *const u8, 4) }, b"\x7fELF");
+        assert!(!super::readable(0, 4));
     }
 }

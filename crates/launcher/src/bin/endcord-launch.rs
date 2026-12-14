@@ -387,9 +387,12 @@ fn main() -> ExitCode {
     if let Some(problem) = status.problem {
         println!("problem: {problem}");
     }
+    for hook in status.hooks {
+        println!("hook {}: {}", hook.name, if hook.active { "active".to_owned() } else { hook.problem.unwrap_or_default() });
+    }
     let running = status.plugins.iter().filter(|plugin| plugin.running).count();
     println!("{running} of {} plugins running", status.plugins.len());
-    if status.state == REPORT_ONLY { ExitCode::SUCCESS } else { ExitCode::from(3) }
+    if matches!(status.state.as_str(), "running" | REPORT_ONLY) { ExitCode::SUCCESS } else { ExitCode::from(3) }
 }
 
 #[cfg(not(any(windows, unix)))]
