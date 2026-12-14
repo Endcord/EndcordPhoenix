@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::image::{Arch, Function, Image, Section};
+use crate::image::{Arch, Format, Function, Image, Section};
 use crate::{RIP_OPCODES, StrRef, aarch64, length_near};
 
 /// A RIP-relative load or lea of a target: the instruction's first byte and the RVA just past its displacement, so the
@@ -37,7 +37,7 @@ impl XrefIndex {
         let mut calls = Vec::new();
         for section in image.sections.iter().filter(|section| section.is_code()) {
             match image.arch() {
-                Arch::X86_64 => scan(section, &mut refs, &mut calls),
+                Arch::X86_64 => scan(image, section, &mut refs, &mut calls),
                 Arch::Aarch64 => {
                     aarch64::scan(section, |site, end, target| refs.push(Ref { target, site, end }), |site, target| calls.push(Call { target, site }))
                 }
@@ -123,7 +123,7 @@ fn dedup(functions: impl Iterator<Item = Function>) -> Vec<Function> {
 
 /// Walks a code section once, pushing every reference and call. Same conditions as `Image::rip_references` and
 /// `Image::calls_to`, with the target computed rather than compared.
-fn scan(section: &Section<'_>, refs: &mut Vec<Ref>, calls: &mut Vec<Call>) {
+fn scan(image: &Image<'_>, section: &Section<'_>, refs: &mut Vec<Ref>, calls: &mut Vec<Call>) {
     let data = section.data;
     for at in 2..data.len().saturating_sub(3) {
         if data[at - 1] & 0xc7 != 0x05 {
@@ -142,13 +142,22 @@ fn scan(section: &Section<'_>, refs: &mut Vec<Ref>, calls: &mut Vec<Call>) {
         }
         refs.push(Ref { target, site: section.rva + start as u32, end: section.rva + at as u32 + 4 });
     }
+    let got_calls = image.format() != Format::Pe;
     for at in 0..data.len().saturating_sub(4) {
-        if data[at] != 0xe8 {
-            continue;
-        }
-        let rel = i32::from_le_bytes(data[at + 1..at + 5].try_into().expect("4 bytes"));
-        if let Ok(target) = u32::try_from(section.rva as i64 + at as i64 + 5 + rel as i64) {
-            calls.push(Call { target, site: section.rva + at as u32 });
+        if data[at] == 0xe8 {
+            let rel = i32::from_le_bytes(data[at + 1..at + 5].try_into().expect("4 bytes"));
+            if let Ok(target) = u32::try_from(section.rva as i64 + at as i64 + 5 + rel as i64) {
+                calls.push(Call { target, site: section.rva + at as u32 });
+            }
+        } else if got_calls && data[at] == 0xff && at + 6 <= data.len() && data[at + 1] == 0x15 {
+            let disp = i32::from_le_bytes(data[at + 2..at + 6].try_into().expect("4 bytes"));
+            if let Ok(slot) = u32::try_from(section.rva as i64 + at as i64 + 6 + disp as i64)
+                && let Some(va) = image.pointer(slot)
+                && let Some(target) = va.checked_sub(image.image_base).and_then(|off| u32::try_from(off).ok())
+                && target != 0
+            {
+                calls.push(Call { target, site: section.rva + at as u32 });
+            }
         }
     }
 }

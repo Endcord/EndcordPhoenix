@@ -163,7 +163,9 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
                     instruction.code() == Code::Lea_r64_m
                         && instruction.op0_register() == name_reg
                         && instruction.is_ip_rel_memory_operand()
-                        && image.read(instruction.ip_rel_memory_address() as u32, 12).is_some_and(|bytes| &bytes[..11] == b"UserProfile" && bytes[11] == b'u')
+                        && image
+                            .read(instruction.ip_rel_memory_address() as u32, 12)
+                            .is_some_and(|bytes| &bytes[..11] == b"UserProfile" && (image.format() != Format::Pe || bytes[11] == b'u'))
                 }) && code.iter().any(|instruction| {
                     instruction.op0_register() == len_reg && instruction.op1_kind() == OpKind::Immediate32 && instruction.immediate32() == 11
                 })
@@ -182,6 +184,27 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
     }
     entries.sort();
     entries.dedup();
+    if entries.is_empty() && image.format() != Format::Pe {
+        // On Phoenix 2.0 Linux, `UserProfile`'s `visit_map` (which matches `"legacy_username"`) is called directly
+        // from the small `from_str` wrapper, which is called from `from_slice(out, ptr, len)`.
+        for visit in xrefs.functions_using_str(image, "legacy_username") {
+            if visit.guessed || visit.end - visit.begin <= 0x1000 {
+                continue;
+            }
+            for wrapper in xrefs.callers_of(image, visit.begin) {
+                if wrapper.guessed || wrapper.end - wrapper.begin >= 0x100 {
+                    continue;
+                }
+                for entry in xrefs.callers_of(image, wrapper.begin) {
+                    if !entry.guessed && entry.end - entry.begin < 0x100 {
+                        entries.push(entry);
+                    }
+                }
+            }
+        }
+        entries.sort();
+        entries.dedup();
+    }
     let [entry] = entries[..] else { return None };
     Some(Site { begin: entry.begin, end: entry.end, offset: 0 })
 }
@@ -191,7 +214,8 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
 fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
     let (xrefs, _) = index.get();
-    let found: Vec<(Function, u32)> = xrefs
+    let arg1 = if image.format() != Format::Pe { Register::RDI } else { Register::RCX };
+    let mut found: Vec<(Function, u32)> = xrefs
         .functions_using_str(image, "uploaded_filename")
         .into_iter()
         .filter(|function| !function.guessed)
@@ -203,6 +227,31 @@ fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
             (uploaded == filename + 24).then_some((function, filename))
         })
         .collect();
+    if found.len() > 1 {
+        // When both a JSON-text serializer `(&self, ser)` and a `serde_json::Value` serializer `(out, &self)` exist,
+        // keep the one that writes `"{"` (taking `&self` in arg1, matching `attachment_detour`)
+        found.retain(|(function, _)| {
+            let code = instructions(image, function);
+            let self_reg = code
+                .iter()
+                .take(12)
+                .find_map(|inst| {
+                    (inst.mnemonic() == Mnemonic::Mov
+                        && inst.op_count() == 2
+                        && inst.op0_kind() == OpKind::Register
+                        && inst.op1_kind() == OpKind::Register
+                        && inst.op1_register() == arg1)
+                        .then(|| inst.op0_register())
+                })
+                .unwrap_or(arg1);
+            code.iter().any(|inst| {
+                inst.code() == Code::Lea_r64_m
+                    && inst.memory_base() == self_reg
+                    && inst.memory_index() == Register::None
+                    && inst.memory_displacement64() == 0x28
+            })
+        });
+    }
     let [(function, offset)] = found[..] else { return None };
     Some(Site { begin: function.begin, end: function.end, offset })
 }
@@ -245,22 +294,35 @@ fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let (xrefs, table) = index.get();
     let loaders: Vec<Function> = xrefs.functions_in_file(image, table, "media/src\\loader.rs").into_iter().filter(|function| !function.guessed).collect();
     let mut found: Vec<Function> = Vec::new();
-    for classifier in xrefs.functions_using_str(image, "badge-icons") {
+    let mut fallback: Vec<Function> = Vec::new();
+    let mut classifiers = xrefs.functions_using_str(image, "badge-icons");
+    if classifiers.is_empty() {
+        classifiers = xrefs.functions_using_string(image, "badge-icons");
+    }
+    for classifier in classifiers {
         for wrapper in xrefs.callers_of(image, classifier.begin) {
             if wrapper.end - wrapper.begin > 0x40 {
                 continue;
             }
             for caller in xrefs.callers_of(image, wrapper.begin) {
-                if caller.end - caller.begin > 0x400 && loaders.contains(&caller) {
-                    found.push(caller);
+                if caller.end - caller.begin > 0x400 {
+                    if loaders.contains(&caller) {
+                        found.push(caller);
+                    } else {
+                        fallback.push(caller);
+                    }
                 }
             }
         }
     }
+    if found.is_empty() {
+        found = fallback;
+    }
     found.sort();
     found.dedup();
-    let [loader] = found[..] else { return None };
-    let offset = url_offset(image, &instructions(image, &loader))?;
+    let with_offset: Vec<(Function, u32)> =
+        found.into_iter().filter_map(|loader| url_offset(image, &instructions(image, &loader)).map(|off| (loader, off))).collect();
+    let [(loader, offset)] = with_offset[..] else { return None };
     Some(Site { begin: loader.begin, end: loader.end, offset })
 }
 

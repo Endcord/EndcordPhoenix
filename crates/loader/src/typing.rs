@@ -16,7 +16,7 @@ use crate::scan::LazyIndex;
 
 /// The panic locations that name the two sides
 const OPS_FILE: &str = r"client/src\ops\typing.rs";
-const COMMAND_FILE: &str = r"commands/src\tables\typing.rs";
+const COMMAND_FILES: &[&str] = &[r"commands/src\tables\typing.rs", "discord-desktop-chat/src/chat/typing.rs", "discord-desktop-kit/src/typing.rs"];
 /// The composer calls on every keystroke, so a channel's answer is reused this long
 const ANSWER_FOR: Duration = Duration::from_secs(2);
 
@@ -31,14 +31,25 @@ pub fn derive(index: &LazyIndex<'_, '_>) -> Result<Function, String> {
     let image = index.image();
     let (xrefs, table) = index.get();
     let ops = xrefs.functions_in_file(image, table, OPS_FILE);
-    let commands = xrefs.functions_in_file(image, table, COMMAND_FILE);
+    let commands: Vec<Function> = COMMAND_FILES.iter().flat_map(|file| xrefs.functions_in_file(image, table, file)).collect();
     if ops.is_empty() || commands.is_empty() {
-        return Err(format!("{} functions in {OPS_FILE}, {} in {COMMAND_FILE}", ops.len(), commands.len()));
+        return Err(format!("{} functions in {OPS_FILE}, {} in typing commands", ops.len(), commands.len()));
     }
-    let called: Vec<Function> =
-        ops.into_iter().filter(|op| xrefs.calls_to(op.begin).any(|site| commands.iter().any(|command| (command.begin..command.end).contains(&site)))).collect();
-    match called.as_slice() {
-        [one] if !one.guessed => Ok(*one),
+    let called: Vec<Function> = ops
+        .iter()
+        .copied()
+        .filter(|op| xrefs.calls_to(op.begin).any(|site| commands.iter().any(|command| (command.begin..command.end).contains(&site))))
+        .collect();
+    if let [one] = called.as_slice()
+        && !one.guessed
+    {
+        return Ok(*one);
+    }
+    // On Phoenix 2.0, the composer calls `ops/typing.rs`'s `send_typing(self, channel_id)` directly through GOT rather
+    // than through `commands/src/tables/typing.rs`. It is the one small function in `ops/typing.rs` with callers.
+    let direct: Vec<Function> = ops.into_iter().filter(|op| !op.guessed && op.end - op.begin < 0x400 && xrefs.calls_to(op.begin).next().is_some()).collect();
+    match direct.as_slice() {
+        [one] => Ok(*one),
         _ => Err(format!("the typing command calls {} functions of {OPS_FILE}, want 1", called.len())),
     }
 }

@@ -428,15 +428,61 @@ fn find_tail_jumper(image: &Image<'_>, target: u32) -> Result<(u32, u32), String
     }
 }
 
+/// Finds the offset where `code` stores the section byte (`val_reg`, or a callee-saved copy of it) into `self_reg`
+/// (or a callee-saved copy of it), returning `(instruction_index, offset)`.
+fn section_store(code: &[Instruction], self_reg: Register, val_reg32: Register, val_reg8: Register) -> Option<(usize, u32)> {
+    let mut self_regs = vec![self_reg];
+    let mut val_regs = vec![val_reg8];
+    for inst in code.iter().take(12) {
+        if inst.mnemonic() == Mnemonic::Mov && inst.op_count() == 2 && inst.op0_kind() == OpKind::Register && inst.op1_kind() == OpKind::Register {
+            if inst.op1_register() == self_reg {
+                self_regs.push(inst.op0_register());
+            }
+            if (inst.op1_register() == val_reg32 || inst.op1_register() == val_reg8)
+                && let Some(low8) = low_byte_reg(inst.op0_register())
+            {
+                val_regs.push(low8);
+            }
+        }
+    }
+    code.iter().enumerate().find_map(|(at, instruction)| {
+        (instruction.code() == Code::Mov_rm8_r8
+            && instruction.op0_kind() == OpKind::Memory
+            && self_regs.contains(&instruction.memory_base())
+            && instruction.memory_index() == Register::None
+            && val_regs.contains(&instruction.op1_register())
+            && instruction.memory_displacement64() > 0x40)
+            .then(|| (at, instruction.memory_displacement64() as u32))
+    })
+}
+
+fn low_byte_reg(reg: Register) -> Option<Register> {
+    Some(match reg {
+        Register::EAX | Register::RAX | Register::AL => Register::AL,
+        Register::EBX | Register::RBX | Register::BL => Register::BL,
+        Register::ECX | Register::RCX | Register::CL => Register::CL,
+        Register::EDX | Register::RDX | Register::DL => Register::DL,
+        Register::ESI | Register::RSI | Register::SIL => Register::SIL,
+        Register::EDI | Register::RDI | Register::DIL => Register::DIL,
+        Register::EBP | Register::RBP | Register::BPL => Register::BPL,
+        Register::R12D | Register::R12 | Register::R12L => Register::R12L,
+        Register::R13D | Register::R13 | Register::R13L => Register::R13L,
+        Register::R14D | Register::R14 | Register::R14L => Register::R14L,
+        Register::R15D | Register::R15 | Register::R15L => Register::R15L,
+        _ => return None,
+    })
+}
+
 /// The load path is what the page switches call right after storing the new section byte. A switch is under 0x100
-/// bytes, stores the byte (`mov [rcx+offset], dl` on Win64; `mov [rdi+offset], sil` on SysV) and calls a `host\load.rs`
-/// function. All switches must agree on `offset`.
+/// bytes, stores the byte (`mov [rcx+offset], dl` on Win64; `mov [rdi+offset], sil` on SysV, or calls a helper that
+/// does) and calls a `host\load.rs` function. All switches must agree on `offset`.
 fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<((u32, u32), u32), String> {
     let loads = index.functions_in_file(image, table, "user\\host\\load.rs");
     if loads.is_empty() {
         return Err("no function names user\\host\\load.rs".into());
     }
-    let (self_reg, val_reg) = if image.format() != Format::Pe { (Register::RDI, Register::SIL) } else { (Register::RCX, Register::DL) };
+    let (self_reg, val_reg32, val_reg8) =
+        if image.format() != Format::Pe { (Register::RDI, Register::ESI, Register::SIL) } else { (Register::RCX, Register::EDX, Register::DL) };
     let mut best: Option<((u32, u32), u32, usize)> = None;
     for load in loads {
         let mut offsets: Vec<u32> = Vec::new();
@@ -445,19 +491,24 @@ fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Res
                 continue;
             }
             let Ok(code) = decode(image, bounds(caller)) else { continue };
-            let store = code.iter().position(|instruction| {
-                instruction.code() == Code::Mov_rm8_r8
-                    && instruction.op0_kind() == OpKind::Memory
-                    && instruction.memory_base() == self_reg
-                    && instruction.memory_index() == Register::None
-                    && instruction.op1_register() == val_reg
-                    && instruction.memory_displacement64() > 0x40
-            });
-            let Some(store) = store else { continue };
-            let calls_load =
-                code[store..].iter().any(|instruction| instruction.mnemonic() == Mnemonic::Call && instruction.near_branch_target() == load.begin as u64);
-            if calls_load {
-                offsets.push(code[store].memory_displacement64() as u32);
+            let Some(load_at) = code.iter().position(|instruction| call_target(image, instruction) == Some(load.begin)) else {
+                continue;
+            };
+            if let Some((_, offset)) = section_store(&code[..load_at], self_reg, val_reg32, val_reg8) {
+                offsets.push(offset);
+                continue;
+            }
+            for inst in &code[..load_at] {
+                if let Some(helper) = call_target(image, inst)
+                    && let Some(func) = image.function_containing(helper)
+                    && func.begin == helper
+                    && !func.guessed
+                    && func.end - func.begin < 0x200
+                    && let Ok(helper_code) = decode(image, bounds(func))
+                    && let Some((_, offset)) = section_store(&helper_code, self_reg, val_reg32, val_reg8)
+                {
+                    offsets.push(offset);
+                }
             }
         }
         offsets.sort_unstable();
