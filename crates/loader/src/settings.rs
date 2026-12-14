@@ -988,7 +988,7 @@ impl GroupTables {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl GroupTables {
     /// Takes our group out. The loop bound drops first, so the walk never reaches a slot being rewritten.
     ///
@@ -1064,13 +1064,13 @@ pub(crate) fn set_hide_endcord(on: bool) {
     HIDE_ENDCORD.store(on, Ordering::Relaxed);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn hide_endcord_on() -> bool {
     HIDE_ENDCORD.load(Ordering::Relaxed)
 }
 
 /// F8 with Hide Endcord on. Runs on Discord's UI thread from the key hook, between frames.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn toggle_hidden() {
     if !hide_endcord_on() {
         return;
@@ -1079,7 +1079,7 @@ pub(crate) fn toggle_hidden() {
 }
 
 /// Brings the group back when Hide Endcord is turned off while hidden. Runs on Discord's UI thread from the key hook.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn keep_visibility() {
     if HIDDEN.load(Ordering::Relaxed) && !hide_endcord_on() {
         set_hidden(false);
@@ -1087,7 +1087,7 @@ pub(crate) fn keep_visibility() {
 }
 
 /// Only from the key hook, which runs on Discord's UI thread as it takes a message, between frames
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn set_hidden(hidden: bool) {
     let Some(tables) = GROUPS.get() else { return };
     let done = if hidden {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use endcord_common::page::Key;
 use endcord_common::page::{
     self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Dropdown, Effect, Grid, Header, Item, Page, Picker, Popup, Search, Section, Tone,
@@ -423,6 +423,11 @@ pub unsafe fn prepare(
     _ = PATHS.set(paths.clone());
     FIRST_ID.store(first_id, Ordering::Relaxed);
     READY.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "linux")]
+    // SAFETY: `image` is Discord's module at `base`, in init before Discord's main thread runs.
+    unsafe {
+        install_linux_input_hooks(image, base, log);
+    }
     log.info("settings: the in-Discord page is ready");
     Ok(())
 }
@@ -2219,6 +2224,194 @@ pub(crate) fn install_key_hook_on(thread: u32) {
 #[cfg(not(windows))]
 pub(crate) fn install_key_hook_on(_thread: u32) {}
 
+#[cfg(target_os = "linux")]
+static WAYLAND_INPUT_ORIG: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+static X11_INPUT_ORIG: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+static PLATFORM_INPUT_DROP: AtomicUsize = AtomicUsize::new(0);
+
+/// Hooks GPUI's Wayland and X11 `handle_input` entry points so typing into the search box or a plugin setting,
+/// and pressing F8 while Hide Endcord is on, work natively on Linux.
+///
+/// # Safety
+/// `image` must be Discord's module at `base`, called in init before Discord's UI thread runs.
+#[cfg(target_os = "linux")]
+unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
+    use endcord_sigscan::Pattern;
+
+    // `WaylandWindow::handle_input(&self, input: PlatformInput)`: ends with `jmp drop_in_place<PlatformInput>` at +0x49.
+    const WAYLAND_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
+        49 89 F6 49 BF FF FF FF FF FF FF FF 7F \
+        4C 8B 2F 4D 39 7D 10 0F 83 ?? ?? ?? ?? \
+        49 83 BD ?? ?? ?? ?? 00 74 19 4C 89 F7 48 81 C4 F8 01 00 00 5B 41 5C 41 5D 41 5E 41 5F 5D E9 ?? ?? ?? ??";
+    // `X11Window::handle_input(&self, input: PlatformInput)`
+    const X11_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
+        49 89 F6 4C 8B 2F 49 8B 45 10 48 B9 FF FF FF FF FF FF FF 7F \
+        48 39 C8 0F 83 ?? ?? ?? ?? 48 8D 48 01 49 89 4D 10 49 8B 8D ?? ?? ?? ??";
+
+    let (Ok(wl_pat), Ok(x11_pat)) = (Pattern::parse(WAYLAND_PAT), Pattern::parse(X11_PAT)) else { return };
+    let found = image.find_code_all(&[wl_pat, x11_pat]);
+    let wayland = &found[0];
+    let x11 = &found[1];
+    if wayland.len() != 1 {
+        log.warn(&format!("settings page: Wayland handle_input pattern matched {} sites; keyboard input disabled", wayland.len()));
+        return;
+    }
+    let wl_rva = wayland[0];
+    let Some(jmp_bytes) = image.read(wl_rva + 0x49, 5) else { return };
+    if jmp_bytes[0] != 0xE9 {
+        return;
+    }
+    let rel = i32::from_le_bytes([jmp_bytes[1], jmp_bytes[2], jmp_bytes[3], jmp_bytes[4]]);
+    let Some(drop_rva) = (wl_rva + 0x49 + 5).checked_add_signed(rel) else { return };
+    PLATFORM_INPUT_DROP.store(base + drop_rva as usize, Ordering::SeqCst);
+
+    let mut wl_ok = false;
+    if let Some(func) = image.function_containing(wl_rva) {
+        let len = (func.end - func.begin) as usize;
+        // SAFETY: `base + func.begin` is the live `WaylandWindow::handle_input` function, `len` bytes long, before UI starts.
+        let bytes = unsafe { std::slice::from_raw_parts((base + func.begin as usize) as *const u8, len) };
+        // SAFETY: `bytes` is one whole live function, no thread runs it during init, and `wayland_input_detour` matches its ABI.
+        if let Ok(hook) = unsafe { endcord_hook::Hook::install(bytes, wayland_input_detour as *const () as usize) } {
+            WAYLAND_INPUT_ORIG.store(hook.original(), Ordering::SeqCst);
+            std::mem::forget(hook);
+            wl_ok = true;
+        }
+    }
+    let mut x11_ok = false;
+    if x11.len() == 1
+        && let Some(func) = image.function_containing(x11[0])
+    {
+        let len = (func.end - func.begin) as usize;
+        // SAFETY: `base + func.begin` is the live `X11Window::handle_input` function, `len` bytes long, before UI starts.
+        let bytes = unsafe { std::slice::from_raw_parts((base + func.begin as usize) as *const u8, len) };
+        // SAFETY: `bytes` is one whole live function, no thread runs it during init, and `x11_input_detour` matches its ABI.
+        if let Ok(hook) = unsafe { endcord_hook::Hook::install(bytes, x11_input_detour as *const () as usize) } {
+            X11_INPUT_ORIG.store(hook.original(), Ordering::SeqCst);
+            std::mem::forget(hook);
+            x11_ok = true;
+        }
+    }
+    log.info(&format!("settings page: keyboard input hook installed (wayland={wl_ok}, x11={x11_ok})"));
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn wayland_input_detour(window: *mut u8, input: *mut u8) {
+    // SAFETY: forwarded from GPUI's `WaylandWindow::handle_input`.
+    unsafe { linux_handle_input(window, input, WAYLAND_INPUT_ORIG.load(Ordering::Relaxed)) };
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn x11_input_detour(window: *mut u8, input: *mut u8) {
+    // SAFETY: forwarded from GPUI's `X11Window::handle_input`.
+    unsafe { linux_handle_input(window, input, X11_INPUT_ORIG.load(Ordering::Relaxed)) };
+}
+
+/// Reads a Rust `String` (`{ cap, ptr, len }`) from GPUI's `Keystroke`, returning `None` if absent (`cap == usize::MAX`),
+/// empty, too long, or unreadable.
+#[cfg(target_os = "linux")]
+unsafe fn read_gpui_string(addr: usize) -> Option<String> {
+    if !crate::settings::readable(addr, 24) {
+        return None;
+    }
+    // SAFETY: 24 bytes at `addr` were just checked readable.
+    let (cap, ptr, len) = unsafe {
+        (
+            std::ptr::read_unaligned(addr as *const usize),
+            std::ptr::read_unaligned((addr + 8) as *const usize),
+            std::ptr::read_unaligned((addr + 16) as *const usize),
+        )
+    };
+    if cap == usize::MAX || len == 0 || len > 64 || ptr == 0 || !crate::settings::readable(ptr, len) {
+        return None;
+    }
+    // SAFETY: `ptr..ptr + len` was just checked readable.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
+    type HandleInput = unsafe extern "C" fn(*mut u8, *mut u8);
+    type DropInput = unsafe extern "C" fn(*mut u8);
+
+    let _scope = guard::enter(Feature::Keys);
+    let mut consume = false;
+    if !input.is_null() && crate::settings::readable(input as usize, 0x40) {
+        // SAFETY: `input` is a live `gpui::PlatformInput` (0x48 bytes), readable check passed.
+        let tag = unsafe { std::ptr::read_unaligned(input as *const u32) };
+        // `PlatformInput::KeyDown` has discriminant 7; `Keystroke` sits at +0x08..+0x40.
+        if tag == 7 {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::settings::keep_visibility();
+                let base = input as usize;
+                // SAFETY: `base..base + 0x40` was checked readable above.
+                let (control, alt, shift, platform) = unsafe {
+                    (
+                        std::ptr::read_unaligned((base + 0x38) as *const u8) != 0,
+                        std::ptr::read_unaligned((base + 0x39) as *const u8) != 0,
+                        std::ptr::read_unaligned((base + 0x3a) as *const u8) != 0,
+                        std::ptr::read_unaligned((base + 0x3b) as *const u8) != 0,
+                    )
+                };
+                // SAFETY: `read_gpui_string` validates every pointer before reading.
+                let key = unsafe { read_gpui_string(base + 0x08) }.unwrap_or_default();
+                if SEARCHING.load(Ordering::Relaxed) {
+                    if alt || platform {
+                        return false;
+                    }
+                    match key.as_str() {
+                        "escape" => type_key(Key::Cancel),
+                        "enter" | "tab" => type_key(Key::Done),
+                        "backspace" if control => type_key(Key::DeleteWord),
+                        "backspace" => type_key(Key::Backspace),
+                        "v" | "V" if control => paste(),
+                        _ if control => {}
+                        _ => {
+                            // SAFETY: `read_gpui_string` validates every pointer before reading.
+                            if let Some(text) = unsafe { read_gpui_string(base + 0x20) } {
+                                let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                                if !clean.is_empty() {
+                                    type_text(&clean);
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
+                if key == "f8" && !control && !alt && !shift && !platform && crate::settings::hide_endcord_on() {
+                    crate::settings::toggle_hidden();
+                    return true;
+                }
+                false
+            }));
+            match result {
+                Ok(took) => consume = took,
+                Err(_) => SEARCHING.store(false, Ordering::Relaxed),
+            }
+        }
+    }
+    if consume {
+        let drop_fn = PLATFORM_INPUT_DROP.load(Ordering::Relaxed);
+        if drop_fn != 0 {
+            // SAFETY: `drop_fn` is `drop_in_place<PlatformInput>`, and we own `input` by not calling `orig`.
+            unsafe {
+                let drop_input: DropInput = std::mem::transmute(drop_fn);
+                drop_input(input);
+            }
+            return;
+        }
+    }
+    if orig != 0 {
+        // SAFETY: `orig` is the trampoline for the hooked `handle_input`.
+        unsafe {
+            let original: HandleInput = std::mem::transmute(orig);
+            original(window, input);
+        }
+    }
+}
+
 /// Sees every message Discord's UI thread takes from its queue. While the search box takes keys they go to it instead
 /// of Discord, and any mouse click ends that (a click on the box starts it again). Otherwise a bare F8 toggles
 /// Endcord's group while Hide Endcord is on, unseen by Discord.
@@ -2420,7 +2613,7 @@ fn take_message(message: &mut MSG) {
 }
 
 /// Ctrl+V: the clipboard's text, up to its first line, goes into the search box
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn paste() {
     let text = clipboard_text();
     type_text(text.lines().next().unwrap_or_default());
@@ -2571,7 +2764,7 @@ fn update_linked() {
 }
 
 /// Several characters at once (a paste): typed in one go, drawn once
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn type_text(text: &str) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
@@ -2590,7 +2783,7 @@ fn type_text(text: &str) {
 }
 
 /// Sends a key to the search box or the setting being typed into, and redraws if it changed anything
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn type_key(key: Key) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
@@ -2608,7 +2801,7 @@ fn type_key(key: Key) {
 
 /// Asks for a redraw from outside Discord's handlers (a key taken from the queue), only when the App's `RefCell` flag
 /// just before it reads 0 and [`APP_CELL_SEEN`] confirmed that layout. Otherwise the key shows at Discord's next draw.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn redraw_outside_a_frame() {
     static SAID: AtomicBool = AtomicBool::new(false);
     let app = APP.load(Ordering::Relaxed);
