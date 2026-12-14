@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::scan::{LazyIndex, MANIFEST};
 #[cfg(any(windows, unix))]
-use crate::{actions, member_since, serde_hooks, typing};
+use crate::{actions, member_since, serde_hooks, telemetry, typing};
 use crate::{native_map, settings_map};
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,6 +112,8 @@ fn hooked_sites(image: &Image<'_>, index: &LazyIndex<'_, '_>, checks: &mut Vec<C
 
     checks.push(timed("typing", "hiding your typing", || typing::derive(index).and_then(|function| hookable(image, function))));
     checks.push(timed("member since", "CustomProfile's Member Since date", || member_since::derive(image).and_then(|function| hookable(image, function))));
+    checks
+        .push(timed("telemetry blocker", "blocking Discord telemetry and metrics", || telemetry::derive(index).and_then(|function| hookable(image, function))));
     checks.push(timed("your actions", "notices about your own friend, group and server actions", || {
         let found = actions::derive(index);
         let kinds = [0, 1, 2].map(|kind| found.iter().filter(|(k, _)| *k == kind).count());

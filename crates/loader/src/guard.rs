@@ -38,10 +38,12 @@ pub enum Feature {
     Actions,
     /// The pets thread
     Pets,
+    /// `telemetry::send_request_detour`
+    Telemetry,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 12] = [
+    pub const ALL: [Feature; 13] = [
         Feature::Gateway,
         Feature::SettingsRows,
         Feature::SettingsPage,
@@ -54,6 +56,7 @@ impl Feature {
         Feature::Typing,
         Feature::Actions,
         Feature::Pets,
+        Feature::Telemetry,
     ];
 
     /// `guard.json` keeps strikes by it, so it never changes
@@ -71,6 +74,7 @@ impl Feature {
             Feature::Typing => "typing",
             Feature::Actions => "actions",
             Feature::Pets => "pets",
+            Feature::Telemetry => "telemetry",
         }
     }
 
@@ -89,6 +93,7 @@ impl Feature {
             Feature::Typing => "Typing indicator",
             Feature::Actions => "Action notices",
             Feature::Pets => "Pets",
+            Feature::Telemetry => "Telemetry blocker",
         }
     }
 

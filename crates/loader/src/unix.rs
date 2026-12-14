@@ -289,6 +289,7 @@ fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint:
             crate::actions::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::typing::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::member_since::install_at(&image, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
+            crate::telemetry::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
         }
     }
     if !hooks.is_empty() {

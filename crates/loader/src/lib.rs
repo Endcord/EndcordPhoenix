@@ -41,6 +41,8 @@ pub mod images;
 #[cfg(any(windows, unix))]
 pub mod member_since;
 #[cfg(any(windows, unix))]
+pub mod telemetry;
+#[cfg(any(windows, unix))]
 mod settings;
 #[cfg(windows)]
 mod sound;
