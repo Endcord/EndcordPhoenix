@@ -130,7 +130,7 @@ mod tests {
             assets: Vec::new(),
         };
         update::save_check(&paths, &update::compare("0.1.0", &release, 1)).unwrap();
-        assert_eq!(download(&paths).unwrap_err(), "v99.0.0 has no endcord.dll to install");
+        assert_eq!(download(&paths).unwrap_err(), format!("v99.0.0 has no {} to install", endcord_common::LOADER_FILE));
         _ = std::fs::remove_dir_all(root);
     }
 }
