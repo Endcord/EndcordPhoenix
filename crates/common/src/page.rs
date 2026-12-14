@@ -2949,7 +2949,7 @@ mod tests {
         let paths = scratch("go-back");
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
-        fs::write(install.join("endcord.dll"), b"old").unwrap();
+        fs::write(install.join(crate::LOADER_FILE), b"old").unwrap();
         let has_go_back = |paths: &Paths| {
             build(paths, "updates", &Catalog::new(), "0.2.0", &View::default())
                 .controls()
@@ -2957,7 +2957,7 @@ mod tests {
                 .any(|control| matches!(control, Control::Button(Action::RollBack)))
         };
         assert!(!has_go_back(&paths));
-        update::stage(&paths, &[("endcord.dll".into(), b"new".to_vec())], "0.2.0", 1).unwrap();
+        update::stage(&paths, &[(crate::LOADER_FILE.into(), b"new".to_vec())], "0.2.0", 1).unwrap();
         update::apply_staged(&paths, &install, "0.1.0").unwrap();
         assert!(has_go_back(&paths));
         assert_eq!(act(&paths, &Action::RollBack, true, &mut View::default()).unwrap(), Some(Effect::RollBack));

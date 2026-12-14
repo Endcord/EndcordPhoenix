@@ -43,6 +43,18 @@ pub fn repository(config: &Config) -> String {
 pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe", "endcord-start.exe", "endcord-check.exe"];
 /// The files a Linux release replaces
 pub const UPDATABLE_LINUX: &[&str] = &["libendcord.so", "endcord-launch", "endcord-check"];
+/// The files the updater replaces on this OS
+pub const fn platform_updatable() -> &'static [&'static str] {
+    #[cfg(target_os = "linux")]
+    {
+        UPDATABLE_LINUX
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        UPDATABLE
+    }
+}
+
 /// The release file listing each file's SHA-256, as `sha256sum` writes it
 pub const SUMS: &str = "SHA256SUMS";
 /// `SUMS` signed with Endcord's release key: `openssl dgst -sha256 -sign <key> -out SHA256SUMS.sig SHA256SUMS`
@@ -187,7 +199,7 @@ impl Release {
 
     /// The release's own copies of the files the updater replaces, by exact name
     pub fn files(&self) -> Vec<Asset> {
-        UPDATABLE.iter().filter_map(|name| self.assets.iter().find(|asset| asset.name == *name)).cloned().collect()
+        platform_updatable().iter().filter_map(|name| self.assets.iter().find(|asset| asset.name == *name)).cloned().collect()
     }
 
     pub fn sums(&self) -> Option<&Asset> {
@@ -253,8 +265,8 @@ pub fn compare(current: &str, release: &Release, checked_at: u64) -> Check {
     match (Version::parse(current), release.version()) {
         (Some(running), Some(latest)) => {
             check.available = latest > running;
-            if check.available && !check.files.iter().any(|file| file.name == "endcord.dll") {
-                check.problem = Some(format!("{} has no endcord.dll to install", release.tag_name));
+            if check.available && !check.files.iter().any(|file| file.name == crate::LOADER_FILE) {
+                check.problem = Some(format!("{} has no {} to install", release.tag_name, crate::LOADER_FILE));
             } else if check.available && check.sums.is_none() {
                 check.problem = Some(format!("{} has no {SUMS} to check its files against", release.tag_name));
             } else if check.available && !SIGNING_KEYS.is_empty() && check.signature.is_none() {
@@ -314,7 +326,7 @@ impl Paths {
 /// The staged update, when there is a complete one
 pub fn staged(paths: &Paths) -> Option<Staged> {
     let staged: Staged = serde_json::from_slice(&fs::read(paths.staged().join("update.json")).ok()?).ok()?;
-    staged.files.iter().all(|file| UPDATABLE.contains(&file.as_str()) && paths.staged().join(file).is_file()).then_some(staged)
+    staged.files.iter().all(|file| platform_updatable().contains(&file.as_str()) && paths.staged().join(file).is_file()).then_some(staged)
 }
 
 /// `SHA256SUMS`'s lines, `<hex>  <name>` (or `<hex> *<name>`), by file name
@@ -359,14 +371,14 @@ pub fn stage(paths: &Paths, files: &[(String, Vec<u8>)], version: &str, now: u64
     _ = fs::remove_dir_all(&target);
     fs::create_dir_all(&target)?;
     let mut staged_files = Vec::new();
-    for name in UPDATABLE {
+    for name in platform_updatable() {
         let Some((_, bytes)) = files.iter().find(|(file, _)| file == name) else { continue };
         fs::write(target.join(name), bytes)?;
         staged_files.push((*name).to_owned());
     }
-    if !staged_files.iter().any(|file| file == "endcord.dll") {
+    if !staged_files.iter().any(|file| file == crate::LOADER_FILE) {
         _ = fs::remove_dir_all(&target);
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "the update has no endcord.dll"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update has no {}", crate::LOADER_FILE)));
     }
     let staged = Staged { version: version.to_owned(), files: staged_files, staged_at: now, replaced_by: None };
     write_atomic(&target.join("update.json"), &serde_json::to_vec_pretty(&staged).map_err(io::Error::other)?)?;
@@ -452,7 +464,8 @@ fn keep_previous(paths: &Paths, install: &Path, current: &str, replaced_by: &str
 /// The version the last update replaced, when its files are all still kept
 pub fn previous(paths: &Paths) -> Option<Staged> {
     let previous: Staged = serde_json::from_slice(&fs::read(paths.previous().join("update.json")).ok()?).ok()?;
-    let whole = !previous.files.is_empty() && previous.files.iter().all(|file| UPDATABLE.contains(&file.as_str()) && paths.previous().join(file).is_file());
+    let whole =
+        !previous.files.is_empty() && previous.files.iter().all(|file| platform_updatable().contains(&file.as_str()) && paths.previous().join(file).is_file());
     whole.then_some(previous)
 }
 
@@ -540,7 +553,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// Removes `.old` files left by a previous apply. One still in use stays until next time.
 pub fn cleanup_old(install: &Path) {
-    for file in UPDATABLE {
+    for file in platform_updatable() {
         _ = fs::remove_file(install.join(format!("{file}.old")));
     }
 }
@@ -621,9 +634,15 @@ mod tests {
         assert!(ambiguous.windows_archive().is_none());
     }
 
+    const LOADER: &str = crate::LOADER_FILE;
+    #[cfg(target_os = "linux")]
+    const LAUNCHER: &str = "endcord-launch";
+    #[cfg(not(target_os = "linux"))]
+    const LAUNCHER: &str = "endcord-launch.exe";
+
     #[test]
     fn a_newer_release_is_available_and_an_older_one_is_not() {
-        let newer = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip", "endcord.dll", "SHA256SUMS"]), 5);
+        let newer = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip", LOADER, "SHA256SUMS"]), 5);
         assert!(newer.available && newer.problem.is_none());
         assert_eq!(newer.archive.unwrap().name, "endcord-windows.zip");
         let same = compare("0.2.0", &release("v0.2.0", &["endcord-windows.zip"]), 5);
@@ -648,12 +667,12 @@ mod tests {
     #[test]
     fn an_older_staged_update_is_thrown_away() {
         let paths = scratch("older-staged");
-        stage(&paths, &[("endcord.dll".into(), b"old".to_vec())], "0.2.0", 1).unwrap();
+        stage(&paths, &[(LOADER.into(), b"old".to_vec())], "0.2.0", 1).unwrap();
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
-        fs::write(install.join("endcord.dll"), b"newer, put in by hand").unwrap();
+        fs::write(install.join(LOADER), b"newer, put in by hand").unwrap();
         assert_eq!(apply_staged(&paths, &install, "0.3.0").unwrap(), None);
-        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"newer, put in by hand");
+        assert_eq!(fs::read(install.join(LOADER)).unwrap(), b"newer, put in by hand");
         assert!(staged(&paths).is_none(), "and gone");
         _ = fs::remove_dir_all(&paths.root);
     }
@@ -680,20 +699,20 @@ mod tests {
     #[test]
     fn staging_keeps_only_our_files_and_applying_puts_them_in_place() {
         let paths = scratch("stage");
-        let files = [("endcord.dll", "new dll"), ("endcord-launch.exe", "new launcher"), ("endcord.exe", "retired panel"), ("evil.bat", "nope")]
+        let files = [(LOADER, "new dll"), (LAUNCHER, "new launcher"), ("endcord.exe", "retired panel"), ("evil.bat", "nope")]
             .map(|(name, bytes)| (name.to_owned(), bytes.as_bytes().to_vec()));
         let staged = stage(&paths, &files, "0.2.0", 7).unwrap();
-        assert_eq!(staged.files, vec!["endcord.dll".to_owned(), "endcord-launch.exe".to_owned()]);
+        assert_eq!(staged.files, vec![LOADER.to_owned(), LAUNCHER.to_owned()]);
         assert_eq!(super::staged(&paths).unwrap().version, "0.2.0");
         assert!(!paths.staged().join("evil.bat").exists());
 
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
-        fs::write(install.join("endcord.dll"), b"old dll").unwrap();
+        fs::write(install.join(LOADER), b"old dll").unwrap();
         fs::write(install.join("endcord.exe"), b"old panel").unwrap();
         assert_eq!(apply_staged(&paths, &install, "0.1.0").unwrap().as_deref(), Some("0.2.0"));
-        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"new dll");
-        assert_eq!(fs::read(install.join("endcord-launch.exe")).unwrap(), b"new launcher");
+        assert_eq!(fs::read(install.join(LOADER)).unwrap(), b"new dll");
+        assert_eq!(fs::read(install.join(LAUNCHER)).unwrap(), b"new launcher");
         assert!(!install.join("endcord.exe").exists(), "the retired panel is removed");
         assert!(!install.join("evil.bat").exists());
         assert!(super::staged(&paths).is_none(), "the staged folder is gone once applied");
@@ -706,31 +725,31 @@ mod tests {
         let paths = scratch("roll-back");
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
-        fs::write(install.join("endcord.dll"), b"0.1.0 dll").unwrap();
-        fs::write(install.join("endcord-launch.exe"), b"0.1.0 launcher").unwrap();
+        fs::write(install.join(LOADER), b"0.1.0 dll").unwrap();
+        fs::write(install.join(LAUNCHER), b"0.1.0 launcher").unwrap();
         assert!(previous(&paths).is_none());
-        stage(&paths, &[("endcord.dll".into(), b"0.2.0 dll".to_vec()), ("endcord-launch.exe".into(), b"0.2.0 launcher".to_vec())], "0.2.0", 1).unwrap();
+        stage(&paths, &[(LOADER.into(), b"0.2.0 dll".to_vec()), (LAUNCHER.into(), b"0.2.0 launcher".to_vec())], "0.2.0", 1).unwrap();
         apply_staged(&paths, &install, "0.1.0").unwrap();
-        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.2.0 dll");
+        assert_eq!(fs::read(install.join(LOADER)).unwrap(), b"0.2.0 dll");
         assert_eq!(previous(&paths).unwrap().version, "0.1.0");
         assert_eq!(previous(&paths).unwrap().replaced_by.as_deref(), Some("0.2.0"));
         assert_eq!(check_installed(&paths, &install, 5).unwrap().changed, None, "the files match what the update put in");
-        fs::write(install.join("endcord-launch.exe"), b"something else").unwrap();
-        assert_eq!(check_installed(&paths, &install, 6).unwrap().changed.as_deref(), Some("endcord-launch.exe"));
+        fs::write(install.join(LAUNCHER), b"something else").unwrap();
+        assert_eq!(check_installed(&paths, &install, 6).unwrap().changed.as_deref(), Some(LAUNCHER));
         assert_eq!(integrity(&paths).unwrap().checked_at, 6);
-        fs::write(install.join("endcord-launch.exe"), b"0.2.0 launcher").unwrap();
+        fs::write(install.join(LAUNCHER), b"0.2.0 launcher").unwrap();
         // Every file different: put in by hand since, so the record goes rather than claim they changed
         let kept_installed = fs::read(paths.installed()).unwrap();
-        fs::write(install.join("endcord.dll"), b"by hand").unwrap();
-        fs::write(install.join("endcord-launch.exe"), b"by hand").unwrap();
+        fs::write(install.join(LOADER), b"by hand").unwrap();
+        fs::write(install.join(LAUNCHER), b"by hand").unwrap();
         assert!(check_installed(&paths, &install, 8).is_none() && !paths.installed().exists() && integrity(&paths).is_none());
         fs::write(paths.installed(), kept_installed).unwrap();
-        fs::write(install.join("endcord.dll"), b"0.2.0 dll").unwrap();
-        fs::write(install.join("endcord-launch.exe"), b"0.2.0 launcher").unwrap();
+        fs::write(install.join(LOADER), b"0.2.0 dll").unwrap();
+        fs::write(install.join(LAUNCHER), b"0.2.0 launcher").unwrap();
         fs::write(paths.update_check(), b"{}").unwrap();
         assert_eq!(roll_back(&paths, &install).unwrap().as_deref(), Some("0.1.0"));
-        assert_eq!(fs::read(install.join("endcord.dll")).unwrap(), b"0.1.0 dll");
-        assert_eq!(fs::read(install.join("endcord-launch.exe")).unwrap(), b"0.1.0 launcher");
+        assert_eq!(fs::read(install.join(LOADER)).unwrap(), b"0.1.0 dll");
+        assert_eq!(fs::read(install.join(LAUNCHER)).unwrap(), b"0.1.0 launcher");
         assert!(previous(&paths).is_none(), "once");
         assert_eq!(roll_back(&paths, &install).unwrap(), None);
         assert!(!paths.update_check().exists(), "the check that offered it is gone");
@@ -743,11 +762,11 @@ mod tests {
         let paths = scratch("retry");
         let install = paths.root.join("install");
         fs::create_dir_all(&install).unwrap();
-        fs::write(install.join("endcord.dll"), b"0.1.0").unwrap();
-        keep_previous(&paths, &install, "0.1.0", "0.2.0", &["endcord.dll".into()]).unwrap();
-        fs::write(install.join("endcord.dll"), b"half of 0.2.0").unwrap();
-        keep_previous(&paths, &install, "0.1.0", "0.2.0", &["endcord.dll".into()]).unwrap();
-        assert_eq!(fs::read(paths.previous().join("endcord.dll")).unwrap(), b"0.1.0");
+        fs::write(install.join(LOADER), b"0.1.0").unwrap();
+        keep_previous(&paths, &install, "0.1.0", "0.2.0", &[LOADER.into()]).unwrap();
+        fs::write(install.join(LOADER), b"half of 0.2.0").unwrap();
+        keep_previous(&paths, &install, "0.1.0", "0.2.0", &[LOADER.into()]).unwrap();
+        assert_eq!(fs::read(paths.previous().join(LOADER)).unwrap(), b"0.1.0");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -761,20 +780,20 @@ mod tests {
     #[test]
     fn an_update_without_the_loader_is_refused() {
         let paths = scratch("refuse");
-        assert!(stage(&paths, &[("endcord-launch.exe".into(), b"launcher only".to_vec())], "0.2.0", 1).is_err());
+        assert!(stage(&paths, &[(LAUNCHER.into(), b"launcher only".to_vec())], "0.2.0", 1).is_err());
         assert!(super::staged(&paths).is_none());
         _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]
     fn a_release_needs_the_loader_and_its_sums() {
-        let full = compare("0.1.0", &release("v0.2.0", &["endcord.dll", "endcord-launch.exe", "SHA256SUMS", "endcord-phoenix-windows-x64.zip"]), 5);
+        let full = compare("0.1.0", &release("v0.2.0", &[LOADER, LAUNCHER, "SHA256SUMS", "endcord-phoenix-windows-x64.zip"]), 5);
         assert!(full.available && full.problem.is_none(), "{:?}", full.problem);
-        assert_eq!(full.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["endcord.dll", "endcord-launch.exe"]);
-        let unsummed = compare("0.1.0", &release("v0.2.0", &["endcord.dll"]), 5);
+        assert_eq!(full.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), [LOADER, LAUNCHER]);
+        let unsummed = compare("0.1.0", &release("v0.2.0", &[LOADER]), 5);
         assert_eq!(unsummed.problem.as_deref(), Some("v0.2.0 has no SHA256SUMS to check its files against"));
         let zip_only = compare("0.1.0", &release("v0.2.0", &["endcord-phoenix-windows-x64.zip", "SHA256SUMS"]), 5);
-        assert_eq!(zip_only.problem.as_deref(), Some("v0.2.0 has no endcord.dll to install"));
+        assert_eq!(zip_only.problem.as_deref(), Some(format!("v0.2.0 has no {LOADER} to install").as_str()));
     }
 
     #[test]
@@ -844,7 +863,7 @@ mod tests {
         assert!(check_signature(sums, None, &[key]).unwrap_err().contains("has no SHA256SUMS.sig"));
         assert!(check_signature(b"abc123  endcord.dll\nmessage 2\n", Some(&signature), &[key]).unwrap_err().contains("isn't signed by"));
 
-        let release = release("v0.2.0", &["endcord.dll", "SHA256SUMS", "SHA256SUMS.sig"]);
+        let release = release("v0.2.0", &[LOADER, "SHA256SUMS", "SHA256SUMS.sig"]);
         assert!(compare("0.1.0", &release, 5).signature.is_some_and(|asset| asset.name == SIGNATURE));
     }
 
@@ -861,8 +880,8 @@ mod tests {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let keep = |kept_at: u64| {
             fs::create_dir_all(paths.previous()).unwrap();
-            fs::write(paths.previous().join("endcord.dll"), b"old").unwrap();
-            let previous = Staged { version: "0.1.0".into(), files: vec!["endcord.dll".into()], staged_at: kept_at, replaced_by: None };
+            fs::write(paths.previous().join(LOADER), b"old").unwrap();
+            let previous = Staged { version: "0.1.0".into(), files: vec![LOADER.into()], staged_at: kept_at, replaced_by: None };
             fs::write(paths.previous().join("update.json"), serde_json::to_vec(&previous).unwrap()).unwrap();
         };
         keep(now - 60_000);

@@ -48,33 +48,71 @@ jobs:
           $lines += "version ${{ github.ref_name }}"
           [IO.File]::WriteAllText("SHA256SUMS", ($lines -join "`n") + "`n")
           Copy-Item "$out/endcord.dll", "$out/endcord-launch.exe", "$out/endcord-start.exe", "$out/endcord-check.exe" .
-      - name: Publish
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: windows-x64
+          path: |
             endcord-phoenix-windows-x64.zip
             endcord.dll
             endcord-launch.exe
             endcord-start.exe
             endcord-check.exe
-            SHA256SUMS
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace --release
+      - name: Build
+        run: cargo build --release -p endcord-loader -p endcord-launcher
+      - name: Package
+        run: |
+          out="endcord-phoenix-linux-x64"
+          mkdir -p "$out"
+          cp target/release/libendcord.so target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
+          tar -czf "$out.tar.gz" "$out"
+          cp "$out/libendcord.so" "$out/endcord-launch" "$out/endcord-check" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            endcord-phoenix-linux-x64.tar.gz
+            libendcord.so
+            endcord-launch
+            endcord-check
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release-files
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64
+          path: release-files
+      - name: Checksums
+        run: |
+          cd release-files
+          sha256sum endcord.dll endcord-launch.exe endcord-start.exe endcord-check.exe endcord-phoenix-windows-x64.zip \
+            libendcord.so endcord-launch endcord-check endcord-phoenix-linux-x64.tar.gz > SHA256SUMS
+          # Signed with the hashes, so an old signed release can't be published again under a newer tag
+          echo "version ${{ github.ref_name }}" >> SHA256SUMS
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 
-  # Linux and macOS builds run in report-only mode (docs/PLATFORMS.md). They're attached to the workflow run, not the
-  # release, so the updater and SHA256SUMS stay Windows-only until hooks are measured there.
+  # macOS builds are blocked by Discord's hardened runtime (docs/PLATFORMS.md) and stay as workflow preview artifacts.
   preview:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux-x64
-            library: libendcord.so
-          - os: macos-latest
-            name: macos-arm64
-            library: libendcord.dylib
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -83,11 +121,11 @@ jobs:
         run: cargo build --release -p endcord-loader -p endcord-launcher
       - name: Package
         run: |
-          out="endcord-phoenix-${{ matrix.name }}-preview"
+          out="endcord-phoenix-macos-arm64-preview"
           mkdir -p "$out"
-          cp "target/release/${{ matrix.library }}" target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
+          cp target/release/libendcord.dylib target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
           tar -czf "$out.tar.gz" "$out"
       - uses: actions/upload-artifact@v4
         with:
-          name: endcord-phoenix-${{ matrix.name }}-preview
-          path: endcord-phoenix-${{ matrix.name }}-preview.tar.gz
+          name: endcord-phoenix-macos-arm64-preview
+          path: endcord-phoenix-macos-arm64-preview.tar.gz
