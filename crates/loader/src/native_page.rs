@@ -2298,12 +2298,14 @@ unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
 
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn wayland_input_detour(window: *mut u8, input: *mut u8) {
+    let _scope = guard::enter(Feature::Keys);
     // SAFETY: forwarded from GPUI's `WaylandWindow::handle_input`.
     unsafe { linux_handle_input(window, input, WAYLAND_INPUT_ORIG.load(Ordering::Relaxed)) };
 }
 
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn x11_input_detour(window: *mut u8, input: *mut u8) {
+    let _scope = guard::enter(Feature::Keys);
     // SAFETY: forwarded from GPUI's `X11Window::handle_input`.
     unsafe { linux_handle_input(window, input, X11_INPUT_ORIG.load(Ordering::Relaxed)) };
 }
@@ -2336,7 +2338,6 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
     type HandleInput = unsafe extern "C" fn(*mut u8, *mut u8);
     type DropInput = unsafe extern "C" fn(*mut u8);
 
-    let _scope = guard::enter(Feature::Keys);
     let mut consume = false;
     if !input.is_null() && crate::settings::readable(input as usize, 0x40) {
         // SAFETY: `input` is a live `gpui::PlatformInput` (0x48 bytes), readable check passed.
