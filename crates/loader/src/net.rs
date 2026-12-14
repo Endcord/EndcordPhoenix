@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -19,6 +19,15 @@ const MOST: usize = 8 << 20;
 const IN_FLIGHT: usize = 16;
 const TIMEOUT: Duration = Duration::from_secs(15);
 static FLYING: AtomicUsize = AtomicUsize::new(0);
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_offline(on: bool) {
+    OFFLINE.store(on, Ordering::Relaxed);
+}
+
+pub fn is_offline() -> bool {
+    OFFLINE.load(Ordering::Relaxed)
+}
 /// Per plugin, so one can't take every slot
 const PLUGIN_IN_FLIGHT: usize = 6;
 static PER_PLUGIN: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
@@ -79,6 +88,10 @@ pub enum Answer {
 
 /// `done` runs on the request's thread
 pub fn fetch(plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 'static) {
+    if is_offline() {
+        done(Answer::Failed("offline mode is on".into()));
+        return;
+    }
     if !request.url.to_ascii_lowercase().starts_with("https://") {
         done(Answer::Failed("only https:// addresses are fetched".into()));
         return;
@@ -118,6 +131,9 @@ fn run(request: &Request) -> Answer {
 
 /// Blocking https GET, for sounds
 pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
+    if is_offline() {
+        return Err("offline mode is on".into());
+    }
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err("only https:// addresses are fetched".into());
     }

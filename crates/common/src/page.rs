@@ -245,6 +245,12 @@ pub enum Action {
     DebugLog,
     /// Log where Discord crashes, from the next start
     CrashProbe,
+    /// Block Discord's native `/science`, `/metrics`, `/track`, and crash-report telemetry requests
+    BlockTelemetry,
+    /// Strip tracking parameters from links opened in the browser
+    CleanLinks,
+    /// Block all external network requests made by Endcord itself
+    OfflineMode,
     /// Delete the locator cache so the next start scans Discord again
     ClearCache,
     /// Forget this build's crashes, so what they turned off comes back at the next start
@@ -1588,6 +1594,26 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         );
     }
 
+    let mut privacy = Section::new("Privacy");
+    privacy.switch(
+        Action::BlockTelemetry,
+        "Block Discord telemetry",
+        "Drops Discord's /science, /metrics, /track and crash-report requests before they leave your machine",
+        config.block_telemetry,
+    );
+    privacy.switch(
+        Action::CleanLinks,
+        "Strip tracking from opened links",
+        "Removes utm_*, fbclid, gclid, si and similar tracking parameters when opening links",
+        config.clean_links,
+    );
+    privacy.switch(
+        Action::OfflineMode,
+        "Offline mode",
+        "Blocks all external Endcord network requests, including update checks and remote plugin fetches",
+        config.offline_mode,
+    );
+
     let mut developer = Section::new("Developer");
     developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
     #[cfg(windows)]
@@ -1632,7 +1658,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let mut blocks: Vec<Block> = held_block(status.as_ref()).into_iter().collect();
     blocks.extend(guard_block(paths, status.as_ref()));
     blocks.extend(health_block(status.as_ref()));
-    blocks.extend([Block::Section(general), Block::Section(developer), Block::Section(trouble), Block::Section(about)]);
+    blocks.extend([Block::Section(general), Block::Section(privacy), Block::Section(developer), Block::Section(trouble), Block::Section(about)]);
     Page { header, blocks }
 }
 
@@ -2100,6 +2126,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::StartMinimized => config_change(&|config| config.start_minimized = on).map(|()| Some(Effect::Login)),
         Action::DebugLog => config_change(&|config| config.debug_log = on).map(|()| None),
         Action::CrashProbe => config_change(&|config| config.crash_probe = on).map(|()| None),
+        Action::BlockTelemetry => config_change(&|config| config.block_telemetry = on).map(|()| None),
+        Action::CleanLinks => config_change(&|config| config.clean_links = on).map(|()| None),
+        Action::OfflineMode => config_change(&|config| config.offline_mode = on).map(|()| None),
         Action::Location(location) if on => config_change(&|config| config.settings_location = *location).map(|()| Some(Effect::Location(*location))),
         Action::ClearCache if on => match fs::remove_dir_all(paths.cache()) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -2796,7 +2825,7 @@ mod tests {
         assert_eq!(page.header.status, None, "nothing to say while all is well");
         let titles: Vec<&str> =
             page.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section.title.as_str()) } else { None }).collect();
-        assert_eq!(titles, ["General", "Developer", "Troubleshooting", "About"]);
+        assert_eq!(titles, ["General", "Privacy", "Developer", "Troubleshooting", "About"]);
         let actions: Vec<&Action> = page.buttons().into_iter().map(|button| &button.action).collect();
         for wanted in [
             Action::Reload,

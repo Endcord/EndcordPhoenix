@@ -175,11 +175,92 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
+        restrict_dir(parent);
     }
     let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = path.with_extension(format!("{}.{write}.tmp", std::process::id()));
     fs::write(&temporary, contents)?;
+    restrict_file(&temporary);
     fs::rename(&temporary, path).inspect_err(|_| _ = fs::remove_file(&temporary))
+}
+
+/// Restricts an Endcord data directory to owner-only (`0700`) on Unix
+#[cfg(unix)]
+pub fn restrict_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+pub fn restrict_dir(_path: &Path) {}
+
+/// Restricts an Endcord data file (config, storage, logs, status) to owner-only (`0600`) on Unix
+#[cfg(unix)]
+pub fn restrict_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+pub fn restrict_file(_path: &Path) {}
+
+/// Strips common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `si`, `igsh`, etc.) from an HTTP(S) URL
+/// while keeping non-tracking parameters and any `#fragment` intact.
+pub fn strip_url_tracking(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return url.to_owned();
+    }
+    let (before_frag, frag) = match url.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (url, None),
+    };
+    let Some((base, query)) = before_frag.split_once('?') else {
+        return url.to_owned();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            if pair.is_empty() {
+                return false;
+            }
+            let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
+            !(key.starts_with("utm_")
+                || matches!(
+                    key.as_str(),
+                    "fbclid"
+                        | "gclid"
+                        | "dclid"
+                        | "msclkid"
+                        | "yclid"
+                        | "si"
+                        | "igsh"
+                        | "igshid"
+                        | "mc_cid"
+                        | "mc_eid"
+                        | "ref_src"
+                        | "ref_url"
+                        | "spm"
+                        | "_hsenc"
+                        | "_hsmi"
+                        | "mkt_tok"
+                        | "s_cid"
+                        | "vero_id"
+                        | "oly_enc_id"
+                        | "oly_anon_id"
+                ))
+        })
+        .collect();
+    let mut out = base.to_owned();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    if let Some(frag) = frag {
+        out.push('#');
+        out.push_str(frag);
+    }
+    out
 }
 
 /// A JSON file's bytes without the byte-order mark Notepad may put first, which serde_json doesn't take
@@ -267,6 +348,12 @@ pub struct Config {
     pub skip_version: Option<String>,
     /// Plugins installed from a link, by id, to update from it
     pub plugin_links: BTreeMap<String, String>,
+    /// Block Discord's native `/science`, `/metrics`, `/track`, and crash-report telemetry requests
+    pub block_telemetry: bool,
+    /// Strip tracking parameters (`utm_*`, `fbclid`, `si`, etc.) from links opened in the browser
+    pub clean_links: bool,
+    /// Block all external network requests made by Endcord itself (updates, plugin `net.fetch`, remote sounds)
+    pub offline_mode: bool,
 }
 
 impl Default for Config {
@@ -284,6 +371,9 @@ impl Default for Config {
             crash_probe: false,
             skip_version: None,
             plugin_links: BTreeMap::new(),
+            block_telemetry: true,
+            clean_links: true,
+            offline_mode: false,
         }
     }
 }
@@ -694,6 +784,13 @@ mod tests {
         assert_eq!(serde_json::to_string(&SettingsLocation::BelowNitro).unwrap(), "\"belowNitro\"");
         assert_eq!(SettingsLocation::default().label(), "Above the Nitro section");
         assert_eq!(SettingsLocation::BelowNitro.anchor(), (SettingsLocation::AboveNitro.anchor().0, true), "below is after the same group");
+    }
+
+    #[test]
+    fn strips_tracking_query_params_and_keeps_real_ones() {
+        assert_eq!(strip_url_tracking("https://youtu.be/abc123?si=trackme&t=42#top"), "https://youtu.be/abc123?t=42#top");
+        assert_eq!(strip_url_tracking("https://example.com/post?utm_source=x&fbclid=y"), "https://example.com/post");
+        assert_eq!(strip_url_tracking("steam://rungameid/730?si=1"), "steam://rungameid/730?si=1");
     }
 
     #[test]

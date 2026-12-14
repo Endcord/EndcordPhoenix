@@ -133,6 +133,12 @@ struct Prepared {
 }
 
 fn prepare_hooks(paths: &Paths) -> Prepared {
+    endcord_common::restrict_dir(&paths.root);
+    let config = endcord_common::Config::load(paths);
+    crate::telemetry::set_enabled(config.block_telemetry);
+    crate::net::set_offline(config.offline_mode);
+    CLEAN_LINKS.store(config.clean_links, Ordering::Relaxed);
+
     let log = running::open_log(paths);
     _ = SOUND_FOLDER.set(paths.cache().join("sounds"));
     log.info(&format!("Endcord Phoenix {} in Discord on {} (pid {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::process::id()));
@@ -207,6 +213,9 @@ const CHORES: Chores = Chores {
     config: |config| {
         crate::settings::set_hide_endcord(config.enabled("hide-endcord") && !running::held());
         crate::settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
+        crate::telemetry::set_enabled(config.block_telemetry);
+        crate::net::set_offline(config.offline_mode);
+        CLEAN_LINKS.store(config.clean_links, Ordering::Relaxed);
     },
     tick: || {},
 };
@@ -654,13 +663,16 @@ fn link_allowed(url: &str) -> bool {
     app_link && url.len() <= 2000 && !url.chars().any(char::is_control)
 }
 
+static CLEAN_LINKS: AtomicBool = AtomicBool::new(true);
+
 /// Opens a web or app link in the user's handler (`xdg-open` on Linux, `open` on macOS)
 pub(crate) fn open_link(url: &str) -> bool {
     if !link_allowed(url) {
         return false;
     }
+    let cleaned = if CLEAN_LINKS.load(Ordering::Relaxed) { endcord_common::strip_url_tracking(url) } else { url.to_owned() };
     let program = if cfg!(target_vendor = "apple") { "open" } else { "xdg-open" };
-    let Ok(mut child) = tool(program).arg(url).spawn() else { return false };
+    let Ok(mut child) = tool(program).arg(&cleaned).spawn() else { return false };
     _ = std::thread::Builder::new().name("endcord-reap".into()).spawn(move || _ = child.wait());
     true
 }

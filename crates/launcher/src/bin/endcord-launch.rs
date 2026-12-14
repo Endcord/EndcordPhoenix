@@ -461,7 +461,8 @@ fn look_for_update(paths: &endcord_common::Paths) {
     use endcord_common::update;
     use endcord_launcher::updater;
 
-    if !Config::load(paths).auto_update {
+    let config = Config::load(paths);
+    if !config.auto_update || config.offline_mode {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
