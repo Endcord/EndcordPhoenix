@@ -4,9 +4,12 @@
 //! and offsets of these builds haven't been measured.
 
 use std::ffi::{CStr, OsString, c_char, c_int, c_void};
+use std::io::Write;
 use std::panic::catch_unwind;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
 
 use endcord_common::{DiscordBuild, LOADER_FILE, LocatorStatus, PRELOAD, Paths, REPORT_ONLY, Status};
@@ -112,6 +115,7 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
         return;
     }
     let log = running::open_log(&paths);
+    _ = SOUND_FOLDER.set(paths.cache().join("sounds"));
     log.info(&format!("Endcord Phoenix {} in Discord on {} (pid {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::process::id()));
     log.warn(NOT_MEASURED);
 
@@ -194,4 +198,159 @@ fn executable() -> Result<(PathBuf, Vec<u8>), String> {
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()));
     let bytes = std::fs::read(&path).map_err(|error| format!("Discord's executable couldn't be read: {error}"))?;
     Ok((path, bytes))
+}
+
+static SOUND_FOLDER: OnceLock<PathBuf> = OnceLock::new();
+const SOUNDS_AT_ONCE: usize = 4;
+static SOUNDS_PLAYING: AtomicUsize = AtomicUsize::new(0);
+
+fn tool(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if let Some(env) = environment() {
+        command.env_clear().envs(env.iter().cloned());
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+}
+
+/// Desktop notification through `notify-send` on Linux
+pub(crate) fn notify(title: &str, text: &str) {
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let (title, text) = (title.to_owned(), text.to_owned());
+        _ = std::thread::Builder::new().name("endcord-notify".into()).spawn(move || {
+            _ = tool("notify-send").args(["--app-name=Endcord", "--", &title, &text]).status();
+        });
+    }
+    #[cfg(target_vendor = "apple")]
+    let _ = (title, text);
+}
+
+/// Copies `text` to the system clipboard (Wayland `wl-copy`, then X11 `xclip`/`xsel`; `pbcopy` on macOS)
+pub(crate) fn copy_to_clipboard(text: &str) -> bool {
+    #[cfg(target_vendor = "apple")]
+    let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
+    #[cfg(not(target_vendor = "apple"))]
+    let candidates: &[(&str, &[&str])] = &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])];
+
+    for (program, args) in candidates {
+        let mut command = tool(program);
+        command.args(*args).stdin(Stdio::piped());
+        let Ok(mut child) = command.spawn() else { continue };
+        if let Some(mut stdin) = child.stdin.take()
+            && stdin.write_all(text.as_bytes()).is_ok()
+        {
+            drop(stdin);
+            if child.wait().is_ok_and(|status| status.success()) {
+                return true;
+            }
+        } else {
+            _ = child.kill();
+            _ = child.wait();
+        }
+    }
+    false
+}
+
+/// Allowed URL check shared with Windows: web and app links, never local files or script schemes
+fn link_allowed(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let scheme = lower.split(':').next().unwrap_or_default();
+    let app_link = lower.contains(':')
+        && scheme.len() > 1
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        && !scheme.starts_with("ms-")
+        && !["file", "javascript", "vbscript", "data", "shell", "search-ms", "search", "res", "about", "mk", "its", "mhtml", "hcp", "help", "jar"]
+            .contains(&scheme);
+    app_link && url.len() <= 2000 && !url.chars().any(char::is_control)
+}
+
+/// Opens a web or app link in the user's handler (`xdg-open` on Linux, `open` on macOS)
+pub(crate) fn open_link(url: &str) -> bool {
+    if !link_allowed(url) {
+        return false;
+    }
+    let program = if cfg!(target_vendor = "apple") { "open" } else { "xdg-open" };
+    tool(program).arg(url).spawn().is_ok()
+}
+
+fn sound_file_for(url: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let extension = url.split(['?', '#']).next().and_then(|path| path.rsplit('.').next()).filter(|ext| ["mp3", "wav", "ogg"].contains(ext)).unwrap_or("mp3");
+    format!("{hash:016x}.{extension}")
+}
+
+/// Fetches an https sound into `cache/sounds` and plays it with the first installed player
+pub(crate) fn play_sound(url: &str, volume: f64) -> bool {
+    let Some(folder) = SOUND_FOLDER.get().cloned() else { return false };
+    if SOUNDS_PLAYING.fetch_add(1, Ordering::Relaxed) >= SOUNDS_AT_ONCE {
+        SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    let url = url.to_owned();
+    let clamped = volume.clamp(0.0, 100.0);
+    let started = std::thread::Builder::new().name("endcord-sound".into()).spawn(move || {
+        let path = folder.join(sound_file_for(&url));
+        if !path.is_file() {
+            match crate::net::get_bytes(&url) {
+                Ok((200, bytes)) if !bytes.is_empty() && bytes.len() < (16 << 20) => {
+                    _ = endcord_common::write_atomic(&path, &bytes);
+                }
+                _ => {
+                    SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
+        play_cached_sound(&path, clamped);
+        SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
+    });
+    if started.is_err() {
+        SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    true
+}
+
+fn play_cached_sound(path: &std::path::Path, volume: f64) {
+    #[cfg(target_vendor = "apple")]
+    {
+        let level = format!("{:.2}", volume / 100.0);
+        _ = tool("afplay").args(["-v", &level]).arg(path).status();
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let pw = format!("{:.2}", volume / 100.0);
+        let pa = ((volume / 100.0) * 65536.0).round() as u32;
+        let pct = volume.round() as u32;
+        if tool("pw-play").args(["--volume", &pw]).arg(path).status().is_ok_and(|s| s.success()) {
+            return;
+        }
+        if tool("paplay").arg(format!("--volume={pa}")).arg(path).status().is_ok_and(|s| s.success()) {
+            return;
+        }
+        if tool("ffplay").args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", &pct.to_string()]).arg(path).status().is_ok_and(|s| s.success()) {
+            return;
+        }
+        _ = tool("mpv").args(["--no-video", "--really-quiet", &format!("--volume={pct}")]).arg(path).status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_allowed;
+
+    #[test]
+    fn only_safe_links_pass() {
+        assert!(link_allowed("https://discord.com/channels/@me"));
+        assert!(link_allowed("http://example.com"));
+        assert!(link_allowed("steam://rungameid/730"));
+        assert!(!link_allowed("file:///etc/passwd"));
+        assert!(!link_allowed("javascript:alert(1)"));
+        assert!(!link_allowed("data:text/html,hi"));
+        assert!(!link_allowed("https://example.com/\n"));
+    }
 }

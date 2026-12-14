@@ -67,10 +67,13 @@ impl Host for PhoenixHost {
 
     fn toast(&self, plugin: &str, text: &str) {
         self.log.write(plugin, Level::Info, &format!("toast: {text}"));
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
             let title = self.names.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(plugin).cloned().unwrap_or_else(|| plugin.to_owned());
+            #[cfg(windows)]
             crate::notify::show(&title, text);
+            #[cfg(unix)]
+            crate::unix::notify(&title, text);
         }
     }
 
@@ -115,7 +118,11 @@ impl Host for PhoenixHost {
         if !copy_to_clipboard(text) {
             self.log.write(plugin, Level::Warn, "ui.copy: the clipboard couldn't be opened");
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        if !crate::unix::copy_to_clipboard(text) {
+            self.log.write(plugin, Level::Warn, "ui.copy: no clipboard tool answered");
+        }
+        #[cfg(not(any(windows, unix)))]
         let _ = (plugin, text);
     }
 
@@ -141,7 +148,9 @@ impl Host for PhoenixHost {
     fn play_sound(&self, _plugin: &str, url: &str, volume: f64) -> bool {
         #[cfg(windows)]
         return crate::sound::play(url, volume);
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        return crate::unix::play_sound(url, volume);
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = (url, volume);
             false
@@ -160,7 +169,11 @@ impl Host for PhoenixHost {
         if !crate::window::open_link(url) {
             self.log.write(plugin, Level::Warn, "ui.open: only http and https links open");
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        if !crate::unix::open_link(url) {
+            self.log.write(plugin, Level::Warn, "ui.open: only http and https links open");
+        }
+        #[cfg(not(any(windows, unix)))]
         let _ = (plugin, url);
     }
 

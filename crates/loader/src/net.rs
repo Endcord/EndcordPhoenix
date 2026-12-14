@@ -117,7 +117,6 @@ fn run(request: &Request) -> Answer {
 }
 
 /// Blocking https GET, for sounds
-#[cfg(windows)]
 pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err("only https:// addresses are fetched".into());
