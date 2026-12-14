@@ -87,6 +87,17 @@ static KEY_HOOK: AtomicUsize = AtomicUsize::new(0);
 static HIGH_SURROGATE: AtomicU32 = AtomicU32::new(0);
 /// Discord's `&mut App`, as last seen while drawing
 static APP: AtomicUsize = AtomicUsize::new(0);
+/// `sizeof(gpui::StyleRefinement)` and `offset_of!(gpui::Interactivity, hover_style)` on Linux x86-64
+#[cfg(target_os = "linux")]
+const STYLE_REFINEMENT_SIZE: usize = 0x280;
+#[cfg(target_os = "linux")]
+const HOVER_STYLE_OFFSET: usize = 0x480;
+/// Discord's own `__rust_alloc(size, align) -> *mut u8`, resolved from `div`'s GOT call in `prepare()`
+#[cfg(target_os = "linux")]
+static DISCORD_ALLOC: AtomicUsize = AtomicUsize::new(0);
+/// Clean byte snapshot of `gpui::StyleRefinement::default()` (pure scalar fields, zero heap pointers)
+#[cfg(target_os = "linux")]
+static DEFAULT_STYLE: OnceLock<[u8; STYLE_REFINEMENT_SIZE]> = OnceLock::new();
 /// Set once the borrow flag just before the App read -1 while drawing, which shows the App sits in a `RefCell`. Only
 /// then is that flag trusted to say a key may ask for a redraw.
 static APP_CELL_SEEN: AtomicBool = AtomicBool::new(false);
@@ -356,6 +367,26 @@ pub unsafe fn prepare(
     }
     let (call_site, mapper) = map.selected_call.ok_or("the sidebar's selection call wasn't found on this build")?;
     let base = live_base.unwrap_or(image.image_base as usize);
+    #[cfg(target_os = "linux")]
+    if let Some(index) = native_map::BUILDERS.iter().position(|builder| builder.name == "div") {
+        let div_rva = rvas[index];
+        // Inside `gpui::div`, `mov $0x4f8, %edi; mov $0x8, %esi; call *got(%rip)` calls Discord's `__rust_alloc`.
+        const ALLOC_CALL: &[u8] = &[0xbf, 0xf8, 0x04, 0x00, 0x00, 0xbe, 0x08, 0x00, 0x00, 0x00, 0xff, 0x15];
+        if let Some(code) = image.read(div_rva, 0xc0)
+            && let Some(pos) = code.windows(ALLOC_CALL.len()).position(|w| w == ALLOC_CALL)
+            && pos + 16 <= code.len()
+        {
+            let disp = i32::from_le_bytes(code[pos + 12..pos + 16].try_into().unwrap_or([0; 4]));
+            let got_addr = (base as isize + (div_rva as usize + pos + 16) as isize + disp as isize) as usize;
+            if crate::settings::readable(got_addr, 8) {
+                // SAFETY: `got_addr` is the resolved GOT slot for Discord's `__rust_alloc`, checked readable above.
+                let alloc_fn = unsafe { std::ptr::read_unaligned(got_addr as *const usize) };
+                if alloc_fn != 0 {
+                    DISCORD_ALLOC.store(alloc_fn, Ordering::Relaxed);
+                }
+            }
+        }
+    }
     let at = |name: &str| match native_map::BUILDERS.iter().position(|builder| builder.name == name) {
         Some(index) => Ok(base + rvas[index] as usize),
         None => Err(format!("no builder named {name}")),
@@ -900,16 +931,18 @@ impl Ui<'_> {
             self.push(&mut window, card);
             let window = self.finish(&mut window);
 
-            // Full-page darkened backdrop that blocks clicks to the underlying page while allowing wheel scroll
-            let mut backdrop = self.row(0.0, false);
+            // Full-page darkened backdrop that blocks clicks to the underlying page while allowing wheel scroll.
+            // Column layout with `ALIGN_ITEMS = CENTER` centres the modal horizontally while keeping its natural height.
+            let mut backdrop = self.column(0.0);
             let style = self.style(&mut backdrop);
             set(style, style::POSITION, 1u8);
             set(style, style::INSET, pixels(0.0));
             set(style, style::INSET + 8, pixels(0.0));
             set(style, style::INSET + 16, pixels(0.0));
             set(style, style::INSET + 24, pixels(0.0));
-            set(style, style::PADDING, pixels(24.0));
-            set(style, style::JUSTIFY, style::CENTER);
+            set(style, style::PADDING, pixels(36.0));
+            set(style, style::PADDING + 16, pixels(36.0));
+            set(style, style::ALIGN_ITEMS, style::CENTER);
             set(style, style::BACKGROUND, 0u64);
             set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
             std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
@@ -1535,7 +1568,7 @@ impl Ui<'_> {
     unsafe fn field_clickable(&mut self, label: &str, children: Vec<Element>, active: bool) -> Option<Element> {
         // SAFETY: per [`Ui`]; the closure writes padding and the field look on the Clickable's own style.
         unsafe {
-            self.clickable_with(label, children, true, |style| {
+            self.clickable_with_hover(label, children, true, Some([0.0, 0.0, 1.0, 0.05]), |style| {
                 for (side, value) in [9.0, 10.0, 9.0, 12.0].into_iter().enumerate() {
                     set(style, style::PADDING + side * 8, pixels(value));
                 }
@@ -1546,10 +1579,16 @@ impl Ui<'_> {
 
     /// One of a drop-down's choices: a Clickable across the list, washed in the brand colour when `picked`
     unsafe fn choice(&mut self, label: &str, children: Vec<Element>, picked: bool) -> Option<Element> {
+        let hover = if picked {
+            let [h, s, l] = BRAND;
+            [h, s, l, 0.24]
+        } else {
+            [0.0, 0.0, 1.0, 0.09]
+        };
         // SAFETY: per [`Ui`]; the closure writes the Clickable's own style. The zeroed 0x30 bytes end where PADDING
         // starts.
         unsafe {
-            self.clickable_with(label, children, true, |style| {
+            self.clickable_with_hover(label, children, true, Some(hover), |style| {
                 for (side, value) in [7.0, 8.0, 7.0, 10.0].into_iter().enumerate() {
                     set(style, style::PADDING + side * 8, pixels(value));
                 }
@@ -1566,8 +1605,62 @@ impl Ui<'_> {
         }
     }
 
+    /// Attaches a native GPUI `hover_style` background tint to `div`, allocated with Discord's `__rust_alloc`.
+    #[cfg(target_os = "linux")]
+    unsafe fn set_hover_bg(&self, div: *mut u8, bg: [f32; 4]) {
+        type DiscordAlloc = unsafe extern "C" fn(usize, usize) -> *mut u8;
+        let alloc_addr = DISCORD_ALLOC.load(Ordering::Relaxed);
+        if alloc_addr == 0 {
+            return;
+        }
+        // SAFETY: per [`Ui`]. `DEFAULT_STYLE` snapshots a fresh `StyleRefinement::default()` (pure scalar fields, zero
+        // owned heap pointers). `DISCORD_ALLOC` is Discord's own `__rust_alloc`, matching GPUI's drop deallocator.
+        unsafe {
+            let template = DEFAULT_STYLE.get_or_init(|| {
+                let mut fresh = self.div();
+                let mut bytes = [0u8; STYLE_REFINEMENT_SIZE];
+                std::ptr::copy_nonoverlapping((self.b.style_of)(fresh.ptr()), bytes.as_mut_ptr(), STYLE_REFINEMENT_SIZE);
+                bytes
+            });
+            let interactivity = (self.b.interactivity_of)(div);
+            let hover_slot = interactivity.add(HOVER_STYLE_OFFSET) as *mut *mut u8;
+            let existing = std::ptr::read_unaligned(hover_slot);
+            let target = if !existing.is_null() {
+                existing
+            } else {
+                let alloc: DiscordAlloc = std::mem::transmute(alloc_addr);
+                let slot = alloc(STYLE_REFINEMENT_SIZE, 8);
+                if slot.is_null() {
+                    return;
+                }
+                std::ptr::copy_nonoverlapping(template.as_ptr(), slot, STYLE_REFINEMENT_SIZE);
+                std::ptr::write_unaligned(hover_slot, slot);
+                slot
+            };
+            set(target, style::BACKGROUND, 0u64);
+            set(target, style::BACKGROUND + 8, bg);
+            std::ptr::write_bytes(target.add(style::BACKGROUND + 0x18), 0, 0x30);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    unsafe fn set_hover_bg(&self, _div: *mut u8, _bg: [f32; 4]) {}
+
     /// A Clickable using the next control, `children` centred in a row 8 px apart, styled by `look` (padding at least)
     unsafe fn clickable_with(&mut self, label: &str, children: Vec<Element>, grow: bool, look: impl FnOnce(*mut u8)) -> Option<Element> {
+        // SAFETY: forwards to `clickable_with_hover` with no hover override.
+        unsafe { self.clickable_with_hover(label, children, grow, None, look) }
+    }
+
+    /// Like [`Ui::clickable_with`], additionally applying a native GPUI `hover_style` background when `hover_bg` is set.
+    unsafe fn clickable_with_hover(
+        &mut self,
+        label: &str,
+        children: Vec<Element>,
+        grow: bool,
+        hover_bg: Option<[f32; 4]>,
+        look: impl FnOnce(*mut u8),
+    ) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
         // SAFETY: per [`Ui`]. The Clickable's div and callback slot lie inside CLICKABLE_SIZE as measured, and the slot
@@ -1588,6 +1681,9 @@ impl Ui<'_> {
                 set(style, style::FLEX_SHRINK, some(0.0));
             }
             look(style);
+            if let Some(bg) = hover_bg {
+                self.set_hover_bg(div, bg);
+            }
             for mut child in children {
                 (self.b.push_child)(div, child.ptr());
             }
@@ -1605,7 +1701,7 @@ impl Ui<'_> {
         // SAFETY: per [`Ui`]; padding and rounded corners go on the Clickable's own style.
         unsafe {
             let icon = self.icon(icon_id);
-            self.clickable_with(label, vec![icon], false, |style| {
+            self.clickable_with_hover(label, vec![icon], false, Some([0.0, 0.0, 1.0, 0.09]), |style| {
                 pad(style, 6.0);
                 for corner in 0..4 {
                     set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
@@ -1957,10 +2053,16 @@ impl Ui<'_> {
     /// Consistent, proportional button built on Discord's `Clickable`: uniform 34 px height, 8 px rounded corners,
     /// crisp border, centred label, and a minimum width that keeps every button across rows and headers aligned.
     unsafe fn button_sized(&mut self, label: &str, primary: bool, min_width: f32) -> Option<Element> {
+        let hover = if primary {
+            let [h, s, l] = BLURPLE;
+            [h, s, (l - 0.07).max(0.0), 1.0f32]
+        } else {
+            [0.0f32, 0.0, 1.0, 0.13]
+        };
         // SAFETY: per [`Ui`]; every field written lies inside the Clickable's `StyleRefinement` as measured.
         unsafe {
             let text = self.text(TEXT_SMALL_STRONG, label, Tone::Plain);
-            self.clickable_with(label, vec![text], false, |style| {
+            self.clickable_with_hover(label, vec![text], false, Some(hover), |style| {
                 set(style, style::SIZE + 8, pixels(BUTTON_HEIGHT));
                 set(style, style::MIN_WIDTH, pixels(min_width));
                 set(style, style::JUSTIFY, style::CENTER);
