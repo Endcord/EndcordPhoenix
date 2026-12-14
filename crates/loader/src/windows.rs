@@ -213,6 +213,12 @@ fn init() -> Result<(), ()> {
         }
     }
 
+    // Apply privacy settings before any hook or network call runs
+    let initial_config = Config::load(&paths).unwrap_or_default();
+    crate::telemetry::set_enabled(initial_config.block_telemetry);
+    crate::net::set_offline(initial_config.offline_mode);
+    window::set_strip_tracking(initial_config.strip_tracking);
+
     // The xref index is built only if the sidebar map misses its cache.
     let lazy = scan::LazyIndex::new(&image);
     if settings::enabled() {
@@ -227,6 +233,8 @@ fn init() -> Result<(), ()> {
     unsafe { actions::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     // SAFETY: as above.
     unsafe { crate::serde_hooks::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
+    // SAFETY: as above.
+    unsafe { crate::telemetry::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     pets::set_cache(paths.cache());
     crate::sound::set_cache(paths.cache());
 
@@ -259,6 +267,9 @@ fn apply_switches(config: &Config) {
     // A start with plugins held back keeps its card in sight
     settings::set_hide_endcord(config.enabled("hide-endcord") && !running::held());
     settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
+    crate::telemetry::set_enabled(config.block_telemetry);
+    crate::net::set_offline(config.offline_mode);
+    window::set_strip_tracking(config.strip_tracking);
 }
 
 fn keep_window() {

@@ -123,6 +123,16 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Result
     crate::cached::function(index.image(), paths, "telemetry", fingerprint, || derive(index))
 }
 
+/// Installs the telemetry blocker hook on the live module (Windows). A miss is logged and never fatal.
+///
+/// # Safety
+/// `index` is over Discord's live module and this runs in init, before Discord's main thread runs.
+#[cfg(windows)]
+pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    // SAFETY: forwarded to `install_at`.
+    unsafe { install_at(index, fingerprint, paths, log, None, hooks, statuses) };
+}
+
 /// Installs the telemetry blocker hook. A miss is logged and never fatal.
 ///
 /// # Safety

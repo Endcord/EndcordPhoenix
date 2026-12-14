@@ -87,16 +87,18 @@ static KEY_HOOK: AtomicUsize = AtomicUsize::new(0);
 static HIGH_SURROGATE: AtomicU32 = AtomicU32::new(0);
 /// Discord's `&mut App`, as last seen while drawing
 static APP: AtomicUsize = AtomicUsize::new(0);
-/// `sizeof(gpui::StyleRefinement)` and `offset_of!(gpui::Interactivity, hover_style)` on Linux x86-64
-#[cfg(target_os = "linux")]
+/// `sizeof(gpui::StyleRefinement)` on x86-64 (shared layout across Windows and Linux)
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
-#[cfg(target_os = "linux")]
-const HOVER_STYLE_OFFSET: usize = 0x498;
-/// Discord's own `__rust_alloc(size, align) -> *mut u8`, resolved from `div`'s GOT call in `prepare()`
-#[cfg(target_os = "linux")]
+/// `offset_of!(gpui::Interactivity, base_style)` as measured on each platform's build
+#[cfg(windows)]
+const BASE_STYLE_OFFSET: usize = 0x410;
+#[cfg(not(windows))]
+const BASE_STYLE_OFFSET: usize = 0x448;
+/// `offset_of!(gpui::Interactivity, hover_style)`, resolved dynamically from `Interactivity::new` in `prepare()`
+static HOVER_STYLE_OFFSET: AtomicUsize = AtomicUsize::new(0);
+/// Discord's own `__rust_alloc(size, align) -> *mut u8`, resolved dynamically from `div` in `prepare()`
 static DISCORD_ALLOC: AtomicUsize = AtomicUsize::new(0);
 /// Clean byte snapshot of `gpui::StyleRefinement::default()` (pure scalar fields, zero heap pointers)
-#[cfg(target_os = "linux")]
 static DEFAULT_STYLE: OnceLock<[u8; STYLE_REFINEMENT_SIZE]> = OnceLock::new();
 /// Set once the borrow flag just before the App read -1 while drawing, which shows the App sits in a `RefCell`. Only
 /// then is that flag trusted to say a key may ask for a redraw.
@@ -341,6 +343,134 @@ fn locate_builders(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Lo
     Ok(now)
 }
 
+/// Dynamically resolves Discord's `__rust_alloc` and `Interactivity::hover_style` offset from `gpui::div` and its
+/// `Interactivity::new` callee, working across both Linux (SysV) and Windows (Win64) x86-64 builds.
+fn resolve_hover_support(image: &Image<'_>, base: usize, div_rva: u32, log: &Log) {
+    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+
+    let Some(div_bytes) = image.read(div_rva, 0x180) else { return };
+    let mut decoder = Decoder::with_ip(64, div_bytes, image.image_base + u64::from(div_rva), DecoderOptions::NONE);
+    let (mut arg1, mut arg2) = (0u64, 0u64);
+    let mut alloc_fn = 0usize;
+    let mut init_rva: Option<u32> = None;
+
+    #[cfg(windows)]
+    let (r1_32, r1_64, r2_32, r2_64) = (Register::ECX, Register::RCX, Register::EDX, Register::RDX);
+    #[cfg(not(windows))]
+    let (r1_32, r1_64, r2_32, r2_64) = (Register::EDI, Register::RDI, Register::ESI, Register::RSI);
+
+    while decoder.can_decode() {
+        let inst = decoder.decode();
+        if inst.mnemonic() == Mnemonic::Mov && inst.op0_kind() == OpKind::Register {
+            let imm = match inst.op1_kind() {
+                OpKind::Immediate32 | OpKind::Immediate32to64 => Some(u64::from(inst.immediate32())),
+                OpKind::Immediate64 => Some(inst.immediate64()),
+                _ => None,
+            };
+            if let Some(val) = imm {
+                let reg = inst.op0_register();
+                if reg == r1_32 || reg == r1_64 {
+                    arg1 = val;
+                } else if reg == r2_32 || reg == r2_64 {
+                    arg2 = val;
+                }
+            }
+        }
+        if inst.mnemonic() == Mnemonic::Call {
+            if alloc_fn == 0 && (0x400..=0x600).contains(&arg1) && arg2 == 8 {
+                alloc_fn = match inst.op0_kind() {
+                    OpKind::NearBranch64 => {
+                        inst.near_branch64().checked_sub(image.image_base).and_then(|rva| usize::try_from(rva).ok()).map_or(0, |rva| base.wrapping_add(rva))
+                    }
+                    OpKind::Memory if inst.is_ip_rel_memory_operand() => {
+                        inst.ip_rel_memory_address().checked_sub(image.image_base).and_then(|rva| usize::try_from(rva).ok()).map_or(0, |rva| {
+                            let slot = base.wrapping_add(rva);
+                            if crate::settings::readable(slot, 8) {
+                                // SAFETY: `slot` is the resolved GOT/IAT entry for Discord's `__rust_alloc`, checked readable.
+                                unsafe { std::ptr::read_unaligned(slot as *const usize) }
+                            } else {
+                                0
+                            }
+                        })
+                    }
+                    _ => 0,
+                };
+            } else if alloc_fn != 0 && inst.op0_kind() == OpKind::NearBranch64 {
+                init_rva = inst.near_branch64().checked_sub(image.image_base).and_then(|rva| u32::try_from(rva).ok());
+                break;
+            }
+            arg1 = 0;
+            arg2 = 0;
+        }
+    }
+
+    let hover_offset = init_rva.and_then(|rva| find_hover_style_offset(image, rva));
+    match (alloc_fn, hover_offset) {
+        (alloc, Some(offset)) if alloc != 0 => {
+            DISCORD_ALLOC.store(alloc, Ordering::Relaxed);
+            HOVER_STYLE_OFFSET.store(offset, Ordering::Relaxed);
+            log.info(&format!("native page: hover styles ready (alloc={alloc:#x}, hover_style=+{offset:#x})"));
+        }
+        _ => {
+            log.warn(&format!("native page: hover styles unavailable on this build (alloc={alloc_fn:#x}, hover_style={hover_offset:?})"));
+        }
+    }
+}
+
+/// Scans `Interactivity::new` for the four consecutive zeroed `Option<Box<StyleRefinement>>` slots (`focus_style`,
+/// `in_focus_style`, `focus_visible_style`, `hover_style`) written right after `base_style`, returning `hover_style`.
+fn find_hover_style_offset(image: &Image<'_>, init_rva: u32) -> Option<usize> {
+    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+
+    let bytes = image.read(init_rva, 0x450)?;
+    let mut decoder = Decoder::with_ip(64, bytes, image.image_base + u64::from(init_rva), DecoderOptions::NONE);
+    let mut base_reg: Option<Register> = None;
+    let mut stores_16: Vec<usize> = Vec::new();
+    let mut stores_8: Vec<usize> = Vec::new();
+    let mut seen_after = 0usize;
+
+    while decoder.can_decode() {
+        let inst = decoder.decode();
+        if inst.op0_kind() == OpKind::Memory {
+            let reg = inst.memory_base();
+            let disp = inst.memory_displacement64() as usize;
+            if base_reg.is_none() {
+                if inst.mnemonic() == Mnemonic::Mov && disp == BASE_STYLE_OFFSET && reg != Register::RSP {
+                    base_reg = Some(reg);
+                }
+                continue;
+            }
+            if Some(reg) == base_reg && disp > BASE_STYLE_OFFSET && disp <= BASE_STYLE_OFFSET + 0x80 {
+                match inst.mnemonic() {
+                    Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa | Mnemonic::Vmovups | Mnemonic::Vmovdqu => {
+                        stores_16.push(disp);
+                    }
+                    Mnemonic::Mov => stores_8.push(disp),
+                    _ => {}
+                }
+            }
+        }
+        if base_reg.is_some() {
+            seen_after += 1;
+            if seen_after >= 16 {
+                break;
+            }
+        }
+    }
+
+    for &off in &stores_16 {
+        if stores_16.contains(&(off + 0x10)) {
+            return Some(off + 0x18);
+        }
+    }
+    for &off in &stores_8 {
+        if stores_8.contains(&(off + 8)) && stores_8.contains(&(off + 0x10)) && stores_8.contains(&(off + 0x18)) {
+            return Some(off + 0x18);
+        }
+    }
+    None
+}
+
 /// Checks the builders and redirects the sidebar's highlight. Err says what is off.
 ///
 /// # Safety
@@ -367,26 +497,8 @@ pub unsafe fn prepare(
     }
     let (call_site, mapper) = map.selected_call.ok_or("the sidebar's selection call wasn't found on this build")?;
     let base = live_base.unwrap_or(image.image_base as usize);
-    #[cfg(target_os = "linux")]
     if let Some(index) = native_map::BUILDERS.iter().position(|builder| builder.name == "div") {
-        let div_rva = rvas[index];
-        // Inside `gpui::div`, `mov $0x4f8, %edi; mov $0x8, %esi; call *got(%rip)` calls Discord's `__rust_alloc`.
-        const ALLOC_CALL: &[u8] = &[0xbf, 0xf8, 0x04, 0x00, 0x00, 0xbe, 0x08, 0x00, 0x00, 0x00, 0xff, 0x15];
-        if let Some(code) = image.read(div_rva, 0xc0)
-            && let Some(pos) = code.windows(ALLOC_CALL.len()).position(|w| w == ALLOC_CALL)
-            && pos + 16 <= code.len()
-        {
-            let disp = i32::from_le_bytes(code[pos + 12..pos + 16].try_into().unwrap_or([0; 4]));
-            let got_addr = (base as isize + (div_rva as usize + pos + 16) as isize + disp as isize) as usize;
-            if crate::settings::readable(got_addr, 8) {
-                // SAFETY: `got_addr` is the resolved GOT slot for Discord's `__rust_alloc`, checked readable above.
-                let alloc_fn = unsafe { std::ptr::read_unaligned(got_addr as *const usize) };
-                if alloc_fn != 0 {
-                    DISCORD_ALLOC.store(alloc_fn, Ordering::Relaxed);
-                    log.info(&format!("native page: resolved Discord allocator at {alloc_fn:#x}"));
-                }
-            }
-        }
+        resolve_hover_support(image, base, rvas[index], log);
     }
     let at = |name: &str| match native_map::BUILDERS.iter().position(|builder| builder.name == name) {
         Some(index) => Ok(base + rvas[index] as usize),
@@ -1607,15 +1719,16 @@ impl Ui<'_> {
     }
 
     /// Attaches a native GPUI `hover_style` background tint to `div`, allocated with Discord's `__rust_alloc`.
-    #[cfg(target_os = "linux")]
     unsafe fn set_hover_bg(&self, div: *mut u8, bg: [f32; 4]) {
         type DiscordAlloc = unsafe extern "C" fn(usize, usize) -> *mut u8;
         let alloc_addr = DISCORD_ALLOC.load(Ordering::Relaxed);
-        if alloc_addr == 0 {
+        let hover_offset = HOVER_STYLE_OFFSET.load(Ordering::Relaxed);
+        if alloc_addr == 0 || hover_offset == 0 {
             return;
         }
         // SAFETY: per [`Ui`]. `DEFAULT_STYLE` snapshots a fresh `StyleRefinement::default()` (pure scalar fields, zero
-        // owned heap pointers). `DISCORD_ALLOC` is Discord's own `__rust_alloc`, matching GPUI's drop deallocator.
+        // owned heap pointers). `DISCORD_ALLOC` is Discord's own `__rust_alloc`, matching GPUI's drop deallocator, and
+        // `hover_offset` is `Interactivity::hover_style` resolved from `Interactivity::new` during `prepare()`.
         unsafe {
             let template = DEFAULT_STYLE.get_or_init(|| {
                 let mut fresh = self.div();
@@ -1624,7 +1737,7 @@ impl Ui<'_> {
                 bytes
             });
             let interactivity = (self.b.interactivity_of)(div);
-            let hover_slot = interactivity.add(HOVER_STYLE_OFFSET) as *mut *mut u8;
+            let hover_slot = interactivity.add(hover_offset) as *mut *mut u8;
             let existing = std::ptr::read_unaligned(hover_slot);
             let target = if !existing.is_null() {
                 existing
@@ -1643,9 +1756,6 @@ impl Ui<'_> {
             std::ptr::write_bytes(target.add(style::BACKGROUND + 0x18), 0, 0x30);
         }
     }
-
-    #[cfg(not(target_os = "linux"))]
-    unsafe fn set_hover_bg(&self, _div: *mut u8, _bg: [f32; 4]) {}
 
     /// A Clickable using the next control, `children` centred in a row 8 px apart, styled by `look` (padding at least)
     unsafe fn clickable_with(&mut self, label: &str, children: Vec<Element>, grow: bool, look: impl FnOnce(*mut u8)) -> Option<Element> {

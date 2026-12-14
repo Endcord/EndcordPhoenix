@@ -159,10 +159,19 @@ pub fn keep_title() {
     }
 }
 
+/// Strip tracking query parameters (utm_*, fbclid, si, etc.) from opened links
+static STRIP_TRACKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_strip_tracking(on: bool) {
+    STRIP_TRACKING.store(on, Ordering::Relaxed);
+}
+
 /// Opens a web or app link through the shell. Files, scripts and shell locations are refused.
 pub fn open_link(url: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let cleaned = if STRIP_TRACKING.load(Ordering::Relaxed) { endcord_common::clean_url(url) } else { url.to_owned() };
+    let url = cleaned.as_str();
     let lower = url.to_ascii_lowercase();
     let scheme = lower.split(':').next().unwrap_or_default();
     // App links are allowed because HopOn opens game launchers
