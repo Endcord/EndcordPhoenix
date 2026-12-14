@@ -522,12 +522,11 @@ fn plugins_cant_see_or_break_each_other_or_the_engine() {
     let (mut engine, host) = engine();
     running(&mut engine, "a", r#"globalThis.secret = "a's";"#);
     running(&mut engine, "b", r#"ctx.log.info(typeof globalThis.secret, typeof globalThis.__native, typeof globalThis.__endcord);"#);
-    assert!(host.logs().iter().any(|line| line.plugin == "b" && line.message == "undefined undefined object"));
+    assert!(host.logs().iter().any(|line| line.plugin == "b" && line.message == "undefined undefined undefined"));
 
-    // Plugin code is strict, so overwriting the engine's entry points throws instead of failing quietly
+    // Neither __native nor __endcord is exposed to plugin code, so overwriting them affects nothing
     engine.load("c", &plugin(r#"globalThis.__endcord = null;"#)).unwrap();
-    let error = engine.start("c").unwrap_err().to_string();
-    assert!(error.contains("read-only"), "{error}");
+    engine.start("c").unwrap();
     running(&mut engine, "d", r#"ctx.gateway.intercept("Y", () => ({ d: true }));"#);
     assert_eq!(parse(engine.gateway("Y", "{}"))["d"], true);
 }

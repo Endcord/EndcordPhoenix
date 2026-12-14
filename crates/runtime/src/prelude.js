@@ -584,5 +584,5 @@
         }
     };
 
-    Object.defineProperty(globalThis, "__endcord", { value: Object.freeze(engine), writable: false, configurable: false, enumerable: false });
+    return Object.freeze(engine);
 })();

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Runtime, Value};
+use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Persistent, Runtime, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::host::{ApiRequest, Area, Host, Level};
@@ -270,9 +270,13 @@ impl Plugin {
 
 /// A plugin's own QuickJS runtime, so its memory, its deadline and its promise jobs are its alone
 struct Vm {
+    /// Kept before `context` and `runtime` so the JS handle drops while the runtime is still alive
+    engine: Persistent<Object<'static>>,
     runtime: Runtime,
     context: Context,
     deadline: Rc<Cell<Option<Instant>>>,
+    /// Remaining `net.fetchSync` calls allowed in the current `timed()` turn
+    fetch_sync_left: Rc<Cell<u32>>,
     /// `null` errors caught by the prelude, checked against memory usage once the call returns
     null_errors: Rc<RefCell<Vec<String>>>,
     /// Since when its jobs have filled every turn
@@ -281,16 +285,30 @@ struct Vm {
     busy: Cell<Duration>,
 }
 
+/// Maximum `net.fetchSync` calls a plugin may make in a single `timed()` turn
+const MAX_FETCH_SYNC_PER_TURN: u32 = 8;
+/// Maximum wall-clock deadline extension per `net.fetchSync` call
+const MAX_FETCH_SYNC_EXTEND: Duration = Duration::from_secs(10);
+
 impl Vm {
-    fn new(options: &Options) -> Result<Self, Error> {
+    fn new(
+        options: &Options,
+        setup: impl for<'js> FnOnce(&Ctx<'js>, &Rc<Cell<Option<Instant>>>, &Rc<Cell<u32>>, &Rc<RefCell<Vec<String>>>) -> Result<Object<'js>, Error>,
+    ) -> Result<Self, Error> {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(options.memory_limit);
         runtime.set_max_stack_size(512 << 10);
         let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
+        let fetch_sync_left: Rc<Cell<u32>> = Rc::new(Cell::new(MAX_FETCH_SYNC_PER_TURN));
+        let null_errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let watch = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
         let context = Context::full(&runtime)?;
-        Ok(Self { runtime, context, deadline, null_errors: Rc::default(), busy_since: Cell::new(None), busy: Cell::new(Duration::ZERO) })
+        let engine = context.with(|ctx| {
+            let obj = setup(&ctx, &deadline, &fetch_sync_left, &null_errors)?;
+            Ok::<_, Error>(Persistent::save(&ctx, obj))
+        })?;
+        Ok(Self { engine, runtime, context, deadline, fetch_sync_left, null_errors, busy_since: Cell::new(None), busy: Cell::new(Duration::ZERO) })
     }
 
     fn at_memory_limit(&self, limit: usize) -> bool {
@@ -334,11 +352,11 @@ fn json_only(reply: Option<Reply>) -> Option<Reply> {
     }
 }
 
-/// Calls into the context's `__endcord` dispatchers; a JS exception comes back as its message and stack
-fn invoke<R>(context: &Context, f: impl for<'js> FnOnce(&Ctx<'js>, Object<'js>) -> rquickjs::Result<R>) -> Result<R, String> {
-    context.with(|ctx| {
+/// Calls into the VM's prelude dispatcher; a JS exception comes back as its message and stack
+fn invoke<R>(vm: &Vm, f: impl for<'js> FnOnce(&Ctx<'js>, Object<'js>) -> rquickjs::Result<R>) -> Result<R, String> {
+    vm.context.with(|ctx| {
         let run = || -> rquickjs::Result<R> {
-            let engine: Object = ctx.globals().get("__endcord")?;
+            let engine = vm.engine.clone().restore(&ctx)?;
             f(&ctx, engine)
         };
         run().catch(&ctx).map_err(|error| error.to_string())
@@ -502,7 +520,7 @@ impl Engine {
             return Err(Error::AlreadyLoaded(id.into()));
         }
         let subscriptions: Rc<RefCell<Subscriptions>> = Rc::default();
-        let (_, meta) = self.instantiate(id, source, &subscriptions, &[], "load")?;
+        let (_, meta) = self.instantiate(id, source, &subscriptions, &[], "load", false)?;
         let mut info: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
         info.id = id.into();
         if let Some(problem) = info.unsupported() {
@@ -521,16 +539,16 @@ impl Engine {
         subscriptions: &Rc<RefCell<Subscriptions>>,
         granted: &[Permission],
         during: &str,
+        live: bool,
     ) -> Result<(Vm, String), Error> {
-        let vm = Vm::new(&self.options)?;
-        vm.context.with(|ctx| {
-            self.bridge(&ctx, id, subscriptions, granted, &vm.deadline, &vm.null_errors)?;
-            ctx.eval::<(), _>(WEB).catch(&ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
-            ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
+        let vm = Vm::new(&self.options, |ctx, deadline, fetch_sync_left, null_errors| {
+            self.bridge(ctx, id, subscriptions, granted, deadline, fetch_sync_left, null_errors, live)?;
+            ctx.eval::<(), _>(WEB).catch(ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
+            ctx.eval::<Object, _>(PRELUDE).catch(ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
         let saved = self.host.read(id, Area::Settings);
-        let meta = self.timed(id, &vm, self.options.start_budget, |context| {
-            invoke(context, |ctx, engine| {
+        let meta = self.timed(id, &vm, self.options.start_budget, |vm| {
+            invoke(vm, |ctx, engine| {
                 let (module, promise) = Module::declare(ctx.clone(), id, source)?.eval()?;
                 promise.finish::<()>()?;
                 let exported: Value = module.get("default")?;
@@ -548,9 +566,8 @@ impl Engine {
         if plugin.running() {
             return Ok(());
         }
-        let (vm, _) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start")?;
-        let started =
-            self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("start")?.call::<_, ()>((id,))));
+        let (vm, _) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start", true)?;
+        let started = self.timed(id, &vm, self.options.start_budget, |vm| invoke(vm, |_, engine| engine.get::<_, Function>("start")?.call::<_, ()>((id,))));
         self.plugins[index].vm = Some(vm);
         if let Err(message) = started {
             // Whatever it registered before failing goes away again
@@ -565,10 +582,8 @@ impl Engine {
     pub fn stop(&mut self, id: &str) -> Result<(), Error> {
         let index = self.index(id)?;
         let Some(vm) = self.plugins[index].vm.take() else { return Ok(()) };
-        let stopped =
-            self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("stop")?.call::<_, ()>(())));
-        let released =
-            self.timed(id, &vm, self.options.start_budget, |context| invoke(context, |_, engine| engine.get::<_, Function>("release")?.call::<_, ()>(())));
+        let stopped = self.timed(id, &vm, self.options.start_budget, |vm| invoke(vm, |_, engine| engine.get::<_, Function>("stop")?.call::<_, ()>(())));
+        let released = self.timed(id, &vm, self.options.start_budget, |vm| invoke(vm, |_, engine| engine.get::<_, Function>("release")?.call::<_, ()>(())));
         if let Err(message) = released {
             self.log_error(id, &format!("what it registered couldn't all be released: {message}"));
         }
@@ -588,12 +603,12 @@ impl Engine {
 
     pub fn set_setting(&mut self, id: &str, key: &str, value_json: &str) -> Result<(), Error> {
         let plugin = &self.plugins[self.index(id)?];
-        let call = |context: &Context| invoke(context, |_, engine| engine.get::<_, Function>("setSetting")?.call::<_, ()>((key, value_json)));
+        let call = |vm: &Vm| invoke(vm, |_, engine| engine.get::<_, Function>("setSetting")?.call::<_, ()>((key, value_json)));
         let set = match &plugin.vm {
             Some(vm) => self.timed(id, vm, self.options.budget, call),
             // A stopped plugin has no runtime, so a short-lived one checks and saves the value
             None => {
-                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), &[], "setting")?;
+                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), &[], "setting", true)?;
                 self.timed(id, &vm, self.options.budget, call)
             }
         };
@@ -707,7 +722,7 @@ impl Engine {
     {
         let plugin = &self.plugins[index];
         let vm = plugin.vm.as_ref()?;
-        let answer = self.timed(&plugin.info.id, vm, budget, |context| invoke(context, |_, engine| reply(engine.get::<_, Function>(name)?.call(args)?)));
+        let answer = self.timed(&plugin.info.id, vm, budget, |vm| invoke(vm, |_, engine| reply(engine.get::<_, Function>(name)?.call(args)?)));
         match answer {
             Ok(reply) => Some(reply),
             Err(message) => {
@@ -758,11 +773,12 @@ impl Engine {
 
     /// Runs `f` with the plugin's interrupt armed for `budget`, then its promise jobs until then. Jobs still waiting at
     /// the deadline wait for its next call or the next turn.
-    fn timed<R>(&self, id: &str, vm: &Vm, budget: Duration, f: impl FnOnce(&Context) -> R) -> R {
+    fn timed<R>(&self, id: &str, vm: &Vm, budget: Duration, f: impl FnOnce(&Vm) -> R) -> R {
         let started = Instant::now();
         let deadline = started + budget;
         vm.deadline.set(Some(deadline));
-        let out = f(&vm.context);
+        vm.fetch_sync_left.set(MAX_FETCH_SYNC_PER_TURN);
+        let out = f(vm);
         while vm.runtime.is_job_pending() && Instant::now() <= deadline {
             // A job started in time gets at least the hook budget. Cut short, it would reject its promise without a word.
             let began = Instant::now();
@@ -795,6 +811,7 @@ impl Engine {
 
     /// The `__native` object the prelude takes for this plugin. What needs a permission is checked here, where plugin
     /// code can't reach.
+    #[allow(clippy::too_many_arguments)]
     fn bridge<'js>(
         &self,
         ctx: &Ctx<'js>,
@@ -802,7 +819,9 @@ impl Engine {
         subscriptions: &Rc<RefCell<Subscriptions>>,
         granted: &[Permission],
         deadline: &Rc<Cell<Option<Instant>>>,
+        fetch_sync_left: &Rc<Cell<u32>>,
         null_errors: &Rc<RefCell<Vec<String>>>,
+        live: bool,
     ) -> Result<(), Error> {
         let native = Object::new(ctx.clone())?;
         let granted: Rc<[Permission]> = granted.into();
@@ -820,6 +839,9 @@ impl Engine {
         native.set(
             "write",
             Function::new(ctx.clone(), move |ctx: Ctx<'_>, area: String, json: String| -> rquickjs::Result<()> {
+                if !live {
+                    return Ok(());
+                }
                 if json.len() > MAX_STORED {
                     return Err(Exception::throw_range(&ctx, &format!("a plugin keeps at most {} MB in its storage and settings", MAX_STORED >> 20)));
                 }
@@ -838,7 +860,14 @@ impl Engine {
         native.set("language", Function::new(ctx.clone(), move || host.language())?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("toast", Function::new(ctx.clone(), move |text: String| host.toast(&plugin, &text))?)?;
+        native.set(
+            "toast",
+            Function::new(ctx.clone(), move |text: String| {
+                if live {
+                    host.toast(&plugin, &text)
+                }
+            })?,
+        )?;
 
         let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
@@ -959,26 +988,38 @@ impl Engine {
         // resolves one made after it
         native.set("fetchId", Function::new(ctx.clone(), || NEXT_FETCH.fetch_add(1, Ordering::Relaxed))?)?;
 
-        let (host, plugin, deadline, allowed) = (self.host.clone(), id.to_owned(), deadline.clone(), granted.clone());
+        let (host, plugin, deadline, fetch_sync_left, allowed) = (self.host.clone(), id.to_owned(), deadline.clone(), fetch_sync_left.clone(), granted.clone());
         native.set(
             "fetchNow",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<String> {
                 check(&ctx, &allowed, Permission::Net, "net.fetchSync")?;
-                // Waiting for the answer doesn't count against the plugin's budget
+                let left = fetch_sync_left.get();
+                if left == 0 {
+                    return Err(Exception::throw_range(&ctx, "net.fetchSync call limit reached for this turn"));
+                }
+                fetch_sync_left.set(left - 1);
+                // Waiting for the answer doesn't count against the plugin's budget, up to a cap per call
                 let asked = Instant::now();
                 let answer = host.fetch_now(&plugin, &json);
                 if let Some(until) = deadline.get() {
-                    deadline.set(Some(until + asked.elapsed()));
+                    deadline.set(Some(until + asked.elapsed().min(MAX_FETCH_SYNC_EXTEND)));
                 }
                 Ok(answer)
             })?,
         )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("title", Function::new(ctx.clone(), move |title: String| host.title(&plugin, &title))?)?;
+        native.set(
+            "title",
+            Function::new(ctx.clone(), move |title: String| {
+                if live {
+                    host.title(&plugin, &title)
+                }
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| host.block_key(&plugin, &key, on))?)?;
+        native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| if live { host.block_key(&plugin, &key, on) } else { false })?)?;
 
         let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
