@@ -34,7 +34,7 @@ use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
 /// `0` leaves Discord's sidebar as it is
 pub const SIDEBAR_VARIABLE: &str = "ENDCORD_SIDEBAR";
 /// `0` keeps the pages out of Discord, so a click opens Endcord's folder instead
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub const NATIVE_VARIABLE: &str = "ENDCORD_NATIVE_PAGE";
 /// Enables a vectored handler that logs where a fault happened, for debugging
 #[cfg(windows)]
@@ -145,7 +145,7 @@ struct GroupTables {
 }
 
 /// Hide Endcord (F8) has taken the group out of the sidebar
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// CustomProfile's row shows only while it's on. Kept current by the watch thread and the settings page.
 static PROFILE_ON: AtomicBool = AtomicBool::new(false);
@@ -157,7 +157,7 @@ pub fn enabled() -> bool {
     std::env::var_os(SIDEBAR_VARIABLE).is_none_or(|value| value != "0") || std::env::var_os(CRASH_VARIABLE).is_some()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn native_requested() -> bool {
     std::env::var_os(NATIVE_VARIABLE).is_none_or(|value| value != "0")
 }
@@ -262,10 +262,10 @@ pub unsafe fn install_at(
     // SAFETY: as above.
     unsafe { install_flags(image, live_base, &map, log) };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     if native_requested() && !guard::held_back(Feature::SettingsPage, "settings.native_page", statuses) {
-        // SAFETY: `image` is Discord's live module and Discord's main thread hasn't run yet, as this function's caller promises.
-        let ready = unsafe { crate::native_page::prepare(image, fingerprint, &map, first, paths, log) };
+        // SAFETY: `image` is Discord's live module (at `live_base` when scanned from disk) and Discord's main thread hasn't run yet.
+        let ready = unsafe { crate::native_page::prepare(image, live_base, fingerprint, &map, first, paths, log) };
         if let Err(problem) = &ready {
             log.warn(&format!("settings: the in-Discord page is off, the rows open Endcord's folder: {problem}"));
         }
@@ -456,7 +456,7 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         return out;
     }
     // While our page is open the selected section is 0, which no row uses, and its label becomes the page title.
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     if out != 0
         && id & 0xff == 0
         && let Some(title) = crate::native_page::title()
@@ -533,14 +533,26 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, a2: usize, a3: usize
         if current != 0 {
             LAST_REAL.store(current, Ordering::Relaxed);
             // A real section is showing, however it got there: our page is no longer open.
-            #[cfg(windows)]
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             crate::native_page::close();
         } else {
-            // Section 0 while our page is open: draw it. `f` is the view's `&mut Context`.
-            #[cfg(windows)]
-            // SAFETY: this is the section view, so `out` is its output slot and this runs inside its render on the UI thread.
-            if let Some(result) = unsafe { crate::native_page::draw(out, f) } {
-                return result;
+            // Section 0 while our page is open: draw it. Indirect `section_view` passes `&mut Context` at `wrapper + 0x20`.
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+            {
+                let cx = if SECTION_VIEW_INDIRECT.load(Ordering::Relaxed) {
+                    if a3 >= 0x1_0000 && readable(a3 + 0x20, 8) {
+                        // SAFETY: `readable` confirmed 8 mapped bytes at `wrapper + 0x20`.
+                        unsafe { std::ptr::read_unaligned((a3 + 0x20) as *const usize) }
+                    } else {
+                        0
+                    }
+                } else {
+                    f
+                };
+                // SAFETY: this is the section view, so `out` is its output slot and this runs inside its render on the UI thread.
+                if let Some(result) = unsafe { crate::native_page::draw(out, cx) } {
+                    return result;
+                }
             }
         }
     }
@@ -567,7 +579,7 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     // (checked by `settings_map`). The load runs on Discord's UI thread, the only one that touches it.
     let current = unsafe { *slot };
     match entry_index(current) {
-        #[cfg(windows)]
+        #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
         Some(index) if crate::native_page::open(index) => {
             // Section 0 is a real but empty page no row uses, so any real row clicked next is a change. Ours draws over it.
             // SAFETY: the same byte, and see `original` above.
@@ -590,7 +602,7 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
             if current != 0 {
                 LAST_REAL.store(current, Ordering::Relaxed);
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
             crate::native_page::close();
             // SAFETY: see `original` above.
             unsafe { original(state, b, c, d, e, f) }
@@ -643,11 +655,11 @@ pub(crate) fn open_target(target: String) {
 }
 
 /// Set once a relaunch has started, so a second click doesn't start a second one
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 static RELAUNCHING: AtomicBool = AtomicBool::new(false);
 
-/// Restarts Discord through `endcord-launch.exe`. `plain` starts it without Endcord (safe mode).
-#[cfg(windows)]
+/// Restarts Discord through `endcord-launch`. `plain` starts it without Endcord (safe mode).
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn relaunch(plain: bool) {
     if RELAUNCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -667,11 +679,11 @@ pub(crate) fn relaunch(plain: bool) {
 }
 
 /// Set while a check started from the Updater page runs
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 /// Runs `endcord-launch --check-update`, which downloads a newer release if there is one. Discord keeps running.
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn check_updates() {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return;
@@ -688,7 +700,7 @@ pub(crate) fn check_updates() {
 }
 
 /// Goes back to the version the last update replaced: the launcher puts its files back and restarts Discord on it
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn roll_back() {
     if RELAUNCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -703,36 +715,81 @@ pub(crate) fn roll_back() {
     }
 }
 
-/// Starts the `endcord-launch.exe` beside the DLL with `args` and `--home`, windowless and outside Discord's process group
-/// and job, so it outlives the Discord it may close
-#[cfg(windows)]
+/// Starts the `endcord-launch` beside the loader with `args` and `--home`, detached so it outlives Discord
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
     let spawned = std::thread::Builder::new().name("endcord-launch".into()).spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-
         let Some(paths) = PATHS.get() else { return };
-        let Some(launcher) = module_dir().map(|dir| dir.join("endcord-launch.exe")).filter(|path| path.is_file()) else {
-            log_warn(&format!("settings: endcord-launch.exe isn't next to the loader, so {what} can't start"));
+        let name = if cfg!(windows) { "endcord-launch.exe" } else { "endcord-launch" };
+        let Some(launcher) = module_dir().map(|dir| dir.join(name)).filter(|path| path.is_file()) else {
+            log_warn(&format!("settings: {name} isn't next to the loader, so {what} can't start"));
             return;
         };
         let mut command = std::process::Command::new(&launcher);
+        #[cfg(unix)]
+        if let Some(env) = crate::unix::environment() {
+            command.env_clear().envs(env.iter().cloned());
+        }
         command.args(&args).arg("--home").arg(&paths.root);
         command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
-        // A job that forbids breakaway refuses the flag, so start inside it instead
-        let started = command.spawn().or_else(|_| {
-            command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        #[cfg(windows)]
+        let started = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+            // A job that forbids breakaway refuses the flag, so start inside it instead
+            command.spawn().or_else(|_| {
+                command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+                command.spawn()
+            })
+        };
+        #[cfg(unix)]
+        let started = {
+            use std::os::unix::process::CommandExt;
+            unsafe extern "C" {
+                fn setsid() -> i32;
+            }
+            // SAFETY: setsid is async-signal-safe and detaches the launcher into its own session so it outlives Discord.
+            unsafe {
+                command.pre_exec(|| {
+                    _ = setsid();
+                    Ok(())
+                });
+            }
             command.spawn()
-        });
+        };
         match started {
             Ok(_) => log_info(&format!("settings: {what}")),
             Err(error) => log_warn(&format!("settings: couldn't start endcord-launch ({what}): {error}")),
         }
     });
     spawned.is_ok()
+}
+
+#[cfg(unix)]
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
+fn module_dir() -> Option<std::path::PathBuf> {
+    use std::ffi::{CStr, c_char, c_int};
+    #[repr(C)]
+    struct DlInfo {
+        dli_fname: *const c_char,
+        dli_fbase: *mut c_void,
+        dli_sname: *const c_char,
+        dli_saddr: *mut c_void,
+    }
+    unsafe extern "C" {
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+    }
+    let mut info = DlInfo { dli_fname: std::ptr::null(), dli_fbase: std::ptr::null_mut(), dli_sname: std::ptr::null(), dli_saddr: std::ptr::null_mut() };
+    // SAFETY: `module_dir` is a valid code address inside this shared library; `dladdr` writes only to `info`.
+    if unsafe { dladdr(module_dir as *const c_void, &mut info) } == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    // SAFETY: `dli_fname` is a NUL-terminated path returned by the dynamic linker.
+    let path = std::path::PathBuf::from(unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned());
+    path.parent().map(std::path::Path::to_path_buf)
 }
 
 #[cfg(windows)]
@@ -974,7 +1031,7 @@ impl GroupTables {
 
 /// Runs on Discord's UI thread between frames (a button on our page), so the sidebar is never read mid-change. Does
 /// nothing while Hide Endcord has the group out, and the saved place applies when it comes back.
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn move_group(location: SettingsLocation) {
     let Some(tables) = GROUPS.get() else { return };
     if HIDDEN.load(Ordering::Relaxed) {
@@ -989,9 +1046,9 @@ pub(crate) fn move_group(location: SettingsLocation) {
 /// Custom Profile is listed while CustomProfile is on or its page is open. Its settings can open the page while it's
 /// off, and the sidebar then shows that row as selected.
 fn listed(index: usize) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
     let open = crate::native_page::open_entry() == Some(index);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     let open = false;
     ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed) || open
 }
@@ -1093,6 +1150,39 @@ pub(crate) fn apply_login() {
         log_info(&format!("settings: Start with Windows runs {command}"));
     } else {
         log_warn(&format!("settings: couldn't write the Start with Windows entry (error {result})"));
+    }
+}
+
+/// Syncs the XDG autostart desktop entry on Linux (`~/.config/autostart/endcord-phoenix.desktop`).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn apply_login() {
+    let Some(paths) = PATHS.get() else { return };
+    let config = Config::load(paths);
+    let autostart = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))
+        .map(|dir| dir.join("autostart").join("endcord-phoenix.desktop"));
+    let Some(entry) = autostart else { return };
+    if !config.start_on_login {
+        _ = std::fs::remove_file(&entry);
+        return;
+    }
+    let Some(launcher) = module_dir().map(|dir| dir.join("endcord-launch")).filter(|path| path.is_file()) else {
+        log_warn("settings: endcord-launch isn't next to the loader, so autostart can't be set");
+        return;
+    };
+    let mut exec = format!("\"{}\" --home \"{}\"", launcher.display(), paths.root.display());
+    if let Ok(discord) = std::env::current_exe() {
+        exec.push_str(&format!(" --exe \"{}\"", discord.display()));
+    }
+    let desktop = format!("[Desktop Entry]\nType=Application\nName=Endcord Phoenix\nExec={exec}\nX-GNOME-Autostart-enabled=true\n");
+    if let Some(parent) = entry.parent() {
+        _ = std::fs::create_dir_all(parent);
+    }
+    match std::fs::write(&entry, desktop) {
+        Ok(()) => log_info(&format!("settings: autostart written to {}", entry.display())),
+        Err(error) => log_warn(&format!("settings: couldn't write {}: {error}", entry.display())),
     }
 }
 

@@ -7,13 +7,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use endcord_common::Paths;
+#[cfg(windows)]
+use endcord_common::page::Key;
 use endcord_common::page::{
-    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Dropdown, Effect, Grid, Header, Item, Key, Page, Picker, Popup, Search, Section,
-    Tone, View,
+    self, Action, Block, Button as PageButton, Card as PageCard, Catalog, Dropdown, Effect, Grid, Header, Item, Page, Picker, Popup, Search, Section, Tone,
+    View,
 };
 use endcord_sigscan::Image;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect};
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE, SetWindowsHookExW, WH_GETMESSAGE};
 
 use crate::guard::{self, Feature};
@@ -22,7 +27,8 @@ use crate::native_map::{
     self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK,
     CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_ARROWS_UP_DOWN, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE,
     ICON_COLOR, ICON_EYEDROPPER, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL,
-    TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, icon_named, style,
+    TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET,
+    icon_named, style,
 };
 
 /// Warning (a triangle), by the restart card
@@ -68,10 +74,13 @@ static SEARCHING: AtomicBool = AtomicBool::new(false);
 /// The eyedropper is out, so the next left click in Discord picks the colour under the mouse
 static DROPPING: AtomicBool = AtomicBool::new(false);
 /// That click's button-up is held back too, so nothing under the mouse sees half a click
+#[cfg(windows)]
 static SWALLOW_UP: AtomicBool = AtomicBool::new(false);
 /// The message hook that takes keys for the search box, once it is in (an HHOOK)
+#[cfg(windows)]
 static KEY_HOOK: AtomicUsize = AtomicUsize::new(0);
 /// The first half of a character typed as a surrogate pair
+#[cfg(windows)]
 static HIGH_SURROGATE: AtomicU32 = AtomicU32::new(0);
 /// Discord's `&mut App`, as last seen while drawing
 static APP: AtomicUsize = AtomicUsize::new(0);
@@ -184,21 +193,29 @@ static CONTROL_IDS: OnceLock<Vec<&'static str>> = OnceLock::new();
 static SWITCH_VTABLE: OnceLock<FnVtable> = OnceLock::new();
 static BUTTON_VTABLE: OnceLock<FnVtable> = OnceLock::new();
 
-type Div = unsafe extern "win64" fn(*mut u8, *const Location) -> *mut u8;
-type Step = unsafe extern "win64" fn(*mut u8, *mut u8) -> *mut u8;
-type Gap = unsafe extern "win64" fn(*mut u8, *mut u8, f32) -> *mut u8;
-type Push = unsafe extern "win64" fn(*mut u8, *mut u8);
-type IntoAny = unsafe extern "win64" fn(*mut u8, *mut u8, *const Location) -> *mut u8;
-type MakeString = unsafe extern "win64" fn(*mut u8, *const u8, usize) -> *mut u8;
-type TextNew = unsafe extern "win64" fn(*mut u8, u16, *mut u8, *const Location) -> *mut u8;
-type SwitchNew = unsafe extern "win64" fn(*mut u8, *const u8, usize, bool) -> *mut u8;
-type WithText = unsafe extern "win64" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
-type Notify = unsafe extern "win64" fn(*mut u8, u32, u32);
-type Selected = unsafe extern "win64" fn(u32) -> u32;
-type StyleOf = unsafe extern "win64" fn(*mut u8) -> *mut u8;
-type New = unsafe extern "win64" fn(*mut u8) -> *mut u8;
-type ButtonNew = unsafe extern "win64" fn(*mut u8, *const u8, usize, *mut u8) -> *mut u8;
-type ThemeOf = unsafe extern "win64" fn(*mut u8) -> *const u8;
+type Div = unsafe extern "C" fn(*mut u8, *const Location) -> *mut u8;
+type Step = unsafe extern "C" fn(*mut u8, *mut u8) -> *mut u8;
+type Gap = unsafe extern "C" fn(*mut u8, *mut u8, f32) -> *mut u8;
+type Push = unsafe extern "C" fn(*mut u8, *mut u8);
+type IntoAny = unsafe extern "C" fn(*mut u8, *mut u8, *const Location) -> *mut u8;
+type MakeString = unsafe extern "C" fn(*mut u8, *const u8, usize) -> *mut u8;
+type TextNew = unsafe extern "C" fn(*mut u8, u16, *mut u8, *const Location) -> *mut u8;
+type SwitchNew = unsafe extern "C" fn(*mut u8, *const u8, usize, bool) -> *mut u8;
+type WithText = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
+type Notify = unsafe extern "C" fn(*mut u8, u32, u32);
+type Selected = unsafe extern "C" fn(u32) -> u32;
+type StyleOf = unsafe extern "C" fn(*mut u8) -> *mut u8;
+type New = unsafe extern "C" fn(*mut u8) -> *mut u8;
+type ClickableNew = unsafe extern "C" fn(*mut u8, *const u8, usize, *mut u8) -> *mut u8;
+#[cfg(windows)]
+type ButtonNew = unsafe extern "C" fn(*mut u8, *const u8, usize, *mut u8) -> *mut u8;
+#[cfg(not(windows))]
+type ButtonNew = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
+#[cfg(windows)]
+type ButtonPrepare = Step;
+#[cfg(not(windows))]
+type ButtonPrepare = unsafe extern "C" fn(*mut u8, *mut u8, *const u8, usize, *const u8) -> *mut u8;
+type ThemeOf = unsafe extern "C" fn(*mut u8) -> *const u8;
 
 /// Discord's gpui builders. [`prepare`] only fills this in once each address holds the exact code measured
 /// (`native_map::holds`), so the signature its type spells out and the sizes and offsets in `native_map` are the ones
@@ -225,9 +242,9 @@ struct Builders {
     divider_new: New,
     divider_into_any: IntoAny,
     button_new: ButtonNew,
-    button_prepare: Step,
+    button_prepare: ButtonPrepare,
     button_into_any: IntoAny,
-    clickable_new: ButtonNew,
+    clickable_new: ClickableNew,
     clickable_into_any: IntoAny,
     icon_into_any: IntoAny,
     theme_of: ThemeOf,
@@ -289,8 +306,16 @@ fn locate_builders(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Lo
 /// Checks the builders and redirects the sidebar's highlight. Err says what is off.
 ///
 /// # Safety
-/// `image` must be Discord's live module, in init, before Discord's main thread runs.
-pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, first_id: u8, paths: &Paths, log: &Arc<Log>) -> Result<(), String> {
+/// `image` must be Discord's live module (at `live_base` when scanned from disk), in init, before Discord's main thread runs.
+pub unsafe fn prepare(
+    image: &Image<'_>,
+    live_base: Option<usize>,
+    fingerprint: &str,
+    map: &SettingsMap,
+    first_id: u8,
+    paths: &Paths,
+    log: &Arc<Log>,
+) -> Result<(), String> {
     READY.store(false, Ordering::Relaxed);
     let rvas = locate_builders(image, fingerprint, paths, log)?;
     match native_map::icon_numbers(image) {
@@ -303,7 +328,7 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
         Err(problem) => log.warn(&format!("native page: {problem}, so it draws no icons")),
     }
     let (call_site, mapper) = map.selected_call.ok_or("the sidebar's selection call wasn't found on this build")?;
-    let base = image.image_base as usize;
+    let base = live_base.unwrap_or(image.image_base as usize);
     let at = |name: &str| match native_map::BUILDERS.iter().position(|builder| builder.name == name) {
         Some(index) => Ok(base + rvas[index] as usize),
         None => Err(format!("no builder named {name}")),
@@ -333,9 +358,9 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
             divider_new: std::mem::transmute::<usize, New>(at("divider_new")?),
             divider_into_any: std::mem::transmute::<usize, IntoAny>(at("divider_into_any")?),
             button_new: std::mem::transmute::<usize, ButtonNew>(at("button_new")?),
-            button_prepare: std::mem::transmute::<usize, Step>(at("button_prepare")?),
+            button_prepare: std::mem::transmute::<usize, ButtonPrepare>(at("button_prepare")?),
             button_into_any: std::mem::transmute::<usize, IntoAny>(at("button_into_any")?),
-            clickable_new: std::mem::transmute::<usize, ButtonNew>(at("clickable_new")?),
+            clickable_new: std::mem::transmute::<usize, ClickableNew>(at("clickable_new")?),
             clickable_into_any: std::mem::transmute::<usize, IntoAny>(at("clickable_into_any")?),
             icon_into_any: std::mem::transmute::<usize, IntoAny>(at("icon_into_any")?),
             theme_of: std::mem::transmute::<usize, ThemeOf>(at("theme_of")?),
@@ -360,24 +385,37 @@ pub unsafe fn prepare(image: &Image<'_>, fingerprint: &str, map: &SettingsMap, f
     let stub = unsafe {
         let stub = alloc_near(base, 0x1000).ok_or("no room near the image for the highlight stub")?;
         std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len());
-        let mut old: PAGE_PROTECTION_FLAGS = 0;
-        if VirtualProtect(stub as *const _, 0x1000, PAGE_EXECUTE_READ, &mut old) == 0 {
+        if !make_rx(stub, 0x1000) {
             return Err("the highlight stub couldn't be made executable".into());
         }
         stub
     };
     let site = base + call_site as usize;
     // Read through the image, so a call site past the end of its section is refused rather than read
-    let current = image.read(call_site, 5).ok_or("the selection call is outside Discord's code")?;
-    let rel = i32::from_le_bytes([current[1], current[2], current[3], current[4]]);
-    if current[0] != 0xE8 || (call_site as i64 + 5 + rel as i64) != mapper as i64 {
+    let current = image.read(call_site, 6).ok_or("the selection call is outside Discord's code")?;
+    let is_direct = current[0] == 0xE8 && {
+        let rel = i32::from_le_bytes([current[1], current[2], current[3], current[4]]);
+        (call_site as i64 + 5 + rel as i64) == mapper as i64
+    };
+    let is_got = current[0] == 0xFF && current[1] == 0x15 && {
+        let disp = i32::from_le_bytes([current[2], current[3], current[4], current[5]]);
+        let got = (call_site + 6).checked_add_signed(disp);
+        got.and_then(|slot| image.pointer(slot)) == Some(image.image_base + u64::from(mapper))
+    };
+    if !is_direct && !is_got {
         return Err("the selection call isn't the instruction mapped".into());
     }
     SELECTED_ORIGINAL.store(base + mapper as usize, Ordering::SeqCst);
     let new_rel = crate::settings::displacement(stub, site + 5).ok_or("the highlight stub is out of the call's reach")?;
-    // SAFETY: `site` was just read back as the call measured, inside the image. Init runs before Discord's main thread,
-    // so nothing executes the call while its displacement changes.
-    unsafe { patch_code(site + 1, &new_rel.to_le_bytes()) }.map_err(|()| "couldn't redirect the selection call".to_owned())?;
+    if is_direct {
+        // SAFETY: `site` was just read back as the direct call measured, inside the image.
+        unsafe { patch_code(site + 1, &new_rel.to_le_bytes()) }.map_err(|()| "couldn't redirect the selection call".to_owned())?;
+    } else {
+        let rel = new_rel.to_le_bytes();
+        let patch = [0xE8, rel[0], rel[1], rel[2], rel[3], 0x90];
+        // SAFETY: `site` was just read back as the 6-byte GOT-indirect call measured, inside the image.
+        unsafe { patch_code(site, &patch) }.map_err(|()| "couldn't redirect the selection call".to_owned())?;
+    }
 
     _ = BUILDERS.set(builders);
     _ = PATHS.set(paths.clone());
@@ -433,7 +471,7 @@ fn stop_search(clear: bool) {
 }
 
 /// The sidebar's selected-section mapping: our row while our page is open, Discord's answer otherwise
-unsafe extern "win64" fn selected_detour(section: u32) -> u32 {
+unsafe extern "C" fn selected_detour(section: u32) -> u32 {
     let _scope = guard::enter(Feature::SettingsPage);
     if let Some(index) = open_entry() {
         return FIRST_ID.load(Ordering::Relaxed) as u32 + index as u32;
@@ -1349,7 +1387,7 @@ impl Ui<'_> {
             let at = std::ptr::read_unaligned(theme.add(0x18) as *const usize);
             let colors = match tag {
                 0 => at,
-                1 => at + 0x40,
+                1 => at + THEME_REF_ALT_OFFSET,
                 _ => at + 0x10,
             };
             if colors == 0 || !crate::settings::readable(colors + THEME_ICON_COLOR, 4) {
@@ -1763,6 +1801,7 @@ impl Ui<'_> {
     }
 
     /// Discord's button, its secondary look unless `primary`
+    #[cfg(windows)]
     unsafe fn button(&mut self, label: &str, primary: bool) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
@@ -1780,6 +1819,44 @@ impl Ui<'_> {
             let callback = button.ptr().add(BUTTON_CALLBACK);
             std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
             std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.button_into_any)(element.ptr(), button.ptr(), &LOCATION);
+            Some(element)
+        }
+    }
+
+    /// Discord's button on Phoenix 2.0 (`leyline::hosted::Button`), secondary unless `primary`
+    #[cfg(not(windows))]
+    unsafe fn button(&mut self, label: &str, primary: bool) -> Option<Element> {
+        const BUTTON_KIND: &str = "button";
+        let vtable = BUTTON_VTABLE.get()?;
+        let (id, callback_box) = self.control()?;
+        // SAFETY: per [`Ui`]. button_new and button_prepare build the 0x260-byte inner element; the remaining fields of
+        // the 0x2c8-byte hosted Button match Discord's callers (ElementId at +0x280, Rc<dyn Fn> at +0x2a8, tag 2 at +0x2c0).
+        unsafe {
+            let mut kind = Buf::<SHARED_STRING_SIZE>::new();
+            *kind.ptr() = 0x18;
+            std::ptr::write_unaligned(kind.ptr().add(8) as *mut usize, BUTTON_KIND.as_ptr() as usize);
+            std::ptr::write_unaligned(kind.ptr().add(16) as *mut usize, BUTTON_KIND.len());
+            let mut label = self.shared_string(label);
+            let mut raw = Buf::<BUTTON_INNER>::new();
+            (self.b.button_new)(raw.ptr(), kind.ptr(), label.ptr());
+            let mut elem_id = [0u8; 0x28];
+            elem_id[0] = 2;
+            elem_id[8] = 0x18;
+            elem_id[0x10..0x18].copy_from_slice(&(id.as_ptr() as usize).to_le_bytes());
+            elem_id[0x18..0x20].copy_from_slice(&id.len().to_le_bytes());
+            let mut inner = Buf::<BUTTON_INNER>::new();
+            (self.b.button_prepare)(inner.ptr(), raw.ptr(), BUTTON_KIND.as_ptr(), BUTTON_KIND.len(), elem_id.as_ptr());
+            let mut button = Buf::<BUTTON_SIZE>::new();
+            std::ptr::copy_nonoverlapping(inner.ptr(), button.ptr(), BUTTON_INNER);
+            *button.ptr().add(BUTTON_VARIANT) = u8::from(!primary);
+            std::ptr::write_unaligned(button.ptr().add(0x260) as *mut u64, u64::MAX);
+            std::ptr::copy_nonoverlapping(elem_id.as_ptr(), button.ptr().add(0x280), elem_id.len());
+            let callback = button.ptr().add(BUTTON_CALLBACK);
+            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
+            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
+            *button.ptr().add(0x2c0) = 2;
             let mut element = Buf::<ANY_SIZE>::new();
             (self.b.button_into_any)(element.ptr(), button.ptr(), &LOCATION);
             Some(element)
@@ -1954,8 +2031,12 @@ fn run(control: usize, on: bool, app: usize) {
         Ok(Some((_, Ok(Some(Effect::UpdateLinked))))) => update_linked(),
         Ok(Some((_, Ok(Some(Effect::RollBack))))) => crate::settings::roll_back(),
         Ok(Some((_, Ok(Some(Effect::Copy(text)))))) => {
-            if crate::host::copy_to_clipboard(&text) {
-                crate::notify::show("Endcord", "Copied. Paste it into your bug report.");
+            #[cfg(windows)]
+            let copied = crate::host::copy_to_clipboard(&text);
+            #[cfg(unix)]
+            let copied = crate::unix::copy_to_clipboard(&text);
+            if copied {
+                notify_user("Endcord", "Copied. Paste it into your bug report.");
             }
         }
         Ok(Some((_, Ok(Some(Effect::Dropper))))) => {
@@ -1991,10 +2072,50 @@ fn run(control: usize, on: bool, app: usize) {
     }
 }
 
+/// Marks `size` bytes at `addr` read-execute.
+///
+/// # Safety
+/// `addr..addr+size` must be a page-aligned allocation owned by this loader.
+#[cfg(windows)]
+unsafe fn make_rx(addr: usize, size: usize) -> bool {
+    let mut old: PAGE_PROTECTION_FLAGS = 0;
+    // SAFETY: caller vouches for the allocation.
+    unsafe { VirtualProtect(addr as *const _, size, PAGE_EXECUTE_READ, &mut old) != 0 }
+}
+
+/// Marks `size` bytes at `addr` read-execute on Unix.
+///
+/// # Safety
+/// `addr..addr+size` must be a page-aligned allocation owned by this loader.
+#[cfg(unix)]
+unsafe fn make_rx(addr: usize, size: usize) -> bool {
+    use std::ffi::{c_int, c_void};
+    const PROT_READ: c_int = 1;
+    const PROT_EXEC: c_int = 4;
+    unsafe extern "C" {
+        fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    }
+    // SAFETY: caller vouches for the page-aligned allocation.
+    unsafe { mprotect(addr as *mut c_void, size, PROT_READ | PROT_EXEC) == 0 }
+}
+
+fn notify_user(title: &str, body: &str) {
+    #[cfg(windows)]
+    crate::notify::show(title, body);
+    #[cfg(unix)]
+    crate::unix::notify(title, body);
+}
+
 /// The Win32 id of the calling thread
+#[cfg(windows)]
 fn this_thread() -> u32 {
     // SAFETY: no arguments and no preconditions.
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+#[cfg(not(windows))]
+fn this_thread() -> u32 {
+    0
 }
 
 /// An action for the log: its kind and setting, never the value (it may be an email or a link)
@@ -2031,6 +2152,7 @@ fn estimated_height(popup: &Popup) -> f32 {
 
 /// Installs the message hook on Discord's UI thread once. It takes keys for the search box while that is in use, and
 /// F8 for Hide Endcord. Any thread of the process may install it.
+#[cfg(windows)]
 pub(crate) fn install_key_hook_on(thread: u32) {
     if guard::tripped(Feature::Keys) {
         return;
@@ -2052,9 +2174,13 @@ pub(crate) fn install_key_hook_on(thread: u32) {
     log_info("settings page: the key hook is in (search box, F8)");
 }
 
+#[cfg(not(windows))]
+pub(crate) fn install_key_hook_on(_thread: u32) {}
+
 /// Sees every message Discord's UI thread takes from its queue. While the search box takes keys they go to it instead
 /// of Discord, and any mouse click ends that (a click on the box starts it again). Otherwise a bare F8 toggles
 /// Endcord's group while Hide Endcord is on, unseen by Discord.
+#[cfg(windows)]
 unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let _scope = guard::enter(Feature::Keys);
     if code >= 0 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
@@ -2087,6 +2213,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 /// While the eyedropper is out, a left click in Discord takes the colour under the mouse (unseen by Discord), and Escape
 /// or a right click puts it away. Returns whether the message was the eyedropper's.
+#[cfg(windows)]
 fn take_drop(message: &mut MSG) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NULL, WM_RBUTTONDOWN};
@@ -2126,6 +2253,7 @@ fn take_drop(message: &mut MSG) -> bool {
 }
 
 /// The colour of the screen's pixel at `x, y` (screen coordinates, as a message's point has them), as `0xRRGGBB`
+#[cfg(windows)]
 fn screen_pixel(x: i32, y: i32) -> Option<u32> {
     use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetDC, GetPixel, ReleaseDC};
 
@@ -2144,6 +2272,7 @@ fn screen_pixel(x: i32, y: i32) -> Option<u32> {
 }
 
 /// Puts the taken colour, if any, into the open picker's setting and redraws
+#[cfg(windows)]
 fn finish_drop(taken: Option<u32>) {
     let Some(paths) = PATHS.get() else { return };
     if let Some(mut view) = take(&VIEW) {
@@ -2161,6 +2290,7 @@ fn finish_drop(taken: Option<u32>) {
 }
 
 /// F8 pressed with no Ctrl, Alt, Shift or Windows key held
+#[cfg(windows)]
 fn is_f8(message: &MSG) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_F8, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
@@ -2172,12 +2302,14 @@ fn is_f8(message: &MSG) -> bool {
 }
 
 /// Whether `key` is up, as of the message this thread is handling
+#[cfg(windows)]
 fn key_up(key: u16) -> bool {
     // SAFETY: GetKeyState takes any key code and only reads this thread's input state.
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(key)) >= 0 }
 }
 
 /// A message the search box uses becomes `WM_NULL`, so Discord sees nothing
+#[cfg(windows)]
 fn take_message(message: &mut MSG) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
@@ -2246,12 +2378,14 @@ fn take_message(message: &mut MSG) {
 }
 
 /// Ctrl+V: the clipboard's text, up to its first line, goes into the search box
+#[cfg(windows)]
 fn paste() {
     let text = clipboard_text();
     type_text(text.lines().next().unwrap_or_default());
 }
 
 /// The clipboard's text, at most what a setting holds
+#[cfg(windows)]
 fn clipboard_text() -> String {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -2284,6 +2418,28 @@ fn clipboard_text() -> String {
     }
 }
 
+/// The clipboard's text on Unix via wl-paste, xclip, xsel or pbpaste
+#[cfg(unix)]
+fn clipboard_text() -> String {
+    let candidates: &[(&str, &[&str])] = if cfg!(target_vendor = "apple") {
+        &[("pbpaste", &[])]
+    } else {
+        &[("wl-paste", &["--no-newline"]), ("xclip", &["-o", "-selection", "clipboard"]), ("xsel", &["-ob"])]
+    };
+    for &(program, args) in candidates {
+        let mut command = std::process::Command::new(program);
+        if let Some(env) = crate::unix::environment() {
+            command.env_clear().envs(env.iter().cloned());
+        }
+        if let Ok(output) = command.args(args).output()
+            && output.status.success()
+        {
+            return String::from_utf8_lossy(&output.stdout).chars().take(page::MAX_DRAFT + 1).collect();
+        }
+    }
+    String::new()
+}
+
 /// Downloads the plugin whose link is on the clipboard, on its own thread, and says how it went
 fn install_from_link() {
     let link = endcord_common::tab::raw_link(clipboard_text().lines().next().unwrap_or_default());
@@ -2304,11 +2460,11 @@ fn install_from_link() {
                 } else {
                     format!("Installed {id}. It's in Plugins, turned off, with what it may reach in its settings.")
                 };
-                crate::notify::show("Endcord", &text);
+                notify_user("Endcord", &text);
             }
             Err(problem) => {
                 log_warn(&format!("settings page: couldn't install from the clipboard: {problem}"));
-                crate::notify::show("Endcord", &format!("Couldn't install the plugin: {problem}"));
+                notify_user("Endcord", &format!("Couldn't install the plugin: {problem}"));
             }
         }
     });
@@ -2368,11 +2524,12 @@ fn update_linked() {
             lines.push(format!("Couldn't update {}.", failed.join(", ")));
         }
         log_info(&format!("settings page: plugin updates: {}", lines.join(" ")));
-        crate::notify::show("Endcord", &lines.join(" "));
+        notify_user("Endcord", &lines.join(" "));
     });
 }
 
 /// Several characters at once (a paste): typed in one go, drawn once
+#[cfg(windows)]
 fn type_text(text: &str) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
@@ -2391,6 +2548,7 @@ fn type_text(text: &str) {
 }
 
 /// Sends a key to the search box or the setting being typed into, and redraws if it changed anything
+#[cfg(windows)]
 fn type_key(key: Key) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
@@ -2408,6 +2566,7 @@ fn type_key(key: Key) {
 
 /// Asks for a redraw from outside Discord's handlers (a key taken from the queue), only when the App's `RefCell` flag
 /// just before it reads 0 and [`APP_CELL_SEEN`] confirmed that layout. Otherwise the key shows at Discord's next draw.
+#[cfg(windows)]
 fn redraw_outside_a_frame() {
     static SAID: AtomicBool = AtomicBool::new(false);
     let app = APP.load(Ordering::Relaxed);
@@ -2428,7 +2587,7 @@ fn redraw_outside_a_frame() {
 }
 
 /// A switch on our page changed: `data` is our box's value (the control), `on` the new state, `app` Discord's `&mut App`
-unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, app: usize) {
+unsafe extern "C" fn on_switch(data: *const usize, on: u8, _window: usize, app: usize) {
     let _scope = guard::enter(Feature::SettingsPage);
     // SAFETY: Discord calls this through one of our Rc boxes, so `data` is that box's `control`, alive for the process.
     if let Some(control) = unsafe { data.as_ref() }.copied() {
@@ -2438,7 +2597,7 @@ unsafe extern "win64" fn on_switch(data: *const usize, on: u8, _window: usize, a
 
 /// A button on our page was clicked: `data` is our box's value (the control), then the click event, the window and
 /// Discord's `&mut App`
-unsafe extern "win64" fn on_button(data: *const usize, _event: usize, _window: usize, app: usize) {
+unsafe extern "C" fn on_button(data: *const usize, _event: usize, _window: usize, app: usize) {
     let _scope = guard::enter(Feature::SettingsPage);
     // SAFETY: as in [`on_switch`].
     if let Some(control) = unsafe { data.as_ref() }.copied() {

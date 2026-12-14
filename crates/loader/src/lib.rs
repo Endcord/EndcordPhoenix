@@ -28,7 +28,7 @@ pub mod actions;
 #[cfg(any(windows, unix))]
 pub mod cached;
 pub mod gif;
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod native_page;
 #[cfg(windows)]
 mod notify;
