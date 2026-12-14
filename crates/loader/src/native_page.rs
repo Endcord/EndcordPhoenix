@@ -655,6 +655,8 @@ unsafe fn color(style: *mut u8, [h, s, l]: [f32; 3]) {
 const GOOD: [f32; 3] = [0.4038, 0.65, 0.3922];
 const BAD: [f32; 3] = [0.9963, 0.8732, 0.598];
 const BRAND: [f32; 3] = [0.6532, 0.8609, 0.7745];
+/// Classic Discord blurple (`#5865f2`), for primary buttons
+const BLURPLE: [f32; 3] = [0.6528, 0.8555, 0.6471];
 /// Gold (`#f0b232`), for POPULAR
 const GOLD: [f32; 3] = [0.1123, 0.8636, 0.5686];
 
@@ -691,17 +693,27 @@ impl Ui<'_> {
     unsafe fn page(mut self, page: &Page, out: *mut u8) {
         // SAFETY: as the caller promised. Every child pushed was built by this Ui, and the root moves into `out`.
         unsafe {
-            let mut root = self.column(PAGE_GAP);
-            let mut header = self.header(&page.header);
-            (self.b.push_child)(root.ptr(), header.ptr());
+            let overlay = page.blocks.iter().any(|block| matches!(block, Block::Search { dropdowns, .. } if dropdowns.iter().any(|d| d.open)));
+            // Build top-to-bottom so control indices always match `Page::controls`.
+            let mut built = Vec::with_capacity(1 + page.blocks.len());
+            built.push(self.header(&page.header));
             for block in &page.blocks {
-                let mut element = match block {
+                let element = match block {
                     Block::Section(section) => self.section(section),
                     Block::Search { search, dropdowns } => self.search_block(search, dropdowns),
                     Block::Grid(grid) => self.grid(grid),
                     Block::Actions { title, buttons } => self.actions(title, buttons),
                 };
-                (self.b.push_child)(root.ptr(), element.ptr());
+                built.push(element);
+            }
+            let mut root = self.column(PAGE_GAP);
+            if overlay {
+                // Reverse paint order so an open search dropdown paints over the plugin grid below without shifting it.
+                set(self.style(&mut root), style::DIRECTION, style::COLUMN_REVERSE);
+                built.reverse();
+            }
+            for mut child in built {
+                (self.b.push_child)(root.ptr(), child.ptr());
             }
             (self.b.div_into_any)(out, root.ptr(), &LOCATION);
         }
@@ -1136,24 +1148,34 @@ impl Ui<'_> {
                     let field = self.shared(field);
                     self.push(&mut fields, field);
                 }
+                if dropdowns.iter().any(|dropdown| dropdown.open) {
+                    // Float the open menu absolutely below the filter row so the plugin grid never shifts down.
+                    let mut menus = self.row(8.0, false);
+                    let style = self.style(&mut menus);
+                    set(style, style::POSITION, 1u8);
+                    set(style, style::INSET, pixels(44.0));
+                    set(style, style::INSET + 8, pixels(0.0));
+                    set(style, style::INSET + 24, pixels(0.0));
+                    for dropdown in dropdowns {
+                        let cell = if dropdown.open {
+                            let menu = self.dropdown_menu(dropdown);
+                            let mut shield = self.row(0.0, false);
+                            share(self.style(&mut shield));
+                            *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
+                            self.push(&mut shield, menu);
+                            self.finish(&mut shield)
+                        } else {
+                            let mut spacer = self.div();
+                            share(self.style(&mut spacer));
+                            self.finish(&mut spacer)
+                        };
+                        self.push(&mut menus, cell);
+                    }
+                    let menus = self.finish(&mut menus);
+                    self.push(&mut fields, menus);
+                }
                 let fields = self.finish(&mut fields);
                 self.push(&mut column, fields);
-            }
-            if dropdowns.iter().any(|dropdown| dropdown.open) {
-                let mut menus = self.row(8.0, false);
-                for dropdown in dropdowns {
-                    let cell = if dropdown.open {
-                        let menu = self.dropdown_menu(dropdown);
-                        self.shared(menu)
-                    } else {
-                        let mut spacer = self.div();
-                        share(self.style(&mut spacer));
-                        self.finish(&mut spacer)
-                    };
-                    self.push(&mut menus, cell);
-                }
-                let menus = self.finish(&mut menus);
-                self.push(&mut column, menus);
             }
             self.finish(&mut column)
         }
@@ -1209,7 +1231,7 @@ impl Ui<'_> {
             let style = self.style(&mut list);
             share(style);
             pad(style, 4.0);
-            field_look(style, false);
+            menu_look(style);
             if let Some((search, _)) = &dropdown.search {
                 let mut inside = vec![self.icon(ICON_SEARCH)];
                 if !search.query.is_empty() {
@@ -1925,8 +1947,8 @@ impl Ui<'_> {
                     set(style, style::BORDER_WIDTHS + side * 8, pixels(1.0));
                 }
                 let (bg, border) = if primary {
-                    let [h, s, l] = BRAND;
-                    ([h, s, l, 1.0f32], [h, s, (l + 0.08).min(1.0), 0.35f32])
+                    let [h, s, l] = BLURPLE;
+                    ([h, s, l, 1.0f32], [h, s, (l + 0.06).min(1.0), 0.45f32])
                 } else {
                     ([0.0f32, 0.0, 1.0, 0.07], [0.0f32, 0.0, 1.0, 0.14])
                 };
@@ -1970,6 +1992,27 @@ unsafe fn field_look(style: *mut u8, active: bool) {
         let border = if active { [h, s, l, 0.9f32] } else { [0.0f32, 0.0, 1.0, 0.08] };
         set(style, style::BORDER_COLOR, 1u32);
         set(style, style::BORDER_COLOR + 4, border);
+    }
+}
+
+/// Opaque dark surface for floating dropdown menus so underlying cards never bleed through
+///
+/// # Safety
+/// As [`set`].
+unsafe fn menu_look(style: *mut u8) {
+    // SAFETY: radii, background and border are measured fields of the caller's style.
+    unsafe {
+        for corner in 0..4 {
+            set(style, style::CORNER_RADII + corner * 8, pixels(8.0));
+        }
+        set(style, style::BACKGROUND, 0u64);
+        set(style, style::BACKGROUND + 8, [0.63f32, 0.08, 0.11, 0.99]);
+        std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+        for side in 0..4 {
+            set(style, style::BORDER_WIDTHS + side * 8, pixels(1.0));
+        }
+        set(style, style::BORDER_COLOR, 1u32);
+        set(style, style::BORDER_COLOR + 4, [0.0f32, 0.0, 1.0, 0.14]);
     }
 }
 
