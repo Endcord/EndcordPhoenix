@@ -111,17 +111,46 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
                 }
         })
         .map(|(at, _)| at)
-        .filter(|&at| code[at + 1..code.len().min(at + 8)].iter().any(|next| lea_target(next).is_some()))
+        .filter(|&at| {
+            code[at + 1..code.len().min(at + 8)].iter().any(|next| lea_target(next).is_some())
+                || code[at.saturating_sub(12)..at].iter().any(|prev| lea_target(prev).is_some())
+        })
         .collect();
-    let [bound_at] = bounds_found[..] else {
-        return Err(format!("the sidebar's group walk bound: {} candidates, want 1", bounds_found.len()));
+    let image_base = image.image_base;
+    let check_table = |group_table: u32, groups: u32| -> Option<u8> {
+        let mut max_id = 0u8;
+        for group in 0..groups {
+            let entry = group_table + group * GROUP_STRIDE;
+            let bytes = image.read(entry, GROUP_STRIDE as usize)?;
+            let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+            let (run, length) = (image.pointer(entry + 0x30).unwrap_or(0), word(0x38));
+            if !(1..=32).contains(&length) || run < image_base {
+                return None;
+            }
+            let ids = image.read((run - image_base) as u32, length as usize)?;
+            max_id = max_id.max(ids.iter().copied().max().unwrap_or(0));
+        }
+        Some(max_id)
+    };
+    let mut verified = Vec::new();
+    for at in bounds_found {
+        let bound = &code[at];
+        let groups = bound.immediate32() / GROUP_STRIDE;
+        let table =
+            code[at + 1..code.len().min(at + 8)].iter().find_map(lea_target).or_else(|| code[at.saturating_sub(12)..at].iter().rev().find_map(lea_target));
+        if let Some(group_table) = table
+            && let Some(max_section_id) = check_table(group_table, groups)
+        {
+            verified.push((at, groups, group_table, max_section_id));
+        }
+    }
+    let [(bound_at, groups, group_table, max_section_id)] = verified[..] else {
+        return Err(format!("the sidebar's group walk bound: {} verified candidates, want 1", verified.len()));
     };
     let bound = &code[bound_at];
-    let groups = bound.immediate32() / GROUP_STRIDE;
     // The imm32 is the instruction's last four bytes
     let loop_bound = bound.ip() as u32;
     let loop_bound_imm = loop_bound + bound.len() as u32 - 4;
-    let group_table = code[bound_at + 1..].iter().find_map(lea_target).ok_or("no table load after the group walk bound")?;
     let table_leas: Vec<(u32, u32)> = code
         .iter()
         .filter(|instruction| lea_target(instruction) == Some(group_table))
@@ -129,19 +158,6 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         .collect();
     if table_leas.is_empty() || table_leas.len() > 4 {
         return Err(format!("the group table is loaded {} times in the sidebar, want 1..=4", table_leas.len()));
-    }
-    let image_base = image.image_base;
-    let mut max_section_id = 0u8;
-    for group in 0..groups {
-        let entry = group_table + group * GROUP_STRIDE;
-        let bytes = image.read(entry, GROUP_STRIDE as usize).ok_or_else(|| format!("group {group} at {entry:#x} isn't readable"))?;
-        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
-        let (run, length) = (image.pointer(entry + 0x30).unwrap_or(0), word(0x38));
-        if !(1..=32).contains(&length) || run < image_base {
-            return Err(format!("group {group} doesn't hold an id run (pointer {run:#x}, length {length})"));
-        }
-        let ids = image.read((run - image_base) as u32, length as usize).ok_or_else(|| format!("group {group}'s id run isn't in the image"))?;
-        max_section_id = max_section_id.max(ids.iter().copied().max().unwrap_or(0));
     }
 
     // The icon flags: `lea rcx, [rip+flags]` then a word load from `[rcx+reg*2]`.

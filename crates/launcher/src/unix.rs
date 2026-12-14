@@ -102,6 +102,22 @@ pub fn phoenix_exe() -> Option<PathBuf> {
         ];
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
+            // Official Discord Canary / PTB / Stable Phoenix installs under ~/.config/<channel>/phoenix-<ver>/bin/discord-phoenix
+            for channel in ["discordcanary", "discordptb", "discord"] {
+                if let Ok(entries) = std::fs::read_dir(home.join(".config").join(channel)) {
+                    let mut versions: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("phoenix-")))
+                        .map(|dir| dir.join("bin/discord-phoenix"))
+                        .filter(|exe| exe.is_file())
+                        .collect();
+                    versions.sort();
+                    if let Some(newest) = versions.pop() {
+                        return Some(newest);
+                    }
+                }
+            }
             paths.push(home.join(".local/opt/discord-phoenix/bin/discord-phoenix"));
             paths.push(home.join(".local/share/discord-phoenix/Discord"));
             paths.push(home.join(".local/opt/discord-phoenix/Discord"));
