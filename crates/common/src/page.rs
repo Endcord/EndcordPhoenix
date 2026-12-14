@@ -86,8 +86,6 @@ pub enum DropdownId {
     Tags,
     /// A select setting on the Custom Profile page, by its index in the plugin's settings
     Setting(u16),
-    /// The pages' language (Endcord page)
-    Language,
 }
 
 /// Page state that isn't in the files. The loader keeps it while Discord runs.
@@ -206,16 +204,9 @@ pub enum Action {
     /// Turn a plugin on or off
     Plugin(String),
     /// A plugin's on/off option
-    Flag {
-        plugin: String,
-        key: String,
-    },
+    Flag { plugin: String, key: String },
     /// One choice of a plugin's select option. Switching it on picks it.
-    Choice {
-        plugin: String,
-        key: String,
-        value: Value,
-    },
+    Choice { plugin: String, key: String, value: Value },
     /// Update when `endcord-launch` starts Discord
     AutoUpdate,
     /// Count pre-releases as updates
@@ -223,9 +214,7 @@ pub enum Action {
     /// Open a folder, file or page
     Open(Place),
     /// Restart Discord through `endcord-launch`. `plain` starts it without Endcord.
-    Relaunch {
-        plain: bool,
-    },
+    Relaunch { plain: bool },
     /// Load every plugin again from its file
     Reload,
     /// List only some plugins
@@ -244,26 +233,14 @@ pub enum Action {
     StartMinimized,
     /// Where the Endcord Settings group sits in the sidebar
     Location(SettingsLocation),
-    /// The pages' language, by its code
-    Language(String),
     /// Open a drop-down, or close it
     Dropdown(Option<DropdownId>),
     /// Pick or unpick a tag in the tag filter. The list stays open.
     Tag(String),
     /// Start typing into a text or number setting. A number is clamped to `min` and `max`.
-    Edit {
-        plugin: String,
-        key: String,
-        number: bool,
-        from: String,
-        min: Option<serde_json::Number>,
-        max: Option<serde_json::Number>,
-    },
+    Edit { plugin: String, key: String, number: bool, from: String, min: Option<serde_json::Number>, max: Option<serde_json::Number> },
     /// A plugin's own button (`actions` in its definition)
-    PluginAction {
-        plugin: String,
-        key: String,
-    },
+    PluginAction { plugin: String, key: String },
     /// Write every event plugins see to the log
     DebugLog,
     /// Log where Discord crashes, from the next start
@@ -282,18 +259,8 @@ pub enum Action {
     CopyDiagnostics,
     /// Download the plugins installed from links again
     UpdateLinked,
-    /// Save the plugins that are on now as a new profile
-    SaveProfile,
-    /// Turn on exactly the plugins of this profile
-    UseProfile(String),
-    /// Turn on the plugins of a starter pack, by its id, leaving the others as they are
-    AddPack(String),
-    ForgetProfile(String),
     /// Put these settings of a plugin back to their defaults
-    Reset {
-        plugin: String,
-        keys: Vec<String>,
-    },
+    Reset { plugin: String, keys: Vec<String> },
     /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates`
     Page(String),
     /// Holds the inner change unsaved until the page's Save. A plugin's own button inside saves first.
@@ -303,34 +270,17 @@ pub enum Action {
     /// Drop a plugin's unsaved changes
     Discard(String),
     /// Open or close a colour setting's picker
-    Picker {
-        plugin: String,
-        key: String,
-    },
+    Picker { plugin: String, key: String },
     /// A colour from the picker's square, with the hue it was picked in
-    Pick {
-        plugin: String,
-        key: String,
-        hue: u16,
-        rgb: u32,
-    },
+    Pick { plugin: String, key: String, hue: u16, rgb: u32 },
     /// A hue from the picker's bar. The colour keeps its saturation and brightness.
-    Hue {
-        plugin: String,
-        key: String,
-        hue: u16,
-    },
+    Hue { plugin: String, key: String, hue: u16 },
     /// Cycle the picker's numbers between RGB, HSL and hex
     PickerMode,
     /// The eyedropper. The next click in Discord picks the colour under the mouse.
     Dropper,
     /// Start typing into one number field of a colour picker
-    Part {
-        plugin: String,
-        key: String,
-        part: Part,
-        from: String,
-    },
+    Part { plugin: String, key: String, part: Part, from: String },
     /// Open a searchable drop-down, typing into its search
     Find(DropdownId),
 }
@@ -1617,12 +1567,6 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
         .collect();
     general.dropdown("Position in the settings sidebar", "", pick_one(DropdownId::Location, view, locations));
-    let picked = crate::i18n::Language::from_code(config.language.as_deref());
-    let languages = crate::i18n::Language::ALL
-        .iter()
-        .map(|&language| Button { label: language.name().into(), action: Action::Language(language.code().into()), primary: language == picked })
-        .collect();
-    general.dropdown("Language", "The sidebar's names follow after a relaunch", pick_one(DropdownId::Language, view, languages));
     general.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
     general.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
     general.button(
@@ -1743,9 +1687,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         counts.push(count("New", fresh, Filter::New));
     }
     counts.push(Button { label: format!("Total {total}"), action: Action::Filter(Filter::All), primary: false });
-    // A fresh install has everything off: point at a start, as Electron Endcord's welcome does
-    let status = (enabled == 0).then(|| line("Nothing is on yet. Start with a pack under Profiles, or pick your own", Tone::Muted));
-    let header = Header { title: "Plugins".into(), subtitle: String::new(), status, buttons: Vec::new(), filters: counts };
+    let header = Header { title: "Plugins".into(), subtitle: String::new(), status: None, buttons: Vec::new(), filters: counts };
 
     let mut shows = vec![Filter::All, Filter::Enabled, Filter::Disabled, Filter::New];
     if yours {
@@ -1815,9 +1757,6 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         if !row.builtin {
             tags.push(line("YOURS", Tone::Muted));
         }
-        if meta.is_some_and(|meta| meta.warning.is_some()) {
-            tags.push(line("RISKY", Tone::Warning));
-        }
         let open = view.settings.as_deref() == Some(row.id.as_str());
         if open && let Some(meta) = meta {
             let mut options = Section::new("");
@@ -1857,74 +1796,8 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
     blocks.push(search);
     blocks.push(block);
-    blocks.push(Block::Section(profiles(paths)));
     Page { header, blocks }
 }
-
-/// Saved sets of plugins, and saving the current one
-fn profiles(paths: &Paths) -> Section {
-    let config = Config::load(paths);
-    let current: Vec<&String> = config.plugins.iter().filter(|(_, on)| **on).map(|(id, _)| id).collect();
-    let mut section = Section::new("Profiles");
-    for (name, ids) in &config.plugin_profiles {
-        let in_use = ids.len() == current.len() && ids.iter().all(|id| current.contains(&id));
-        let count = if ids.len() == 1 { "1 plugin".to_owned() } else { format!("{} plugins", ids.len()) };
-        section.items.push(Item::Choices {
-            label: name.clone(),
-            description: if in_use { format!("{count}, in use") } else { count },
-            choices: vec![
-                Button { label: "Switch".into(), action: Action::UseProfile(name.clone()), primary: !in_use },
-                button("Forget", Action::ForgetProfile(name.clone())),
-            ],
-        });
-    }
-    section.button("Save the plugins that are on now", "Switch back to this set later", button("Save", Action::SaveProfile));
-    for pack in PACKS {
-        let all_on = pack.plugins.iter().all(|id| config.enabled(id));
-        let label = if all_on { format!("{} pack, all on", pack.name) } else { format!("{} pack", pack.name) };
-        section.button(label, pack.description, button("Add", Action::AddPack(pack.id.into())));
-    }
-    section
-}
-
-/// A set of plugins added with one press, as Electron Endcord's starter packs. Plugins that carry a warning (they can get
-/// an account in trouble) are never in one.
-pub struct Pack {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
-    pub plugins: &'static [&'static str],
-}
-
-pub const PACKS: &[Pack] = &[
-    Pack {
-        id: "popular",
-        name: "Popular",
-        description: "What Endcord users turn on most: your own profile look, deleted messages kept and silent typing",
-        plugins: &["custom-profile", "message-logger", "hide-endcord", "relationship-notifier", "silent-typing"],
-    },
-    Pack {
-        id: "privacy",
-        name: "Privacy",
-        description: "Typing without showing it, links without trackers, fake links pointed out, no password sent by mistake",
-        plugins: &[
-            "silent-typing",
-            "clear-urls",
-            "anonymise-file-names",
-            "zero-width-sanitizer",
-            "secret-guard",
-            "suspicious-links",
-            "streamer-shield",
-            "blur-nsfw",
-        ],
-    },
-    Pack {
-        id: "streaming",
-        name: "Streaming",
-        description: "No DM pop-ups or messages on stream, and who's watching",
-        plugins: &["streamer-shield", "no-dm-while-streaming", "whos-watching"],
-    },
-];
 
 /// The plugin the Custom Profile page edits
 pub const PROFILE_PLUGIN: &str = "custom-profile";
@@ -2091,144 +1964,16 @@ fn safety(paths: &Paths, version: &str) -> Section {
 
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
-    let language = crate::i18n::Language::from_code(Config::load(paths).language.as_deref());
-    BUILDING_IN.with(|building| building.set(language));
-    let mut built = match page {
+    match page {
         "plugins" => plugins(paths, catalog, view),
         "updates" => updater(paths, version),
         "profile" => profile(paths, catalog, view),
         _ => endcord(paths, version, view),
-    };
-    localize(&mut built, language);
-    built
+    }
 }
 
-thread_local! {
-    /// The language of the page being built, so a search also finds what the page shows rather than only the English
-    static BUILDING_IN: std::cell::Cell<crate::i18n::Language> = const { std::cell::Cell::new(crate::i18n::Language::English) };
-}
-
-/// `text` lowercased, then its translation lowercased when the page is in another language, for a search to look in
 fn searchable(text: &str) -> String {
-    let lower = text.to_lowercase();
-    match crate::i18n::translate(BUILDING_IN.with(std::cell::Cell::get), text) {
-        Some(translated) => format!("{lower} {}", translated.to_lowercase()),
-        None => lower,
-    }
-}
-
-/// Puts every label, description and note of `page` in `language`. What people typed, and names, stay as they are.
-fn localize(page: &mut Page, language: crate::i18n::Language) {
-    if language == crate::i18n::Language::English {
-        return;
-    }
-    each_text(page, |text| {
-        if let Some(found) = crate::i18n::translate(language, text) {
-            *text = found;
-        }
-    });
-}
-
-/// Calls `put` on every label, description, title, note and placeholder of `page`: the text a language changes. Text
-/// people typed and plugin names aren't passed.
-pub fn each_text(page: &mut Page, mut put: impl FnMut(&mut String)) {
-    fn buttons(buttons: &mut [Button], put: &mut impl FnMut(&mut String)) {
-        for button in buttons {
-            put(&mut button.label);
-        }
-    }
-    fn dropdown(dropdown: &mut Dropdown, put: &mut impl FnMut(&mut String)) {
-        put(&mut dropdown.text);
-        buttons(&mut dropdown.options, put);
-        if let Some((search, _)) = &mut dropdown.search {
-            put(&mut search.placeholder);
-        }
-    }
-    fn items(items: &mut [Item], put: &mut impl FnMut(&mut String)) {
-        for item in items {
-            match item {
-                Item::Switch { label, description, .. } => {
-                    put(label);
-                    put(description);
-                }
-                Item::Button { label, description, button } => {
-                    put(label);
-                    put(description);
-                    put(&mut button.label);
-                }
-                Item::Choices { label, description, choices } => {
-                    put(label);
-                    put(description);
-                    buttons(choices, put);
-                }
-                Item::Dropdown { label, description, dropdown: field } => {
-                    put(label);
-                    put(description);
-                    dropdown(field, put);
-                }
-                Item::Text { label, description, text, placeholder, .. } | Item::Color { label, description, text, placeholder, .. } => {
-                    put(label);
-                    put(description);
-                    if *placeholder {
-                        put(text);
-                    }
-                }
-                Item::Warning { title, text, button } => {
-                    put(title);
-                    put(text);
-                    put(&mut button.label);
-                }
-                Item::Note(text) => put(text),
-            }
-        }
-    }
-    let header = &mut page.header;
-    put(&mut header.title);
-    put(&mut header.subtitle);
-    if let Some(status) = &mut header.status {
-        put(&mut status.text);
-    }
-    buttons(&mut header.buttons, &mut put);
-    buttons(&mut header.filters, &mut put);
-    for block in &mut page.blocks {
-        match block {
-            Block::Section(section) => {
-                put(&mut section.title);
-                items(&mut section.items, &mut put);
-            }
-            Block::Search { search, dropdowns } => {
-                put(&mut search.placeholder);
-                for field in dropdowns {
-                    dropdown(field, &mut put);
-                }
-            }
-            Block::Grid(grid) => {
-                put(&mut grid.title);
-                for card in &mut grid.cards {
-                    match card {
-                        Card::Plugin { description, tags, .. } => {
-                            put(description);
-                            for tag in tags {
-                                put(&mut tag.text);
-                            }
-                        }
-                        Card::Stat { label, detail, .. } => {
-                            put(label);
-                            put(&mut detail.text);
-                        }
-                    }
-                }
-                if let Some(popup) = &mut grid.popup {
-                    put(&mut popup.description);
-                    items(&mut popup.items, &mut put);
-                }
-            }
-            Block::Actions { title, buttons: list } => {
-                put(title);
-                buttons(list, &mut put);
-            }
-        }
-    }
+    text.to_lowercase()
 }
 
 /// Carries out a switch (`on` is its new state) or a button (`on` is true) and returns what the loader still has to do.
@@ -2350,56 +2095,15 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::DebugLog => config_change(&|config| config.debug_log = on).map(|()| None),
         Action::CrashProbe => config_change(&|config| config.crash_probe = on).map(|()| None),
         Action::Location(location) if on => config_change(&|config| config.settings_location = *location).map(|()| Some(Effect::Location(*location))),
-        Action::Language(code) if on => {
-            let language = crate::i18n::Language::from_code(Some(code));
-            config_change(&|config| config.language = (language != crate::i18n::Language::English).then(|| language.code().to_owned())).map(|()| None)
-        }
         Action::ClearCache if on => match fs::remove_dir_all(paths.cache()) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(None),
         },
         Action::InstallFromLink if on => Ok(Some(Effect::InstallFromLink)),
-        Action::SaveProfile if on => {
-            let mut config = Config::load(paths);
-            let name = (1..).map(|n| format!("Profile {n}")).find(|name| !config.plugin_profiles.contains_key(name)).expect("a free name");
-            let on: Vec<String> = config.plugins.iter().filter(|(_, on)| **on).map(|(id, _)| id.clone()).collect();
-            config.plugin_profiles.insert(name, on);
-            config.save(paths).map(|()| None)
-        }
         Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
         Action::RollBack if on => Ok(Some(Effect::RollBack)),
         Action::CopyDiagnostics if on => Ok(Some(Effect::Copy(diagnostics(paths)))),
         Action::UpdateLinked if on => Ok(Some(Effect::UpdateLinked)),
-        Action::UseProfile(name) if on => {
-            _ = crate::snapshot::take(paths, "profile", now_millis());
-            let mut config = Config::load(paths);
-            let Some(wanted) = config.plugin_profiles.get(name).cloned() else { return Ok(None) };
-            let ids: Vec<String> = config.plugins.keys().cloned().chain(wanted.iter().cloned()).collect();
-            for id in ids {
-                let enable = wanted.contains(&id);
-                if config.enabled(&id) != enable {
-                    note_change(view, &id, None);
-                    config.plugins.insert(id, enable);
-                }
-            }
-            config.save(paths).map(|()| None)
-        }
-        Action::AddPack(id) if on => {
-            let Some(pack) = PACKS.iter().find(|pack| pack.id == id) else { return Ok(None) };
-            let mut config = Config::load(paths);
-            if pack.plugins.iter().all(|plugin| config.enabled(plugin)) {
-                return Ok(None);
-            }
-            _ = crate::snapshot::take(paths, "pack", now_millis());
-            for plugin in pack.plugins {
-                if !config.enabled(plugin) {
-                    note_change(view, plugin, None);
-                    config.plugins.insert((*plugin).to_owned(), true);
-                }
-            }
-            config.save(paths).map(|()| None)
-        }
-        Action::ForgetProfile(name) if on => config_change(&|config| _ = config.plugin_profiles.remove(name)).map(|()| None),
         Action::TurnBackOn if on => {
             let fingerprint = Status::load(paths).map(|status| status.discord.fingerprint).filter(|fingerprint| !fingerprint.is_empty());
             guard::turn_back_on(paths, fingerprint.as_deref()).map(|_| None)
@@ -2506,7 +2210,6 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         // A picked choice stays picked, and a button only acts when pressed
         Action::Choice { .. }
         | Action::Location(_)
-        | Action::Language(_)
         | Action::ClearCache
         | Action::TurnBackOn
         | Action::InstallFromLink
@@ -2514,10 +2217,6 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::RollBack
         | Action::CopyDiagnostics
         | Action::UpdateLinked
-        | Action::SaveProfile
-        | Action::UseProfile(_)
-        | Action::AddPack(_)
-        | Action::ForgetProfile(_)
         | Action::Open(_)
         | Action::Relaunch { .. }
         | Action::Reload
@@ -3228,7 +2927,7 @@ mod tests {
     }
 
     #[test]
-    fn a_risky_plugin_says_so_on_its_card_and_in_its_settings() {
+    fn a_plugin_warning_shows_in_its_settings() {
         let paths = scratch("risky");
         let mut catalog = Catalog::new();
         let warning = "Discord can suspend accounts for this".to_owned();
@@ -3236,9 +2935,6 @@ mod tests {
         let view = View { settings: Some("fake-mute".into()), ..View::default() };
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
         let grid = page.blocks.iter().find_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None }).unwrap();
-        let tags = grid.cards.iter().find(|card| matches!(card, Card::Plugin { name, .. } if name == "Fake Mute")).unwrap();
-        let Card::Plugin { tags, .. } = tags else { panic!() };
-        assert!(tags.contains(&line("RISKY", Tone::Warning)));
         let popup = grid.popup.as_ref().expect("its settings are open");
         assert!(matches!(&popup.items[0], Item::Note(text) if *text == warning), "the warning comes first");
         _ = fs::remove_dir_all(&paths.root);
@@ -3306,46 +3002,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_turns_its_plugins_on_and_leaves_the_rest() {
-        let paths = scratch("pack");
-        let mut view = View::default();
-        tab::set_plugin(&paths, "bold-text", true).unwrap();
-        assert_eq!(act(&paths, &Action::AddPack("privacy".into()), true, &mut view).unwrap(), None);
-        let config = Config::load(&paths);
-        let privacy = PACKS.iter().find(|pack| pack.id == "privacy").unwrap();
-        assert!(privacy.plugins.iter().all(|id| config.enabled(id)));
-        assert!(config.enabled("bold-text"), "what was on stays on");
-        assert!(crate::snapshot::list(&paths).iter().any(|snapshot| snapshot.kind == "pack"), "a snapshot to go back to");
-        let page = build(&paths, "plugins", &Catalog::new(), "0.1.0", &view);
-        let section = page.section("Profiles").unwrap();
-        assert!(section.items.iter().any(|item| matches!(item, Item::Button { label, .. } if label == "Privacy pack, all on")));
-        assert_eq!(act(&paths, &Action::AddPack("nope".into()), true, &mut view).unwrap(), None);
-        _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
-    fn a_profile_brings_back_exactly_its_plugins() {
-        let paths = scratch("profiles");
-        let mut view = View::default();
-        tab::set_plugin(&paths, "a", true).unwrap();
-        tab::set_plugin(&paths, "b", true).unwrap();
-        act(&paths, &Action::SaveProfile, true, &mut view).unwrap();
-        assert_eq!(Config::load(&paths).plugin_profiles["Profile 1"], ["a", "b"]);
-        tab::set_plugin(&paths, "b", false).unwrap();
-        tab::set_plugin(&paths, "c", true).unwrap();
-        act(&paths, &Action::UseProfile("Profile 1".into()), true, &mut view).unwrap();
-        let config = Config::load(&paths);
-        assert!(config.enabled("a") && config.enabled("b") && !config.enabled("c"));
-        assert!(view.changed.contains(&("b".into(), None)) && view.changed.contains(&("c".into(), None)), "what changed is noted for the restart card");
-        let page = build(&paths, "plugins", &Catalog::new(), "0.1.0", &View::default());
-        let Some(Block::Section(section)) = page.blocks.last() else { panic!("the profiles last") };
-        assert!(matches!(&section.items[0], Item::Choices { label, description, .. } if label == "Profile 1" && description == "2 plugins, in use"));
-        act(&paths, &Action::ForgetProfile("Profile 1".into()), true, &mut view).unwrap();
-        assert!(Config::load(&paths).plugin_profiles.is_empty());
-        _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
     fn plugins_that_failed_or_keep_failing_are_listed() {
         let paths = scratch("health");
         let plugin = |id: &str, name: &str, error: Option<&str>, errors: u32| PluginStatus {
@@ -3376,52 +3032,6 @@ mod tests {
             warnings(&paths),
             [("2 plugins have trouble".to_owned(), "Alpha didn't start (start took longer than 1000 ms). Beta logged 9 errors".to_owned())]
         );
-        _ = fs::remove_dir_all(&paths.root);
-    }
-
-    #[test]
-    fn the_pages_speak_turkish_when_asked_and_keep_names_and_typing() {
-        let paths = scratch("turkish");
-        let mut view = View::default();
-        let english = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
-        assert!(english.section("Developer").is_some(), "English until asked");
-
-        assert_eq!(act(&paths, &Action::Language("tr".into()), true, &mut view).unwrap(), None);
-        assert_eq!(Config::load(&paths).language.as_deref(), Some("tr"));
-        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
-        assert!(page.section("Geliştirici").is_some() && page.section("Sorun giderme").is_some());
-        assert!(page.blocks.iter().any(|block| matches!(block, Block::Section(section) if section.items.iter().any(
-            |item| matches!(item, Item::Button { label, .. } if label == "Önbelleği temizle")
-        ))));
-        assert_eq!(page.header.title, NAME, "the name stays");
-
-        let plugins = build(&paths, "plugins", &silent_typing(), "0.1.0", &view);
-        assert_eq!(plugins.header.title, "Eklentiler");
-        let names: Vec<&str> = plugins
-            .blocks
-            .iter()
-            .filter_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None })
-            .flat_map(|grid| grid.cards.iter())
-            .filter_map(|card| if let Card::Plugin { name, .. } = card { Some(name.as_str()) } else { None })
-            .collect();
-        assert!(!names.is_empty() && names.iter().all(|name| !name.contains("Eklenti")), "plugin names stay: {names:?}");
-
-        // A search finds a plugin by the words the page shows
-        let mut catalog = silent_typing();
-        catalog.get_mut("silent-typing").unwrap().description = "Hide that you are typing".into();
-        let search = |query: &str| {
-            let view = View { query: query.into(), ..View::default() };
-            build(&paths, "plugins", &catalog, "0.1.0", &view)
-                .blocks
-                .iter()
-                .filter_map(|block| if let Block::Grid(grid) = block { Some(grid.cards.len()) } else { None })
-                .sum::<usize>()
-        };
-        assert_eq!(search("göstergesini"), 1, "the Turkish description");
-        assert_eq!(search("typing"), 1, "and the English one");
-
-        act(&paths, &Action::Language("en".into()), true, &mut view).unwrap();
-        assert_eq!(Config::load(&paths).language, None, "English is the default, so it isn't written");
         _ = fs::remove_dir_all(&paths.root);
     }
 

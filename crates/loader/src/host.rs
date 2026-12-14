@@ -17,13 +17,11 @@ pub struct PhoenixHost {
     names: RwLock<HashMap<String, String>>,
     /// Errors each plugin logged since start, for the Endcord page's health card
     errors: RwLock<HashMap<String, u32>>,
-    /// The pages' language and when it was read, so `ctx.language` doesn't read the config on every use
-    language: std::sync::Mutex<Option<(std::time::Instant, String)>>,
 }
 
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
-        Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default(), language: std::sync::Mutex::default() }
+        Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default() }
     }
 
     pub fn errors(&self, plugin: &str) -> u32 {
@@ -86,15 +84,7 @@ impl Host for PhoenixHost {
     }
 
     fn language(&self) -> String {
-        let mut cached = self.language.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((read_at, code)) = cached.as_ref()
-            && read_at.elapsed() < std::time::Duration::from_secs(1)
-        {
-            return code.clone();
-        }
-        let code = endcord_common::i18n::Language::from_code(endcord_common::Config::load(&self.paths).language.as_deref()).code().to_owned();
-        *cached = Some((std::time::Instant::now(), code.clone()));
-        code
+        "en".into()
     }
 
     fn pet(&self, plugin: &str, spec: &str) -> u32 {

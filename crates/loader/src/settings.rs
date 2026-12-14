@@ -42,24 +42,12 @@ pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
 const HEADING: &str = "Endcord Settings";
 
-/// The heading and the rows' labels in the pages' language, fixed when the rows go in: Discord keeps pointers to them
-static WORDS: OnceLock<(&'static str, [&'static str; ENTRIES.len()])> = OnceLock::new();
-
 fn heading() -> &'static str {
-    WORDS.get().map_or(HEADING, |(heading, _)| heading)
+    HEADING
 }
 
 pub(crate) fn label(index: usize) -> &'static str {
-    WORDS.get().map_or(ENTRIES[index].label, |(_, labels)| labels[index])
-}
-
-/// Picks the words for this start. A language changed later shows in the sidebar from the next start.
-fn choose_words(paths: &Paths) {
-    let language = endcord_common::i18n::Language::from_code(Config::load(paths).language.as_deref());
-    let word = |english: &'static str| -> &'static str {
-        endcord_common::i18n::translate(language, english).map_or(english, |found| Box::leak(found.into_boxed_str()))
-    };
-    _ = WORDS.set((word(HEADING), std::array::from_fn(|index| word(ENTRIES[index].label))));
+    ENTRIES[index].label
 }
 
 /// One sidebar row. `label` is also the page's title in the header bar, and `page` names a `common::page::build` page.
@@ -199,7 +187,6 @@ pub unsafe fn install_at(
     let image = index.image();
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
-    choose_words(paths);
     #[cfg(windows)]
     if std::env::var_os(CRASH_VARIABLE).is_some() || Config::load(paths).crash_probe {
         // SAFETY: `crash_probe` only logs. It null-checks what it is handed and always lets the search go on.
