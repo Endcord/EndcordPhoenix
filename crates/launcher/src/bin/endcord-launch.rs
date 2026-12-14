@@ -212,31 +212,74 @@ fn main() -> ExitCode {
 #[cfg(unix)]
 fn main() -> ExitCode {
     use endcord_common::{Config, LOADER_FILE, Paths, REPORT_ONLY};
-    use endcord_launcher::{HARDENED_RUNTIME, Preload, bundled_dll, running, spawn, wait_for_status};
+    use endcord_launcher::{HARDENED_RUNTIME, Preload, bundled_dll, phoenix_exe, running, spawn, stop, wait_for_status};
 
     let mut args = std::env::args().skip(1);
-    let mut plain = false;
+    let (mut restart, mut plain, mut no_update, mut check_only) = (false, false, false, false);
+    let (mut reset_guard, mut roll_back) = (false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--restart" => restart = true,
             "--plain" => plain = true,
+            "--no-update" => no_update = true,
+            "--check-update" => check_only = true,
+            "--reset-guard" => reset_guard = true,
+            "--rollback" => roll_back = true,
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(absolute),
             "--home" => home = args.next().map(absolute),
             other => {
-                eprintln!("unknown argument {other} (here: --exe, --dll, --home, --plain)");
+                eprintln!("unknown argument {other}");
                 return ExitCode::from(2);
             }
         }
+    }
+    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    if check_only {
+        check_now(&paths);
+        return ExitCode::SUCCESS;
+    }
+    if reset_guard {
+        return match endcord_common::guard::turn_back_on(&paths, None) {
+            Ok(true) => {
+                println!("turned back on what crashes turned off; it applies the next time Discord starts");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("nothing was turned off after a crash");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("couldn't clear {}: {error}", paths.guard().display());
+                ExitCode::from(1)
+            }
+        };
     }
     let mac = cfg!(target_vendor = "apple");
     if mac && !plain {
         println!("{HARDENED_RUNTIME}");
     }
-    let Some(exe) = exe else {
-        eprintln!("pass --exe with the path of Discord Phoenix's executable");
+    let Some(exe) = exe.or_else(phoenix_exe) else {
+        eprintln!("Discord Phoenix wasn't found in the usual paths; pass --exe");
         return ExitCode::from(1);
     };
+    // A second Discord would hand over to the first and quit, so Endcord would never be in it
+    let others = running(&exe);
+    if !others.is_empty() {
+        if !restart {
+            eprintln!("Discord Phoenix is already running (pid {others:?}); pass --restart to close it first");
+            return ExitCode::from(1);
+        }
+        let left = stop(&others, Duration::from_secs(10));
+        if !left.is_empty() {
+            eprintln!("couldn't close {left:?}");
+            return ExitCode::from(1);
+        }
+        endcord_common::guard::forget_crash_of(&paths, &others);
+        endcord_common::boot::forget(&paths);
+        std::thread::sleep(Duration::from_millis(500));
+    }
     if plain {
         return match std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(&exe)).spawn() {
             Ok(child) => {
@@ -249,13 +292,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    // A second Discord would hand over to the first and quit, so Endcord would never be in it
-    let others = running(&exe);
-    if !others.is_empty() {
-        eprintln!("Discord Phoenix is already running (pid {others:?}); close it first");
-        return ExitCode::from(1);
-    }
-    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
     match Config::seed_if_missing(&paths) {
         Ok(true) => println!("set up {} with the built-in plugins, all off", paths.root.display()),
         Ok(false) => {}
@@ -266,6 +302,65 @@ fn main() -> ExitCode {
         && let Err(error) = config.save(&paths)
     {
         eprintln!("couldn't add the new built-in plugins to the config: {error}");
+    }
+    if dll.is_none()
+        && let Some(install) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        && installed_copy(&install)
+    {
+        let replaced_by =
+            endcord_common::update::previous(&paths).and_then(|previous| previous.replaced_by).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+        if roll_back {
+            match endcord_common::update::roll_back(&paths, &install) {
+                Ok(Some(version)) => {
+                    let mut config = Config::load(&paths);
+                    config.skip_version = Some(replaced_by.clone());
+                    config.auto_update = false;
+                    _ = config.save(&paths);
+                    println!("went back to Endcord {version}; {replaced_by} won't be installed again, and automatic updates are off");
+                }
+                Ok(None) => println!("there's no earlier version to go back to"),
+                Err(error) => {
+                    eprintln!("couldn't go back: {error}");
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+                    let problem = format!("Couldn't go back to the previous version: {error}");
+                    _ = endcord_common::update::report_problem(&paths, env!("CARGO_PKG_VERSION"), problem, now);
+                }
+            }
+        } else if endcord_common::update::never_started(&paths) {
+            let broken = replaced_by.as_str();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+            match endcord_common::update::roll_back(&paths, &install) {
+                Ok(Some(version)) => {
+                    let mut config = Config::load(&paths);
+                    config.skip_version = Some(broken.to_owned());
+                    config.auto_update = false;
+                    _ = config.save(&paths);
+                    endcord_common::boot::forget(&paths);
+                    let problem = format!(
+                        "Discord closed early on every start with Endcord {broken}, so Endcord went back to {version}. Updates are off until you turn them on."
+                    );
+                    println!("{problem}");
+                    _ = endcord_common::update::report_problem(&paths, &version, problem, now);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("couldn't go back from {broken}, which keeps closing early: {error}"),
+            }
+        } else {
+            if !no_update {
+                look_for_update(&paths);
+            }
+            match endcord_common::update::apply_staged(&paths, &install, env!("CARGO_PKG_VERSION")) {
+                Ok(Some(version)) => println!("updated Endcord to {version}"),
+                Ok(None) => {}
+                Err(error) => eprintln!("couldn't apply the staged update, starting the current version: {error}"),
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
+            if let Some(integrity) = endcord_common::update::check_installed(&paths, &install, now)
+                && let Some(file) = integrity.changed
+            {
+                eprintln!("{file} changed after the update to {} put it in", integrity.version);
+            }
+        }
     }
     let Some(library) = dll.or_else(bundled_dll) else {
         eprintln!("{LOADER_FILE} isn't next to this program; pass --dll");
@@ -304,10 +399,10 @@ fn main() -> ExitCode {
 }
 
 /// How long a check is trusted before GitHub is asked again
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 const CHECK_EVERY_MS: u64 = 60 * 60 * 1000;
 /// How long a check that failed is trusted
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 const RETRY_FAILED_MS: u64 = 10 * 60 * 1000;
 
 /// A command-line path made absolute against the working folder, or left as it is
@@ -317,8 +412,8 @@ fn absolute(text: String) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
-/// False for a build from source (`target\debug`, `target\release`), which a release never replaces
-#[cfg(windows)]
+/// False for a build from source (`target/debug`, `target/release`), which a release never replaces
+#[cfg(any(windows, unix))]
 fn installed_copy(install: &std::path::Path) -> bool {
     let name = |path: Option<&std::path::Path>| path.and_then(|path| path.file_name()).map(|name| name.to_string_lossy().to_lowercase());
     let built = matches!(name(Some(install)).as_deref(), Some("debug" | "release")) && name(install.parent()).as_deref() == Some("target");
@@ -326,7 +421,7 @@ fn installed_copy(install: &std::path::Path) -> bool {
 }
 
 /// Asks GitHub now, ignoring the config and the last check, and stages a newer release
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn check_now(paths: &endcord_common::Paths) {
     use endcord_common::update;
     use endcord_launcher::updater;
@@ -351,7 +446,7 @@ fn check_now(paths: &endcord_common::Paths) {
 }
 
 /// Stages a newer release when the config allows. A failure is printed and Discord starts anyway.
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn look_for_update(paths: &endcord_common::Paths) {
     use endcord_common::Config;
     use endcord_common::update;
@@ -386,15 +481,15 @@ fn look_for_update(paths: &endcord_common::Paths) {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, unix)))]
 mod tests {
     use super::installed_copy;
 
     #[test]
     fn a_build_from_source_is_not_an_installed_copy() {
-        assert!(!installed_copy(std::path::Path::new(r"C:\src\EndcordNative\target\release")));
-        assert!(!installed_copy(std::path::Path::new(r"C:\src\EndcordNative\target\debug")));
-        assert!(installed_copy(std::path::Path::new(r"C:\Users\me\AppData\Local\EndcordNative")));
-        assert!(installed_copy(std::path::Path::new(r"C:\Tools\release")), "a folder called release outside target is an install");
+        assert!(!installed_copy(std::path::Path::new("src/EndcordNative/target/release")));
+        assert!(!installed_copy(std::path::Path::new("src/EndcordNative/target/debug")));
+        assert!(installed_copy(std::path::Path::new("home/me/.local/share/EndcordPhoenix")));
+        assert!(installed_copy(std::path::Path::new("opt/EndcordPhoenix/release")), "a folder called release outside target is an install");
     }
 }

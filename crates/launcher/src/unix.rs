@@ -1,9 +1,9 @@
 //! Linux and macOS: Discord starts with the loader added to its preload list. Nothing is injected into a running
 //! process, and the loader there only reports, so this waits for its `status.json` instead of an init call.
 
-use std::ffi::OsString;
+use std::ffi::{OsString, c_int};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -82,11 +82,124 @@ pub fn wait_for_status(paths: &Paths, child: &mut Child, timeout: Duration) -> O
     None
 }
 
+/// Common install paths for Discord Phoenix on Linux and macOS
+pub fn phoenix_exe() -> Option<PathBuf> {
+    #[cfg(target_vendor = "apple")]
+    {
+        let mut paths = vec![PathBuf::from("/Applications/Discord Phoenix.app/Contents/MacOS/Discord Phoenix")];
+        if let Some(home) = std::env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join("Applications/Discord Phoenix.app/Contents/MacOS/Discord Phoenix"));
+        }
+        paths.into_iter().find(|path| path.is_file())
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let mut paths = vec![
+            PathBuf::from("/opt/discord-phoenix/Discord"),
+            PathBuf::from("/opt/DiscordPhoenix/Discord"),
+            PathBuf::from("/usr/share/discord-phoenix/Discord"),
+            PathBuf::from("/usr/lib/discord-phoenix/Discord"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            paths.push(home.join(".local/share/discord-phoenix/Discord"));
+            paths.push(home.join(".local/opt/discord-phoenix/Discord"));
+        }
+        if let Some(found) = paths.into_iter().find(|path| path.is_file()) {
+            return Some(found);
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for name in ["discord-phoenix", "DiscordPhoenix"] {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+unsafe extern "C" {
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+}
+
+const SIGTERM: c_int = 15;
+const SIGKILL: c_int = 9;
+
+fn alive(pid: u32) -> bool {
+    let Ok(raw) = c_int::try_from(pid) else { return false };
+    if raw <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks whether the process exists and can be signalled.
+    if unsafe { kill(raw, 0) } != 0 {
+        return false;
+    }
+    // A zombie still answers kill(0); treat it as gone
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(after) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start())
+        && after.starts_with('Z')
+    {
+        return false;
+    }
+    true
+}
+
+/// Asks each process to exit with SIGTERM, then SIGKILL after `timeout`. Returns the PIDs still alive.
+pub fn stop(pids: &[u32], timeout: Duration) -> Vec<u32> {
+    for &pid in pids {
+        if let Ok(pid) = c_int::try_from(pid)
+            && pid > 0
+        {
+            // SAFETY: positive pid targets that single process with SIGTERM.
+            unsafe { kill(pid, SIGTERM) };
+        }
+    }
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if pids.iter().all(|&pid| !alive(pid)) {
+            return Vec::new();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut left = Vec::new();
+    for &pid in pids {
+        if alive(pid) {
+            if let Ok(raw) = c_int::try_from(pid)
+                && raw > 0
+            {
+                // SAFETY: positive pid targets that single process with SIGKILL.
+                unsafe { kill(raw, SIGKILL) };
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            if alive(pid) {
+                left.push(pid);
+            }
+        }
+    }
+    left
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::process::Command;
+    use std::time::Duration;
+
     #[test]
     fn this_process_is_found_running_its_executable() {
         let pids = super::running(&std::env::current_exe().unwrap());
         assert!(pids.contains(&std::process::id()), "{pids:?}");
+    }
+
+    #[test]
+    fn stop_ends_a_running_process() {
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let left = super::stop(&[pid], Duration::from_secs(2));
+        _ = child.wait();
+        assert!(left.is_empty(), "{left:?}");
     }
 }

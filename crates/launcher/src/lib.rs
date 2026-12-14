@@ -15,11 +15,12 @@ pub mod updater;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{HARDENED_RUNTIME, Preload, running, spawn, wait_for_status};
+pub use unix::{HARDENED_RUNTIME, Preload, phoenix_exe, running, spawn, stop, wait_for_status};
 #[cfg(windows)]
 pub use windows::{launch, minimize_when_shown, running, stop};
 
 /// Where the Phoenix installer puts Discord
+#[cfg(windows)]
 pub fn phoenix_exe() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     let exe = PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe");
