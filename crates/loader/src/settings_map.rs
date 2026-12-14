@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub const MANIFEST: &str = include_str!("../../../manifests/phoenix-settings.json");
 
 /// Bump when the derivation changes, so a cached map from an older loader is redone
-pub const MAP_VERSION: u32 = 3;
+pub const MAP_VERSION: u32 = 4;
 
 /// Every address the sidebar section needs, as RVAs
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,18 +282,45 @@ fn reads_section_byte(instruction: &Instruction, offset: u32) -> bool {
         && instruction.memory_size().size() == 1
 }
 
-/// The sidebar's `mov cl, [reg+offset]; …; call map`, where the tiny `map` turns the selected section into the one rows
-/// compare against. (call rva, map rva), or None unless there is exactly one.
+/// Target RVA of a direct `call rel32` or a GOT-indirect `call [rip+disp32]`, when it lies inside the image
+fn call_target(image: &Image<'_>, call: &Instruction) -> Option<u32> {
+    if call.mnemonic() != Mnemonic::Call {
+        return None;
+    }
+    if call.op0_kind() == OpKind::NearBranch64 {
+        return u32::try_from(call.near_branch_target()).ok();
+    }
+    if call.is_ip_rel_memory_operand() {
+        let got = u32::try_from(call.ip_rel_memory_address()).ok()?;
+        let va = image.pointer(got)?;
+        return u32::try_from(va.checked_sub(image.image_base)?).ok();
+    }
+    None
+}
+
+/// The sidebar's `mov cl, [reg+offset]; …; call map` (Win64) or `mov edi/dil, [reg+offset]; …; call map` (SysV),
+/// where the tiny `map` turns the selected section into the one rows compare against.
 fn find_selected_call(image: &Image<'_>, code: &[Instruction], offset: u32) -> Option<(u32, u32)> {
+    let sysv = image.format() != Format::Pe;
     let mut found = Vec::new();
     for (at, instruction) in code.iter().enumerate() {
-        if !(reads_section_byte(instruction, offset) && instruction.op0_register() == Register::CL) {
+        let loads_arg = if sysv {
+            instruction.op_count() == 2
+                && instruction.op1_kind() == OpKind::Memory
+                && instruction.memory_displacement64() == offset as u64
+                && instruction.memory_index() == Register::None
+                && matches!(instruction.memory_size().size(), 1 | 4)
+                && matches!(instruction.op0_register(), Register::EDI | Register::DIL)
+        } else {
+            reads_section_byte(instruction, offset) && instruction.op0_register() == Register::CL
+        };
+        if !loads_arg {
             continue;
         }
         let Some(call) = code[at + 1..code.len().min(at + 4)].iter().find(|next| next.mnemonic() == Mnemonic::Call) else { continue };
-        let target = call.near_branch_target() as u32;
+        let Some(target) = call_target(image, call) else { continue };
         let tiny = image.function_containing(target).is_some_and(|function| function.begin == target && function.end - function.begin < 0x40);
-        if tiny && call.len() == 5 {
+        if tiny && matches!(call.len(), 5 | 6) {
             found.push((call.ip() as u32, target));
         }
     }
@@ -313,7 +340,7 @@ fn find_title(image: &Image<'_>, index: &XrefIndex, table: &[StrRef], sidebar: (
         .filter(|&function| {
             decode(image, function).is_ok_and(|code| {
                 code.iter().any(|instruction| reads_section_byte(instruction, offset))
-                    && code.iter().any(|instruction| instruction.mnemonic() == Mnemonic::Call && instruction.near_branch_target() == sections.0 as u64)
+                    && code.iter().any(|instruction| call_target(image, instruction) == Some(sections.0))
             })
         })
         .collect();

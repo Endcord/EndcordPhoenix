@@ -348,14 +348,19 @@ unsafe fn install_flags(image: &Image<'_>, live_base: Option<usize>, map: &Setti
     };
     let mut flags = flags.to_vec();
     let flag_of = |flags: &[u8], section: usize| u16::from_le_bytes([flags[section * 2], flags[section * 2 + 1]]);
-    let own = ICONS_AS_MEASURED.iter().all(|&(section, icon)| flag_of(&flags, section) == icon);
+    let table_icons = crate::native_map::icon_numbers(image).ok();
+    let own = table_icons.is_some() || ICONS_AS_MEASURED.iter().all(|&(section, icon)| flag_of(&flags, section) == icon);
     if !own {
         log.info("settings: Discord's icon set isn't numbered as measured, the rows borrow section icons");
     }
     // `install` keeps our ids below FLAG_COUNT
     let first = FIRST_ID.load(Ordering::Relaxed) as usize;
     for (index, entry) in ENTRIES.iter().enumerate() {
-        let flag = if own { entry.icon } else { flag_of(&flags, entry.icon_from as usize) };
+        let from_table = table_icons.as_ref().and_then(|numbers| {
+            let pos = crate::native_map::ICON_NAMES.iter().position(|&(_, id)| id == entry.icon)?;
+            *numbers.get(pos)?
+        });
+        let flag = from_table.unwrap_or_else(|| if own { entry.icon } else { flag_of(&flags, entry.icon_from as usize) });
         flags[(first + index) * 2..][..2].copy_from_slice(&flag.to_le_bytes());
     }
     // SAFETY: `new_table` is a fresh read-write allocation of FLAG_COUNT * 2 bytes, as many as `flags` holds.

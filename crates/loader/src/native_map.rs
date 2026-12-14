@@ -165,6 +165,7 @@ pub const ICON_ARROWS_UP_DOWN: u16 = 0x0023;
 /// Every icon the page draws or a plugin setting may name (`icon` in its schema), with its number on the measured build.
 /// Numbers shift when Discord adds icons, so the page draws the number [`icon_numbers`] reads from the build.
 pub const ICON_NAMES: &[(&str, u16)] = &[
+    ("AngleBrackets", 0x0007),
     ("ArrowsUpDown", 0x0023),
     ("Badge", 0x002a),
     ("BoostGem", 0x003d),
@@ -179,6 +180,7 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("CircleInformation", 0x007b),
     ("Clock", 0x0088),
     ("Crown", 0x009c),
+    ("Download", 0x00a6),
     ("EyeDropper", 0x0119),
     ("Gift", 0x0139),
     ("Heart", 0x0155),
@@ -194,6 +196,7 @@ pub const ICON_NAMES: &[(&str, u16)] = &[
     ("PaintbrushThin", 0x01b3),
     ("Pencil", 0x01e5),
     ("PencilSparkle", 0x01e6),
+    ("PuzzlePiece", 0x01fa),
     ("Quests", 0x01ff),
     ("Save", 0x0217),
     ("Server", 0x0221),
@@ -258,7 +261,49 @@ pub fn icon_numbers(image: &Image<'_>) -> Result<Vec<Option<u16>>, String> {
             from = at + 1;
         }
     }
+    for section in &data {
+        if let Some(numbers) = read_spaced_icon_table(section.data) {
+            return Ok(numbers);
+        }
+    }
     Err("Discord's table of icon names wasn't found".into())
+}
+
+/// Phoenix 2.0 stores the sorted icon set as one space-separated ASCII run in `.rodata` (`A Accessibility ...`).
+fn read_spaced_icon_table(data: &[u8]) -> Option<Vec<Option<u16>>> {
+    const ANCHOR: &[u8] = b"A Accessibility ";
+    let mut from = 0;
+    while let Some(offset) = data[from..].windows(ANCHOR.len()).position(|window| window == ANCHOR) {
+        let start = from + offset;
+        let mut names: Vec<&str> = Vec::new();
+        let mut at = start;
+        while at < data.len() {
+            let end = data[at..].iter().position(|&b| !b.is_ascii_alphanumeric()).map_or(data.len(), |n| at + n);
+            if end == at || !data[at].is_ascii_uppercase() {
+                break;
+            }
+            let word = std::str::from_utf8(&data[at..end]).ok()?;
+            if let Some(&prev) = names.last()
+                && prev >= word
+            {
+                break;
+            }
+            names.push(word);
+            if data.get(end) != Some(&b' ') {
+                break;
+            }
+            at = end + 1;
+        }
+        if names.len() >= MIN_ICONS {
+            let numbers: Vec<Option<u16>> =
+                ICON_NAMES.iter().map(|(name, _)| names.iter().position(|known| known == name).and_then(|at| u16::try_from(at).ok())).collect();
+            if numbers.iter().filter(|number| number.is_some()).count() >= ICON_NAMES.len() / 2 {
+                return Some(numbers);
+            }
+        }
+        from = start + 1;
+    }
+    None
 }
 
 fn read_icon_table(image: &Image<'_>, pointers: &[u64]) -> Option<Vec<Option<u16>>> {
