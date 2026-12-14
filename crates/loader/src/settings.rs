@@ -147,8 +147,20 @@ pub fn enabled() -> bool {
 }
 
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+fn env_var(name: &str) -> Option<std::ffi::OsString> {
+    #[cfg(unix)]
+    {
+        crate::unix::env_var(name)
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os(name)
+    }
+}
+
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn native_requested() -> bool {
-    std::env::var_os(NATIVE_VARIABLE).is_none_or(|value| value != "0")
+    env_var(NATIVE_VARIABLE).is_none_or(|value| value != "0")
 }
 
 /// The entry `id` stands for, when it is one of ours
@@ -193,7 +205,7 @@ pub unsafe fn install_at(
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
         log.info("settings: the crash probe is on");
     }
-    if std::env::var_os(SIDEBAR_VARIABLE).is_some_and(|value| value == "0") || guard::held_back(Feature::SettingsRows, "settings.sidebar", statuses) {
+    if env_var(SIDEBAR_VARIABLE).is_some_and(|value| value == "0") || guard::held_back(Feature::SettingsRows, "settings.sidebar", statuses) {
         return;
     }
 
@@ -641,7 +653,7 @@ pub(crate) fn open_target(target: String) {
             if let Some(env) = crate::unix::environment() {
                 command.env_clear().envs(env.iter().cloned());
             }
-            command.arg(&target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+            command.arg(&target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status()
         };
         match result {
             Ok(_) => log_info(&format!("settings: opened {target}")),
@@ -895,10 +907,36 @@ unsafe fn install_group(image: &Image<'_>, live_base: Option<usize>, map: &Setti
         return false;
     };
 
-    // Raise every loop bound by one group, and repoint every table load at the new table.
+    // Repoint every table load at the new table first (with full rollback on error), then raise every loop bound.
+    let mut patched_leas: Vec<(usize, i32)> = Vec::new();
+    for (site, disp) in repoints {
+        let Some(orig_bytes) = image.read((site - base) as u32 + 3, 4) else {
+            log.warn("settings: sidebar table reference out of range, group not added");
+            return false;
+        };
+        let orig_disp = i32::from_le_bytes([orig_bytes[0], orig_bytes[1], orig_bytes[2], orig_bytes[3]]);
+        // SAFETY: each site is a 7-byte rip-relative lea checked above, whose disp32 starts at +3.
+        if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
+            // SAFETY: revert all table LEAs patched so far.
+            unsafe {
+                for (prev_site, prev_disp) in patched_leas {
+                    _ = patch_code(prev_site + 3, &prev_disp.to_le_bytes());
+                }
+            }
+            log.warn("settings: couldn't repoint a sidebar table reference, group not added");
+            return false;
+        }
+        patched_leas.push((site, orig_disp));
+    }
     let new_bound = (map.groups + 1) * GROUP_STRIDE;
     // SAFETY: `bound_at` is the imm32 checked above, and Discord's code isn't running yet.
     if unsafe { patch_code(bound_at, &new_bound.to_le_bytes()) }.is_err() {
+        // SAFETY: revert all table LEAs patched above.
+        unsafe {
+            for (prev_site, prev_disp) in patched_leas {
+                _ = patch_code(prev_site + 3, &prev_disp.to_le_bytes());
+            }
+        }
         log.warn("settings: couldn't raise the sidebar loop bound, group not added");
         return false;
     }
@@ -908,32 +946,20 @@ unsafe fn install_group(image: &Image<'_>, live_base: Option<usize>, map: &Setti
         let new_val = (base_groups as u32 + 1) * GROUP_STRIDE;
         // SAFETY: `addr` is an imm32 checked above.
         if unsafe { patch_code(addr, &new_val.to_le_bytes()) }.is_err() {
-            // SAFETY: revert all bounds patched so far.
+            // SAFETY: revert all bounds and table LEAs patched so far.
             unsafe {
                 _ = patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes());
                 for (prev_addr, prev_val) in patched_extras {
                     _ = patch_code(prev_addr, &prev_val.to_le_bytes());
+                }
+                for (prev_site, prev_disp) in patched_leas {
+                    _ = patch_code(prev_site + 3, &prev_disp.to_le_bytes());
                 }
             }
             log.warn("settings: couldn't raise an extra sidebar loop bound, group not added");
             return false;
         }
         patched_extras.push((addr, old_val));
-    }
-    for (site, disp) in repoints {
-        // SAFETY: each site is a 7-byte rip-relative lea checked above, whose disp32 starts at +3.
-        if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
-            // Put the bounds back so the walk never reads past the old table through an unpatched load.
-            // SAFETY: as for raising them.
-            unsafe {
-                _ = patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes());
-                for (prev_addr, prev_val) in patched_extras {
-                    _ = patch_code(prev_addr, &prev_val.to_le_bytes());
-                }
-            }
-            log.warn("settings: couldn't repoint a sidebar table reference, group not added");
-            return false;
-        }
     }
     log.info(&format!("settings: Endcord Settings group added at {new_table:#x} as group {place} (ids {first:#x}..), template group {template}"));
     _ = GROUPS.set(tables);
@@ -988,7 +1014,7 @@ impl GroupTables {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 impl GroupTables {
     /// Takes our group out. The loop bound drops first, so the walk never reaches a slot being rewritten.
     ///
@@ -1064,13 +1090,13 @@ pub(crate) fn set_hide_endcord(on: bool) {
     HIDE_ENDCORD.store(on, Ordering::Relaxed);
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn hide_endcord_on() -> bool {
     HIDE_ENDCORD.load(Ordering::Relaxed)
 }
 
 /// F8 with Hide Endcord on. Runs on Discord's UI thread from the key hook, between frames.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn toggle_hidden() {
     if !hide_endcord_on() {
         return;
@@ -1079,7 +1105,7 @@ pub(crate) fn toggle_hidden() {
 }
 
 /// Brings the group back when Hide Endcord is turned off while hidden. Runs on Discord's UI thread from the key hook.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub(crate) fn keep_visibility() {
     if HIDDEN.load(Ordering::Relaxed) && !hide_endcord_on() {
         set_hidden(false);
@@ -1087,7 +1113,7 @@ pub(crate) fn keep_visibility() {
 }
 
 /// Only from the key hook, which runs on Discord's UI thread as it takes a message, between frames
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn set_hidden(hidden: bool) {
     let Some(tables) = GROUPS.get() else { return };
     let done = if hidden {
@@ -1157,10 +1183,10 @@ pub(crate) fn apply_login() {
 pub(crate) fn apply_login() {
     let Some(paths) = PATHS.get() else { return };
     let config = Config::load(paths);
-    let autostart = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
+    let autostart = env_var("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))
+        .filter(|path| path.is_absolute())
+        .or_else(|| env_var("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))
         .map(|dir| dir.join("autostart").join("endcord-phoenix.desktop"));
     let Some(entry) = autostart else { return };
     if !config.start_on_login {
@@ -1172,7 +1198,10 @@ pub(crate) fn apply_login() {
         return;
     };
     let mut exec = format!("\"{}\" --home \"{}\"", launcher.display(), paths.root.display());
-    if let Ok(discord) = std::env::current_exe() {
+    // Pin --exe only for custom non-auto-updating paths; official `phoenix-*` installs auto-discover the newest build.
+    if let Ok(discord) = std::env::current_exe()
+        && !discord.to_string_lossy().contains("/phoenix-")
+    {
         exec.push_str(&format!(" --exe \"{}\"", discord.display()));
     }
     let desktop = format!("[Desktop Entry]\nType=Application\nName=Endcord Phoenix\nExec={exec}\nX-GNOME-Autostart-enabled=true\n");

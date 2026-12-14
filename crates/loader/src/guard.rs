@@ -158,19 +158,28 @@ thread_local! {
 pub struct Scope(u8);
 
 pub fn enter(feature: Feature) -> Scope {
-    Scope(CURRENT.replace(feature as u8 + 1))
+    let prev = CURRENT.replace(feature as u8 + 1);
+    #[cfg(target_os = "linux")]
+    handler::scope_set(feature as u8 + 1);
+    Scope(prev)
 }
 
 /// Runs Discord's own function from inside a detour, as no feature: a fault in Discord's code handed only plain data
 /// (JSON, text, numbers) is Discord's, and shouldn't turn the feature off
 pub fn discord<T>(call: impl FnOnce() -> T) -> T {
-    let _restore = Scope(CURRENT.replace(CURRENT.get() & FAULTED));
+    let next = CURRENT.get() & FAULTED;
+    let prev = CURRENT.replace(next);
+    #[cfg(target_os = "linux")]
+    handler::scope_set(next);
+    let _restore = Scope(prev);
     call()
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
         CURRENT.set(self.0);
+        #[cfg(target_os = "linux")]
+        handler::scope_set(self.0);
     }
 }
 
@@ -479,6 +488,7 @@ mod handler {
     unsafe impl Sync for Note {}
     static NOTE: Note = Note(UnsafeCell::new([0; 512]));
 
+    #[derive(Clone, Copy)]
     #[repr(C)]
     struct SigAction {
         sa_sigaction: usize,
@@ -595,6 +605,72 @@ mod handler {
         0
     }
 
+    const SIGNALS: [c_int; 4] = [SIGSEGV, SIGBUS, SIGILL, SIGFPE];
+    /// Lock-free per-thread scope table: `((tid as u64) << 8) | state`, so `on_signal` never touches dynamic TLS.
+    static SCOPE_SLOTS: [std::sync::atomic::AtomicU64; 64] = [const { std::sync::atomic::AtomicU64::new(0) }; 64];
+    /// Previous `sigaction` dispositions saved during [`arm`] so non-default handlers (e.g. Crashpad) are chained.
+    struct SavedActions(UnsafeCell<[SigAction; 4]>);
+    // SAFETY: written once in `arm()` before any signal handler runs, read-only inside `on_signal`.
+    unsafe impl Sync for SavedActions {}
+    static OLD_ACTIONS: SavedActions = SavedActions(UnsafeCell::new([SigAction { sa_sigaction: 0, sa_mask: [0; 16], sa_flags: 0, sa_restorer: 0 }; 4]));
+
+    #[cfg(target_arch = "x86_64")]
+    const SYS_GETTID: std::ffi::c_long = 186;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_GETTID: std::ffi::c_long = 178;
+
+    fn current_tid() -> u32 {
+        unsafe extern "C" {
+            fn syscall(num: std::ffi::c_long, ...) -> std::ffi::c_long;
+        }
+        // SAFETY: `SYS_GETTID` takes no arguments and is async-signal-safe.
+        unsafe { syscall(SYS_GETTID) }.max(0) as u32
+    }
+
+    pub(super) fn scope_set(state: u8) {
+        let tid = current_tid();
+        if tid == 0 {
+            return;
+        }
+        let tag = u64::from(tid) << 8;
+        let encoded = if state == 0 { 0 } else { tag | u64::from(state) };
+        let start = (tid as usize) % SCOPE_SLOTS.len();
+        // First update an existing slot for this tid
+        for offset in 0..SCOPE_SLOTS.len() {
+            let slot = &SCOPE_SLOTS[(start + offset) % SCOPE_SLOTS.len()];
+            let cur = slot.load(Ordering::Relaxed);
+            if (cur >> 8) == u64::from(tid) {
+                slot.store(encoded, Ordering::Relaxed);
+                return;
+            }
+        }
+        if encoded == 0 {
+            return;
+        }
+        // Claim an empty slot
+        for offset in 0..SCOPE_SLOTS.len() {
+            let slot = &SCOPE_SLOTS[(start + offset) % SCOPE_SLOTS.len()];
+            if slot.compare_exchange(0, encoded, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                return;
+            }
+        }
+    }
+
+    fn scope_get() -> u8 {
+        let tid = current_tid();
+        if tid == 0 {
+            return 0;
+        }
+        let start = (tid as usize) % SCOPE_SLOTS.len();
+        for offset in 0..SCOPE_SLOTS.len() {
+            let cur = SCOPE_SLOTS[(start + offset) % SCOPE_SLOTS.len()].load(Ordering::Relaxed);
+            if (cur >> 8) == u64::from(tid) {
+                return (cur & 0xff) as u8;
+            }
+        }
+        0
+    }
+
     fn arm(paths: &Paths, fingerprint: &str) {
         if ARMED.swap(true, Ordering::Relaxed) {
             return;
@@ -608,9 +684,11 @@ mod handler {
         _ = FINGERPRINT.set(fingerprint.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
         _ = PID.set(std::process::id());
         let act = SigAction { sa_sigaction: on_signal as *const () as usize, sa_mask: [0; 16], sa_flags: SA_SIGINFO | SA_RESETHAND, sa_restorer: 0 };
-        for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
+        for (idx, sig) in SIGNALS.into_iter().enumerate() {
+            // SAFETY: `ARMED` guarantees single initialization before `on_signal` can run; `old` receives the previous handler.
+            let old = unsafe { &mut (*OLD_ACTIONS.0.get())[idx] };
             // SAFETY: `on_signal` is async-signal-safe and `SA_RESETHAND` restores the default disposition before re-raising.
-            unsafe { sigaction(sig, &act, std::ptr::null_mut()) };
+            unsafe { sigaction(sig, &act, old) };
         }
     }
 
@@ -628,7 +706,7 @@ mod handler {
             0usize
         };
         if !BUSY.swap(true, Ordering::Acquire) {
-            let state = CURRENT.try_with(Cell::get).unwrap_or(0);
+            let state = scope_get();
             let place = Place::of(ip);
             let feature = match (super::trampoline_feature(ip), feature_of(state), place) {
                 (Some(feature), ..) | (None, Some(feature), _) => Some(feature.id()),
@@ -649,10 +727,19 @@ mod handler {
                     NOTED_AT.store(now.max(1), Ordering::Relaxed);
                 }
             }
-            _ = CURRENT.try_with(|current| current.set(current.get() | FAULTED));
+            scope_set(state | FAULTED);
             BUSY.store(false, Ordering::Release);
         }
-        // SAFETY: `SA_RESETHAND` already restored the default handler, so `raise` terminates with the original signal.
+        // Restore any previous non-default handler (e.g. Crashpad or Rust's stack-overflow handler) before re-raising.
+        if let Some(idx) = SIGNALS.iter().position(|&s| s == sig) {
+            // SAFETY: `OLD_ACTIONS` is immutable after `arm()`.
+            let old = unsafe { &(*OLD_ACTIONS.0.get())[idx] };
+            if old.sa_sigaction > 1 {
+                // SAFETY: restoring the previously installed signal disposition is async-signal-safe.
+                unsafe { sigaction(sig, old, std::ptr::null_mut()) };
+            }
+        }
+        // SAFETY: disposition is now either default (via `SA_RESETHAND`) or the previous handler restored above.
         unsafe { raise(sig) };
     }
 

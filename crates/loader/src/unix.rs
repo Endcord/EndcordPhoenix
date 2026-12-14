@@ -39,6 +39,12 @@ pub(crate) fn environment() -> Option<&'static [(OsString, OsString)]> {
     ENVIRONMENT.get().map(Vec::as_slice)
 }
 
+/// Looks up an environment variable from the snapshot taken in [`constructor`], avoiding live `std::env::var_os`
+/// calls after Discord starts (which could race with C `setenv`).
+pub(crate) fn env_var(name: &str) -> Option<OsString> {
+    environment()?.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+}
+
 extern "C" fn constructor() {
     // A panic must not unwind into the dynamic loader
     _ = catch_unwind(|| {
@@ -50,7 +56,10 @@ extern "C" fn constructor() {
             let boot = endcord_common::boot::begin(&paths);
             // SAFETY: `normal_exit` takes nothing, never unwinds, and stays loaded: a preloaded library isn't unloaded.
             unsafe { atexit(normal_exit) };
-            _ = std::thread::Builder::new().name("endcord-start".into()).spawn(move || _ = catch_unwind(|| start(paths, boot)));
+            // Scan and install all hooks synchronously while the process is still single-threaded (before `main`),
+            // avoiding any live-patching race with Discord's UI/gateway/media threads.
+            let prepared = prepare_hooks(&paths);
+            _ = std::thread::Builder::new().name("endcord-start".into()).spawn(move || _ = catch_unwind(|| start(paths, boot, prepared)));
         }
     });
 }
@@ -115,18 +124,23 @@ fn taken_from_preload() -> bool {
     true
 }
 
-fn start(paths: Paths, boot: endcord_common::boot::Start) {
-    if running::loader().is_some() {
-        return;
-    }
-    let log = running::open_log(&paths);
+struct Prepared {
+    log: Arc<Log>,
+    status: Status,
+    problems: Vec<String>,
+    hooked: bool,
+    report_only: bool,
+}
+
+fn prepare_hooks(paths: &Paths) -> Prepared {
+    let log = running::open_log(paths);
     _ = SOUND_FOLDER.set(paths.cache().join("sounds"));
     log.info(&format!("Endcord Phoenix {} in Discord on {} (pid {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::process::id()));
 
     let mut status = running::starting_status(SystemTime::now());
     let mut problems = Vec::new();
-    let report_only = environment().is_some_and(|env| env.iter().any(|(k, v)| k == "ENDCORD_REPORT_ONLY" && !v.is_empty()));
-    let loaded = match load_executable(&log, &paths, &mut status) {
+    let report_only = env_var("ENDCORD_REPORT_ONLY").is_some_and(|v| !v.is_empty());
+    let loaded = match load_executable(&log, paths, &mut status) {
         Ok(loaded) => Some(loaded),
         Err(problem) => {
             log.error(&problem);
@@ -134,6 +148,25 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
             None
         }
     };
+
+    let hooked = if !report_only && let Some((bytes, fingerprint, gateway_fn)) = loaded {
+        #[cfg(target_os = "linux")]
+        {
+            status.tripped = crate::guard::start(paths, &fingerprint, &log);
+        }
+        install_linux_hooks(paths, &log, &bytes, &fingerprint, gateway_fn, &mut status)
+    } else {
+        false
+    };
+
+    Prepared { log, status, problems, hooked, report_only }
+}
+
+fn start(paths: Paths, boot: endcord_common::boot::Start, prepared: Prepared) {
+    if running::loader().is_some() {
+        return;
+    }
+    let Prepared { log, mut status, mut problems, hooked, report_only } = prepared;
     let engine = running::spawn_engine(&paths, &log).map(|spawned| running::start_plugins(&paths, &log, spawned, boot, &mut status));
     if let Err(error) = &engine {
         let problem = format!("the plugin engine didn't start: {error}");
@@ -141,21 +174,16 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
         problems.push(problem);
     }
 
-    let hooked = if !report_only
-        && let Some((bytes, fingerprint, Some(gateway_fn))) = loaded
-        && engine.is_ok()
-    {
-        #[cfg(target_os = "linux")]
-        {
-            status.tripped = crate::guard::start(&paths, &fingerprint, &log);
-        }
-        install_linux_hooks(&paths, &log, &bytes, &fingerprint, gateway_fn, &mut status)
-    } else {
-        false
-    };
-
-    if hooked {
+    if hooked && engine.is_ok() {
         status.state = "running".into();
+    } else if report_only {
+        log.info("report only: ENDCORD_REPORT_ONLY is set");
+        status.state = REPORT_ONLY.into();
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        status.state = REPORT_ONLY.into();
+        if problems.is_empty() {
+            problems.push("no hooks installed on this build".to_owned());
+        }
     } else {
         log.warn(NOT_MEASURED);
         status.state = REPORT_ONLY.into();
@@ -172,7 +200,10 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
 }
 
 const CHORES: Chores = Chores {
-    start: || {},
+    start: || {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        crate::settings::apply_login();
+    },
     config: |config| {
         crate::settings::set_hide_endcord(config.enabled("hide-endcord") && !running::held());
         crate::settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
@@ -205,12 +236,12 @@ fn load_executable(log: &Log, paths: &Paths, status: &mut Status) -> Result<(Vec
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-fn install_linux_hooks(_paths: &Paths, _log: &Arc<Log>, _bytes: &[u8], _fingerprint: &str, _gateway_fn: Function, _status: &mut Status) -> bool {
+fn install_linux_hooks(_paths: &Paths, _log: &Arc<Log>, _bytes: &[u8], _fingerprint: &str, _gateway_fn: Option<Function>, _status: &mut Status) -> bool {
     false
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint: &str, gateway_fn: Function, status: &mut Status) -> bool {
+fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint: &str, gateway_fn: Option<Function>, status: &mut Status) -> bool {
     let Some(base) = main_image_base() else {
         log.warn("gateway.frame: couldn't find main executable base address");
         status.hooks.push(HookStatus { name: "gateway.frame".into(), active: false, problem: Some("couldn't find image base".into()) });
@@ -218,7 +249,9 @@ fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint:
     };
     let mut hooks: Vec<Hook> = Vec::new();
     let mut any_hook = false;
-    if !guard::held_back(Feature::Gateway, "gateway.frame", &mut status.hooks) {
+    if let Some(gateway_fn) = gateway_fn
+        && !guard::held_back(Feature::Gateway, "gateway.frame", &mut status.hooks)
+    {
         let address = base.wrapping_add(gateway_fn.begin as usize);
         let len = (gateway_fn.end - gateway_fn.begin) as usize;
         if readable(address, len) {
@@ -286,7 +319,47 @@ type FrameHandler = unsafe extern "C-unwind" fn(usize, usize, *const FrameBytes,
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const LARGEST_FRAME: usize = 256 << 20;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+pub(crate) fn readable(address: usize, len: usize) -> bool {
+    #[repr(C)]
+    struct IoVec {
+        base: *mut c_void,
+        len: usize,
+    }
+    unsafe extern "C" {
+        fn getpid() -> c_int;
+        fn getpagesize() -> c_int;
+        fn process_vm_readv(pid: c_int, local: *const IoVec, liovcnt: usize, remote: *const IoVec, riovcnt: usize, flags: usize) -> isize;
+    }
+    if address == 0 || len == 0 {
+        return false;
+    }
+    let Some(end) = address.checked_add(len) else { return false };
+    // SAFETY: `getpagesize` has no preconditions.
+    let page = usize::try_from(unsafe { getpagesize() }).unwrap_or(4096).max(4096);
+    // SAFETY: `getpid` has no preconditions.
+    let pid = unsafe { getpid() };
+    // Probe one byte on every page covered by `address..end` through the kernel, which checks actual VM_READ
+    // permissions (unlike `msync(MS_ASYNC)`, which returns 0 on PROT_NONE guard pages).
+    let mut probe = 0u8;
+    let local = IoVec { base: (&raw mut probe).cast(), len: 1 };
+    let mut cursor = address;
+    while cursor < end {
+        let remote = IoVec { base: cursor as *mut c_void, len: 1 };
+        // SAFETY: `local` points to `probe` (1 writable byte); `process_vm_readv` returns EFAULT on unreadable pages.
+        if unsafe { process_vm_readv(pid, &local, 1, &remote, 1, 0) } != 1 {
+            return false;
+        }
+        let next_page = (cursor & !(page - 1)).saturating_add(page);
+        if next_page <= cursor {
+            break;
+        }
+        cursor = next_page;
+    }
+    true
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn readable(address: usize, len: usize) -> bool {
     const MS_ASYNC: c_int = 1;
     unsafe extern "C" {
@@ -301,7 +374,7 @@ pub(crate) fn readable(address: usize, len: usize) -> bool {
     let start = address & !(page - 1);
     let Some(end) = address.checked_add(len) else { return false };
     let span = end - start;
-    // SAFETY: `msync` with MS_ASYNC only checks whether the page range is mapped, returning ENOMEM if not.
+    // SAFETY: `msync` with MS_ASYNC checks whether the page range is mapped.
     unsafe { msync(start as *mut c_void, span, MS_ASYNC) == 0 }
 }
 
@@ -534,7 +607,9 @@ pub(crate) fn open_link(url: &str) -> bool {
         return false;
     }
     let program = if cfg!(target_vendor = "apple") { "open" } else { "xdg-open" };
-    tool(program).arg(url).spawn().is_ok()
+    let Ok(mut child) = tool(program).arg(url).spawn() else { return false };
+    _ = std::thread::Builder::new().name("endcord-reap".into()).spawn(move || _ = child.wait());
+    true
 }
 
 fn sound_file_for(url: &str) -> String {

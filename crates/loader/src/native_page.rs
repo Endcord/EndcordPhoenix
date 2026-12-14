@@ -23,12 +23,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, MSG, PM_REMOVE
 
 use crate::guard::{self, Feature};
 use crate::log::Log;
+#[cfg(windows)]
+use crate::native_map::ICON_EYEDROPPER;
 use crate::native_map::{
     self, ANY_SIZE, BLOCK_MOUSE_EXCEPT_SCROLL, BUTTON_CALLBACK, BUTTON_INNER, BUTTON_SIZE, BUTTON_VARIANT, CARD_PADDED, CARD_SIZE, CLICKABLE_CALLBACK,
     CLICKABLE_DIV, CLICKABLE_SIZE, DIV_SIZE, DIVIDER_SIZE, HITBOX_BEHAVIOR, ICON_ARROWS_UP_DOWN, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE,
-    ICON_COLOR, ICON_EYEDROPPER, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL,
-    TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET,
-    icon_named, style,
+    ICON_COLOR, ICON_ID, ICON_SCALE, ICON_SEARCH, ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME,
+    TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET, icon_named,
+    style,
 };
 #[cfg(not(windows))]
 use crate::native_map::{SWITCH_FIELD_SIZE, TEXT_COLOR_INHERIT, TEXT_COLOR_MODE};
@@ -513,6 +515,8 @@ pub unsafe fn draw(out: usize, cx: usize) -> Option<usize> {
 /// # Safety
 /// As [`draw`].
 unsafe fn draw_page(out: usize, cx: usize) -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    drain_pending_paste();
     let index = open_entry()?;
     let builders = BUILDERS.get()?;
     if out == 0 {
@@ -1552,23 +1556,30 @@ impl Ui<'_> {
             let square = self.picker_square(picker);
             self.push(&mut panel, square);
 
-            // The eyedropper (washed in the brand colour while it waits for a click), the colour, the hue bar
+            // The eyedropper (Windows only; on Linux skip rendering while still claiming its catalog control slot)
             let mut middle = self.row(8.0, true);
-            let dropper = self.icon(ICON_EYEDROPPER);
-            let dropping = picker.dropping;
-            if let Some(button) = self.clickable_with("Pick a colour from the screen", vec![dropper], false, |style| {
-                pad(style, 4.0);
-                for corner in 0..4 {
-                    set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+            #[cfg(windows)]
+            {
+                let dropper = self.icon(ICON_EYEDROPPER);
+                let dropping = picker.dropping;
+                if let Some(button) = self.clickable_with("Pick a colour from the screen", vec![dropper], false, |style| {
+                    pad(style, 4.0);
+                    for corner in 0..4 {
+                        set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+                    }
+                    if dropping {
+                        let [h, s, l] = BRAND;
+                        set(style, style::BACKGROUND, 0u64);
+                        set(style, style::BACKGROUND + 8, [h, s, l, 0.3f32]);
+                        std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+                    }
+                }) {
+                    self.push(&mut middle, button);
                 }
-                if dropping {
-                    let [h, s, l] = BRAND;
-                    set(style, style::BACKGROUND, 0u64);
-                    set(style, style::BACKGROUND + 8, [h, s, l, 0.3f32]);
-                    std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
-                }
-            }) {
-                self.push(&mut middle, button);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = self.control();
             }
             let mut circle = self.div();
             let style = self.style(&mut circle);
@@ -2230,6 +2241,21 @@ static WAYLAND_INPUT_ORIG: AtomicUsize = AtomicUsize::new(0);
 static X11_INPUT_ORIG: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "linux")]
 static PLATFORM_INPUT_DROP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+static PENDING_PASTE: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(target_os = "linux")]
+static PASTE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Applies any clipboard text fetched off the UI thread while typing.
+#[cfg(target_os = "linux")]
+fn drain_pending_paste() {
+    let text = take(&PENDING_PASTE).and_then(|mut slot| slot.take());
+    if let Some(text) = text
+        && SEARCHING.load(Ordering::Relaxed)
+    {
+        type_text(text.lines().next().unwrap_or_default());
+    }
+}
 
 /// Hooks GPUI's Wayland and X11 `handle_input` entry points so typing into the search box or a plugin setting,
 /// and pressing F8 while Hide Endcord is on, work natively on Linux.
@@ -2239,6 +2265,11 @@ static PLATFORM_INPUT_DROP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "linux")]
 unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
     use endcord_sigscan::Pattern;
+
+    if guard::tripped(Feature::Keys) {
+        log.warn("settings page: keyboard input hook held back by crash guard");
+        return;
+    }
 
     // `WaylandWindow::handle_input(&self, input: PlatformInput)`: ends with `jmp drop_in_place<PlatformInput>` at +0x49.
     const WAYLAND_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
@@ -2254,27 +2285,28 @@ unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
     let found = image.find_code_all(&[wl_pat, x11_pat]);
     let wayland = &found[0];
     let x11 = &found[1];
-    if wayland.len() != 1 {
-        log.warn(&format!("settings page: Wayland handle_input pattern matched {} sites; keyboard input disabled", wayland.len()));
-        return;
+
+    if wayland.len() == 1
+        && let Some(jmp_bytes) = image.read(wayland[0] + 0x49, 5)
+        && jmp_bytes[0] == 0xE9
+    {
+        let rel = i32::from_le_bytes([jmp_bytes[1], jmp_bytes[2], jmp_bytes[3], jmp_bytes[4]]);
+        if let Some(drop_rva) = (wayland[0] + 0x49 + 5).checked_add_signed(rel) {
+            PLATFORM_INPUT_DROP.store(base + drop_rva as usize, Ordering::SeqCst);
+        }
     }
-    let wl_rva = wayland[0];
-    let Some(jmp_bytes) = image.read(wl_rva + 0x49, 5) else { return };
-    if jmp_bytes[0] != 0xE9 {
-        return;
-    }
-    let rel = i32::from_le_bytes([jmp_bytes[1], jmp_bytes[2], jmp_bytes[3], jmp_bytes[4]]);
-    let Some(drop_rva) = (wl_rva + 0x49 + 5).checked_add_signed(rel) else { return };
-    PLATFORM_INPUT_DROP.store(base + drop_rva as usize, Ordering::SeqCst);
 
     let mut wl_ok = false;
-    if let Some(func) = image.function_containing(wl_rva) {
+    if wayland.len() == 1
+        && let Some(func) = image.function_containing(wayland[0])
+    {
         let len = (func.end - func.begin) as usize;
         // SAFETY: `base + func.begin` is the live `WaylandWindow::handle_input` function, `len` bytes long, before UI starts.
         let bytes = unsafe { std::slice::from_raw_parts((base + func.begin as usize) as *const u8, len) };
         // SAFETY: `bytes` is one whole live function, no thread runs it during init, and `wayland_input_detour` matches its ABI.
         if let Ok(hook) = unsafe { endcord_hook::Hook::install(bytes, wayland_input_detour as *const () as usize) } {
             WAYLAND_INPUT_ORIG.store(hook.original(), Ordering::SeqCst);
+            guard::trampoline(hook.original(), Feature::Keys);
             std::mem::forget(hook);
             wl_ok = true;
         }
@@ -2289,29 +2321,34 @@ unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
         // SAFETY: `bytes` is one whole live function, no thread runs it during init, and `x11_input_detour` matches its ABI.
         if let Ok(hook) = unsafe { endcord_hook::Hook::install(bytes, x11_input_detour as *const () as usize) } {
             X11_INPUT_ORIG.store(hook.original(), Ordering::SeqCst);
+            guard::trampoline(hook.original(), Feature::Keys);
             std::mem::forget(hook);
             x11_ok = true;
         }
     }
-    log.info(&format!("settings page: keyboard input hook installed (wayland={wl_ok}, x11={x11_ok})"));
+    if wl_ok || x11_ok {
+        log.info(&format!("settings page: keyboard input hook installed (wayland={wl_ok}, x11={x11_ok})"));
+    } else {
+        log.warn("settings page: neither Wayland nor X11 handle_input matched; keyboard input disabled");
+    }
 }
 
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn wayland_input_detour(window: *mut u8, input: *mut u8) {
     let _scope = guard::enter(Feature::Keys);
     // SAFETY: forwarded from GPUI's `WaylandWindow::handle_input`.
-    unsafe { linux_handle_input(window, input, WAYLAND_INPUT_ORIG.load(Ordering::Relaxed)) };
+    unsafe { linux_handle_input(window, input, WAYLAND_INPUT_ORIG.load(Ordering::Acquire)) };
 }
 
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn x11_input_detour(window: *mut u8, input: *mut u8) {
     let _scope = guard::enter(Feature::Keys);
     // SAFETY: forwarded from GPUI's `X11Window::handle_input`.
-    unsafe { linux_handle_input(window, input, X11_INPUT_ORIG.load(Ordering::Relaxed)) };
+    unsafe { linux_handle_input(window, input, X11_INPUT_ORIG.load(Ordering::Acquire)) };
 }
 
-/// Reads a Rust `String` (`{ cap, ptr, len }`) from GPUI's `Keystroke`, returning `None` if absent (`cap == usize::MAX`),
-/// empty, too long, or unreadable.
+/// Reads a Rust `String` (`{ cap, ptr, len }`) from GPUI's `Keystroke`, returning `None` if absent (`Option<String>::None`
+/// niche `cap > isize::MAX`), empty, out of bounds, or unreadable.
 #[cfg(target_os = "linux")]
 unsafe fn read_gpui_string(addr: usize) -> Option<String> {
     if !crate::settings::readable(addr, 24) {
@@ -2325,7 +2362,7 @@ unsafe fn read_gpui_string(addr: usize) -> Option<String> {
             std::ptr::read_unaligned((addr + 16) as *const usize),
         )
     };
-    if cap == usize::MAX || len == 0 || len > 64 || ptr == 0 || !crate::settings::readable(ptr, len) {
+    if cap > isize::MAX as usize || len == 0 || len > 64 || len > cap || ptr == 0 || !crate::settings::readable(ptr, len) {
         return None;
     }
     // SAFETY: `ptr..ptr + len` was just checked readable.
@@ -2338,10 +2375,15 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
     type HandleInput = unsafe extern "C" fn(*mut u8, *mut u8);
     type DropInput = unsafe extern "C" fn(*mut u8);
 
+    drain_pending_paste();
     let mut consume = false;
     if !input.is_null() && crate::settings::readable(input as usize, 0x40) {
         // SAFETY: `input` is a live `gpui::PlatformInput` (0x48 bytes), readable check passed.
         let tag = unsafe { std::ptr::read_unaligned(input as *const u32) };
+        // `PlatformInput::MouseDown` has discriminant 10 (0xa): end typing/search without consuming the click.
+        if tag == 10 && SEARCHING.load(Ordering::Relaxed) {
+            _ = std::panic::catch_unwind(|| type_key(Key::Done));
+        }
         // `PlatformInput::KeyDown` has discriminant 7; `Keystroke` sits at +0x08..+0x40.
         if tag == 7 {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2613,11 +2655,34 @@ fn take_message(message: &mut MSG) {
     }
 }
 
-/// Ctrl+V: the clipboard's text, up to its first line, goes into the search box
-#[cfg(any(windows, target_os = "linux"))]
+/// Ctrl+V: the clipboard's text, up to its first line, goes into the search box.
+/// On Linux, reading the clipboard runs off the UI thread so Discord's own clipboard selection never deadlocks.
+#[cfg(windows)]
 fn paste() {
     let text = clipboard_text();
     type_text(text.lines().next().unwrap_or_default());
+}
+
+#[cfg(target_os = "linux")]
+fn paste() {
+    if PASTE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if std::thread::Builder::new()
+        .name("endcord-paste".into())
+        .spawn(|| {
+            let text = clipboard_text();
+            if !text.is_empty()
+                && let Some(mut slot) = take(&PENDING_PASTE)
+            {
+                *slot = Some(text);
+            }
+            PASTE_IN_FLIGHT.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
+        PASTE_IN_FLIGHT.store(false, Ordering::Release);
+    }
 }
 
 /// The clipboard's text, at most what a setting holds
@@ -2678,9 +2743,10 @@ fn clipboard_text() -> String {
 
 /// Downloads the plugin whose link is on the clipboard, on its own thread, and says how it went
 fn install_from_link() {
-    let link = endcord_common::tab::raw_link(clipboard_text().lines().next().unwrap_or_default());
     let Some(paths) = PATHS.get().cloned() else { return };
     _ = std::thread::Builder::new().name("endcord-install".into()).spawn(move || {
+        // Read the clipboard off Discord's UI thread so Wayland/X11 selection IPC cannot deadlock when Discord owns it.
+        let link = endcord_common::tab::raw_link(clipboard_text().lines().next().unwrap_or_default());
         let result = endcord_common::tab::plugin_id_from_link(&link).and_then(|_| {
             let (status, bytes) = crate::net::get_bytes(&link)?;
             if !(200..300).contains(&status) {
