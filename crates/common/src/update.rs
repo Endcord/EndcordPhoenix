@@ -38,9 +38,11 @@ pub fn repository(config: &Config) -> String {
         .unwrap_or_else(|| DEFAULT_REPOSITORY.to_owned())
 }
 
-/// The files an update may replace. Anything else in an archive is ignored, so a release can't drop arbitrary files
-/// into the install folder.
+/// The files an update may replace on Windows. Anything else in an archive is ignored, so a release can't drop
+/// arbitrary files into the install folder.
 pub const UPDATABLE: &[&str] = &["endcord.dll", "endcord-launch.exe", "endcord-start.exe", "endcord-check.exe"];
+/// The files a Linux release replaces
+pub const UPDATABLE_LINUX: &[&str] = &["libendcord.so", "endcord-launch", "endcord-check"];
 /// The release file listing each file's SHA-256, as `sha256sum` writes it
 pub const SUMS: &str = "SHA256SUMS";
 /// `SUMS` signed with Endcord's release key: `openssl dgst -sha256 -sign <key> -out SHA256SUMS.sig SHA256SUMS`
@@ -395,13 +397,14 @@ pub fn apply_staged(paths: &Paths, install: &Path, current: &str) -> io::Result<
     Ok(Some(staged.version))
 }
 
-/// Copies `files` from `from` into `install`. A file in use is renamed to `<name>.old` first, which Windows allows for
-/// a running program.
+/// Copies `files` from `from` into `install`. A file in use is renamed to `<name>.old` first, which Windows and Unix
+/// both allow for a running program.
 fn put_in_place(from: &Path, install: &Path, files: &[String]) -> io::Result<()> {
     for file in files {
         let source = from.join(file);
         let to = install.join(file);
         if to.exists() && fs::copy(&source, &to).is_ok() {
+            make_executable(&to);
             continue;
         }
         if to.exists() {
@@ -410,9 +413,19 @@ fn put_in_place(from: &Path, install: &Path, files: &[String]) -> io::Result<()>
             fs::rename(&to, &aside)?;
         }
         fs::copy(&source, &to)?;
+        make_executable(&to);
     }
     Ok(())
 }
+
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) {}
 
 /// Saves the installed copies of what an update is about to replace, as `current`
 fn keep_previous(paths: &Paths, install: &Path, current: &str, replaced_by: &str, files: &[String]) -> io::Result<()> {
