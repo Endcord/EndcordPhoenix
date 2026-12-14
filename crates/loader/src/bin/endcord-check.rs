@@ -48,7 +48,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let windows_build = image.format() == Format::Pe;
+    let supported_build = image.format() == Format::Pe || (image.format() == Format::Elf && image.arch() == Arch::X86_64);
     let kind = match (image.format(), image.arch()) {
         (Format::Pe, _) => "Windows",
         (Format::Elf, Arch::X86_64) => "Linux x86-64",
@@ -74,11 +74,11 @@ fn main() {
         }
         println!();
         let total = checks.len();
-        match (failed, windows_build) {
+        match (failed, supported_build) {
             (0, true) => println!("All {total} checks pass. Endcord works on this build."),
             (_, true) => println!("{failed} of {total} checks fail. What they turn off stays off; the rest works."),
-            (0, false) => println!("All {total} checks pass. Outside Windows Endcord hooks nothing yet, so it only reports."),
-            (_, false) => println!("{failed} of {total} checks fail. Outside Windows Endcord hooks nothing yet, so it only reports."),
+            (0, false) => println!("All {total} checks pass. Endcord only reports on this platform."),
+            (_, false) => println!("{failed} of {total} checks fail. Endcord only reports on this platform."),
         }
     }
     std::process::exit(i32::from(failed > 0));

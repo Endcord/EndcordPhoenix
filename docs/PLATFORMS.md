@@ -2,9 +2,9 @@
 
 ## Loader and launcher
 
-Only Windows has been run. The Linux and macOS code builds and CI runs its tests there, but nobody has started Phoenix
-with it yet. A release tag also builds Linux x64 and macOS ARM64 previews (`libendcord.so` or `libendcord.dylib`,
-`endcord-launch`, `endcord-check`), attached to the workflow run rather than the release.
+Windows x86-64 and Linux x86-64 are full, tested targets and published together on release tags. The macOS code builds
+and CI runs its tests there, and a release tag also builds a macOS ARM64 preview (`libendcord.dylib`, `endcord-launch`,
+`endcord-check`), attached to the workflow run rather than the release.
 
 ### Windows
 
@@ -14,22 +14,19 @@ in-Discord pages, and writes `status.json`. Home: `%APPDATA%\EndcordPhoenix`.
 
 ### Linux
 
-Loads, hooks `gateway.frame` on x86-64, and runs plugins with desktop integration. `endcord-launch` finds Discord
-Phoenix in common install paths (including `~/.local/opt/discord-phoenix/bin/discord-phoenix`) or takes `--exe <path>`,
-adds `libendcord.so` to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`; `--restart`, `--plain`, `--reset-guard`,
-`--no-update`, `--check-update` and `--rollback` work as on Windows. Set `ENDCORD_REPORT_ONLY=1` to keep hooks off.
-The library's constructor takes itself out of `LD_PRELOAD`, so Discord's child processes start without it, and starts a
-thread that:
+Full on x86-64. `endcord-launch` finds Discord Phoenix in common install paths (including official Canary/PTB/Stable
+`~/.config/discord*/phoenix-*/bin/discord-phoenix` and `~/.local/opt/discord-phoenix/bin/discord-phoenix`) or takes
+`--exe <path>`, adds `libendcord.so` to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`; `--install`, `--uninstall`,
+`--restart`, `--plain`, `--reset-guard`, `--no-update`, `--check-update` and `--rollback` work as on Windows. Set
+`ENDCORD_REPORT_ONLY=1` to keep hooks off, or `ENDCORD_NATIVE_PAGE=0` to open Endcord's folder from the sidebar instead
+of drawing the in-Discord pages.
 
-- reads Discord's executable through `/proc/self/exe`, runs the lookups `endcord-check` runs and reports what they
-  find.
-- on x86-64, resolves the mapped image base via `dl_iterate_phdr` and installs the `gateway.frame` inline hook,
-  setting `status.json` to `running` (or `report-only` when `gateway.frame` isn't present).
-- runs the plugins with settings, storage, timers, logs, gateway events/rewrites, `net.fetch` through `curl`, desktop
-  notifications (`notify-send`), clipboard (`wl-copy`, `xclip`, `xsel`), links (`xdg-open`) and cached sounds
-  (`pw-play`, `paplay`, `ffplay`, `mpv`).
-
-In-Discord settings pages and native UI/serde hooks wait for Linux x86-64 SysV shape measurements. Home:
+The library's constructor takes itself out of `LD_PRELOAD` so Discord's child processes start without it, resolves the
+mapped image base via `dl_iterate_phdr`, installs the `sigaction` crash guard (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`)
+and all manifest/settings/native-page/GPUI-keyboard hooks (Wayland and X11, plus F8 hide toggle) before `main` runs,
+and starts the plugin runtime with settings, storage, timers, logs, gateway events/rewrites, `net.fetch` through `curl`,
+desktop notifications (`notify-send`), clipboard (`wl-copy`/`wl-paste`, `xclip`, `xsel`), links (`xdg-open`), cached
+sounds (`pw-play`, `paplay`, `ffplay`, `mpv`), and auto-updates from GitHub releases. Home:
 `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
 
 `endcord-check <path>` runs the same lookups against a build on disk, from any OS.

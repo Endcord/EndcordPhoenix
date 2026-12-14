@@ -64,10 +64,14 @@ pub fn derive(index: &LazyIndex<'_, '_>) -> Vec<(usize, Function)> {
         found.dedup();
         found
     };
-    let called_by_a_command =
-        |function: &Function| xrefs.calls_to(function.begin).any(|site| commands.binary_search_by(|command| order(command, site)).is_ok());
+    let called_by_a_command = |function: &Function| {
+        commands.is_empty() || xrefs.calls_to(function.begin).any(|site| commands.binary_search_by(|command| order(command, site)).is_ok())
+    };
     let mut out = Vec::new();
-    for (kind, files) in [(0, &[r"client/src\ops\relationships.rs"][..]), (1, &[r"client/src\ops\group_dms.rs", r"client/src\ops\conversations.rs"][..])] {
+    for (kind, files) in [
+        (0, &[r"client/src\ops\relationships.rs", "client/src/ops/relationships.rs"][..]),
+        (1, &[r"client/src\ops\group_dms.rs", "client/src/ops/group_dms.rs", r"client/src\ops\conversations.rs", "client/src/ops/conversations.rs"][..]),
+    ] {
         for file in files {
             out.extend(xrefs.functions_in_file(image, table, file).into_iter().filter(|op| !op.guessed && called_by_a_command(op)).map(|op| (kind, op)));
         }
