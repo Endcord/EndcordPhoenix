@@ -40,7 +40,7 @@ pub mod serde_hooks;
 pub mod images;
 #[cfg(any(windows, unix))]
 pub mod member_since;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 mod settings;
 #[cfg(windows)]
 mod sound;

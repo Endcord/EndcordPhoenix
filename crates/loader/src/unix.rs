@@ -165,8 +165,14 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
     }
 }
 
-/// Nothing to keep up: no window, no UI hooks yet
-const CHORES: Chores = Chores { start: || {}, config: |_| {}, tick: || {} };
+const CHORES: Chores = Chores {
+    start: || {},
+    config: |config| {
+        crate::settings::set_hide_endcord(config.enabled("hide-endcord") && !running::held());
+        crate::settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
+    },
+    tick: || {},
+};
 
 /// Reads Discord's executable and resolves the manifest (cached per build fingerprint so repeat starts take milliseconds).
 fn load_executable(log: &Log, paths: &Paths, status: &mut Status) -> Result<(Vec<u8>, String, Option<Function>), String> {
@@ -239,6 +245,7 @@ fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint:
         // SAFETY: `base` is the live main executable's mapped base from `dl_iterate_phdr`, and each installer verifies
         // function bounds and readable memory before patching.
         unsafe {
+            crate::settings::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::serde_hooks::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::actions::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::typing::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);

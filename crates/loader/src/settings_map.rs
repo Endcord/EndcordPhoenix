@@ -2,14 +2,14 @@
 //! The manifest (`manifests/phoenix-settings.json`) finds the sidebar host, section label lookup and section view. The
 //! rest is derived from those, each step failing with its own error. Read-only, `settings.rs` does the patching.
 
-use endcord_sigscan::{Function, Image, Manifest, Outcome, StrRef, XrefIndex};
+use endcord_sigscan::{Format, Function, Image, Manifest, Outcome, StrRef, XrefIndex};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::{Deserialize, Serialize};
 
 pub const MANIFEST: &str = include_str!("../../../manifests/phoenix-settings.json");
 
 /// Bump when the derivation changes, so a cached map from an older loader is redone
-pub const MAP_VERSION: u32 = 2;
+pub const MAP_VERSION: u32 = 3;
 
 /// Every address the sidebar section needs, as RVAs
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,10 @@ pub struct SettingsMap {
     /// The `cmp reg, imm32` that bounds the group walk, and where its immediate sits
     pub loop_bound: u32,
     pub loop_bound_imm: u32,
+    /// Additional loop-bound immediates in the same walk (e.g. a `(groups + 1) * stride` check on an empty-group path),
+    /// as `(imm_rva, base_groups)` so patching raises each by `+1` group
+    #[serde(default)]
+    pub extra_loop_bounds: Vec<(u32, u32)>,
     pub groups: u32,
     pub group_stride: u32,
     pub group_table: u32,
@@ -32,6 +36,9 @@ pub struct SettingsMap {
     pub flag_lea: (u32, u32),
     /// Where the selected section byte sits in the settings state
     pub section_offset: u32,
+    /// True when `section_view` receives `state` indirectly at `*(arg3)` instead of directly in `arg2`
+    #[serde(default)]
+    pub section_view_indirect: bool,
     /// The largest section id any group lists, so ours can sit above it
     pub max_section_id: u8,
     /// In-Discord page only, which stays off without it. The sidebar's `call` that maps the selected section before rows
@@ -133,7 +140,8 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         Some(max_id)
     };
     let mut verified = Vec::new();
-    for at in bounds_found {
+    let mut extra_loop_bounds = Vec::new();
+    for &at in &bounds_found {
         let bound = &code[at];
         let groups = bound.immediate32() / GROUP_STRIDE;
         let table =
@@ -147,6 +155,19 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
     let [(bound_at, groups, group_table, max_section_id)] = verified[..] else {
         return Err(format!("the sidebar's group walk bound: {} verified candidates, want 1", verified.len()));
     };
+    // Empty-group loop paths on Linux check `next_offset == (groups + 1) * stride` right after loading `group_table`
+    for &at in &bounds_found {
+        if at == bound_at {
+            continue;
+        }
+        let other = &code[at];
+        let other_groups = other.immediate32() / GROUP_STRIDE;
+        let same_table = code[at.saturating_sub(12)..at].iter().any(|prev| lea_target(prev) == Some(group_table))
+            || code[at + 1..code.len().min(at + 8)].iter().any(|next| lea_target(next) == Some(group_table));
+        if same_table && other_groups == groups + 1 {
+            extra_loop_bounds.push((other.ip() as u32 + other.len() as u32 - 4, other_groups));
+        }
+    }
     let bound = &code[bound_at];
     // The imm32 is the instruction's last four bytes
     let loop_bound = bound.ip() as u32;
@@ -160,20 +181,42 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         return Err(format!("the group table is loaded {} times in the sidebar, want 1..=4", table_leas.len()));
     }
 
-    // The icon flags: `lea rcx, [rip+flags]` then a word load from `[rcx+reg*2]`.
-    let flag_sites: Vec<(u32, u32, u32)> = code
-        .windows(2)
-        .filter_map(|pair| {
-            let target = lea_target(&pair[0])?;
-            let load = &pair[1];
-            (load.op_count() == 2
-                && load.op1_kind() == OpKind::Memory
-                && load.memory_base() == pair[0].op0_register()
-                && load.memory_index_scale() == 2
-                && load.op0_register().size() == 2)
-                .then(|| (pair[0].ip() as u32, pair[0].len() as u32, target))
-        })
-        .collect();
+    // The icon flags: `lea rcx, [rip+flags]` then a 16-bit load from `[rcx+reg*2]`, either inline in the sidebar or in
+    // a tiny helper function the sidebar calls directly.
+    let find_flag_in = |insns: &[Instruction]| -> Vec<(u32, u32, u32)> {
+        insns
+            .windows(2)
+            .filter_map(|pair| {
+                let target = lea_target(&pair[0])?;
+                let load = &pair[1];
+                (load.op_count() == 2
+                    && load.op1_kind() == OpKind::Memory
+                    && load.memory_base() == pair[0].op0_register()
+                    && load.memory_index_scale() == 2
+                    && load.memory_size().size() == 2)
+                    .then(|| (pair[0].ip() as u32, pair[0].len() as u32, target))
+            })
+            .collect()
+    };
+    let mut flag_sites = find_flag_in(&code);
+    if flag_sites.is_empty() {
+        let mut seen_helpers = Vec::new();
+        for instruction in &code {
+            if instruction.mnemonic() == Mnemonic::Call
+                && instruction.op0_kind() == OpKind::NearBranch64
+                && let target = instruction.near_branch_target() as u32
+                && !seen_helpers.contains(&target)
+                && let Some(helper) = image.function_containing(target)
+                && helper.begin == target
+                && helper.end - helper.begin <= 0x20
+            {
+                seen_helpers.push(target);
+                if let Ok(helper_code) = decode(image, bounds(helper)) {
+                    flag_sites.extend(find_flag_in(&helper_code));
+                }
+            }
+        }
+    }
     let [(flag_rva, flag_len, flag_table)] = flag_sites[..] else {
         return Err(format!("the sidebar's icon-flag table: {} candidates, want 1", flag_sites.len()));
     };
@@ -194,12 +237,14 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
                 && instruction.memory_size().size() == 1
         });
         if reads {
-            matching_views.push(candidate);
+            matching_views.push((candidate, view));
         }
     }
-    let [section_view] = matching_views[..] else {
+    let [(section_view, view_code)] = matching_views.as_slice() else {
         return Err(format!("the section view reading +{section_offset:#x}: {} candidates, want 1", matching_views.len()));
     };
+    let section_view = *section_view;
+    let section_view_indirect = image.format() != Format::Pe && view_takes_indirect_state(view_code, section_offset);
 
     let selected_call = find_selected_call(image, &code, section_offset);
     let title = find_title(image, index, table, sidebar, sections, section_offset);
@@ -213,6 +258,7 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         section_load,
         loop_bound,
         loop_bound_imm,
+        extra_loop_bounds,
         groups,
         group_stride: GROUP_STRIDE,
         group_table,
@@ -220,6 +266,7 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         flag_table,
         flag_lea: (flag_rva, flag_len),
         section_offset,
+        section_view_indirect,
         max_section_id,
         selected_call,
         title,
@@ -276,36 +323,73 @@ fn find_title(image: &Image<'_>, index: &XrefIndex, table: &[StrRef], sidebar: (
     }
 }
 
-/// The one function of under 0x100 bytes whose body ends in `jmp target` and reads a byte through its second
-/// argument (`rdx`) first
+/// Whether `section_view` saves SysV arg3 (`rdx`) and dereferences `[saved]` to reach the state holding `+offset`
+fn view_takes_indirect_state(code: &[Instruction], offset: u32) -> bool {
+    let saved_rdx = code.iter().take(24).find_map(|instruction| {
+        (instruction.mnemonic() == Mnemonic::Mov
+            && instruction.op0_kind() == OpKind::Register
+            && instruction.op1_kind() == OpKind::Register
+            && instruction.op1_register() == Register::RDX)
+            .then(|| instruction.op0_register())
+    });
+    let Some(wrapper_reg) = saved_rdx else { return false };
+    let state_reg = code.iter().take(80).find_map(|instruction| {
+        (instruction.mnemonic() == Mnemonic::Mov
+            && instruction.op0_kind() == OpKind::Register
+            && instruction.op1_kind() == OpKind::Memory
+            && instruction.memory_base() == wrapper_reg
+            && instruction.memory_index() == Register::None
+            && instruction.memory_displacement64() == 0)
+            .then(|| instruction.op0_register())
+    });
+    let Some(state_reg) = state_reg else { return false };
+    code.iter().any(|instruction| {
+        instruction.op_count() == 2
+            && (0..2).any(|operand| instruction.op_kind(operand) == OpKind::Memory)
+            && instruction.memory_base() == state_reg
+            && instruction.memory_displacement64() == offset as u64
+            && instruction.memory_size().size() == 1
+    })
+}
+
+/// The one function of under 0x100 bytes whose body ends in `jmp target` (direct or GOT-indirect) and reads a byte
+/// through its second argument (`rdx` on Win64, `rsi` on SysV) first
 fn find_tail_jumper(image: &Image<'_>, target: u32) -> Result<(u32, u32), String> {
+    let arg2 = if image.format() != Format::Pe { Register::RSI } else { Register::RDX };
+    let target_va = image.image_base + u64::from(target);
     let mut found = Vec::new();
     for section in image.sections.iter().filter(|section| section.is_code()) {
         let data = section.data;
         let mut at = 0usize;
         while at + 5 <= data.len() {
-            if data[at] == 0xE9 {
+            let direct = data[at] == 0xE9 && {
                 let rel = i32::from_le_bytes([data[at + 1], data[at + 2], data[at + 3], data[at + 4]]);
                 let next = section.rva as i64 + at as i64 + 5;
-                if next + rel as i64 == target as i64
-                    && let Some(function) = image.function_containing(section.rva + at as u32)
-                    && function.end - function.begin < 0x100
-                    && !found.iter().any(|(begin, _)| *begin == function.begin)
-                {
-                    let reads_id = decode(image, bounds(function))
-                        .map(|code| {
-                            code.iter().any(|instruction| {
-                                instruction.mnemonic() == Mnemonic::Mov
-                                    && instruction.op1_kind() == OpKind::Memory
-                                    && instruction.memory_base() == Register::RDX
-                                    && instruction.memory_displacement64() == 0
-                                    && instruction.memory_size().size() == 1
-                            })
+                next + rel as i64 == target as i64
+            };
+            let indirect = at + 6 <= data.len() && data[at] == 0xFF && data[at + 1] == 0x25 && {
+                let disp = i32::from_le_bytes([data[at + 2], data[at + 3], data[at + 4], data[at + 5]]);
+                let next = section.rva as i64 + at as i64 + 6;
+                u32::try_from(next + disp as i64).ok().and_then(|got| image.pointer(got)) == Some(target_va)
+            };
+            if (direct || indirect)
+                && let Some(function) = image.function_containing(section.rva + at as u32)
+                && function.end - function.begin < 0x100
+                && !found.iter().any(|(begin, _)| *begin == function.begin)
+            {
+                let reads_id = decode(image, bounds(function))
+                    .map(|code| {
+                        code.iter().any(|instruction| {
+                            matches!(instruction.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx)
+                                && instruction.op1_kind() == OpKind::Memory
+                                && instruction.memory_base() == arg2
+                                && instruction.memory_displacement64() == 0
+                                && instruction.memory_size().size() == 1
                         })
-                        .unwrap_or(false);
-                    if reads_id {
-                        found.push(bounds(function));
-                    }
+                    })
+                    .unwrap_or(false);
+                if reads_id {
+                    found.push(bounds(function));
                 }
             }
             at += 1;
@@ -318,12 +402,14 @@ fn find_tail_jumper(image: &Image<'_>, target: u32) -> Result<(u32, u32), String
 }
 
 /// The load path is what the page switches call right after storing the new section byte. A switch is under 0x100
-/// bytes, does `mov [rcx+offset], dl` and then calls a `host\load.rs` function. All switches must agree on `offset`.
+/// bytes, stores the byte (`mov [rcx+offset], dl` on Win64; `mov [rdi+offset], sil` on SysV) and calls a `host\load.rs`
+/// function. All switches must agree on `offset`.
 fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<((u32, u32), u32), String> {
     let loads = index.functions_in_file(image, table, "user\\host\\load.rs");
     if loads.is_empty() {
         return Err("no function names user\\host\\load.rs".into());
     }
+    let (self_reg, val_reg) = if image.format() != Format::Pe { (Register::RDI, Register::SIL) } else { (Register::RCX, Register::DL) };
     let mut best: Option<((u32, u32), u32, usize)> = None;
     for load in loads {
         let mut offsets: Vec<u32> = Vec::new();
@@ -335,9 +421,9 @@ fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Res
             let store = code.iter().position(|instruction| {
                 instruction.code() == Code::Mov_rm8_r8
                     && instruction.op0_kind() == OpKind::Memory
-                    && instruction.memory_base() == Register::RCX
+                    && instruction.memory_base() == self_reg
                     && instruction.memory_index() == Register::None
-                    && instruction.op1_register() == Register::DL
+                    && instruction.op1_register() == val_reg
                     && instruction.memory_displacement64() > 0x40
             });
             let Some(store) = store else { continue };

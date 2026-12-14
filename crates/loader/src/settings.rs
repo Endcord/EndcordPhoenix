@@ -10,17 +10,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use endcord_common::{Config, HookStatus, Paths, SettingsLocation};
 use endcord_hook::Hook;
 use endcord_sigscan::Image;
+#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, FlushInstructionCache};
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
     VirtualProtect, VirtualQuery,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-use crate::guard::{self, Feature, Place};
+#[cfg(windows)]
+use crate::guard::Place;
+use crate::guard::{self, Feature};
 use crate::log::Log;
 use crate::scan::LazyIndex;
 use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
@@ -28,8 +34,10 @@ use crate::settings_map::{self, GROUP_STRIDE, SettingsMap};
 /// `0` leaves Discord's sidebar as it is
 pub const SIDEBAR_VARIABLE: &str = "ENDCORD_SIDEBAR";
 /// `0` keeps the pages out of Discord, so a click opens Endcord's folder instead
+#[cfg(windows)]
 pub const NATIVE_VARIABLE: &str = "ENDCORD_NATIVE_PAGE";
 /// Enables a vectored handler that logs where a fault happened, for debugging
+#[cfg(windows)]
 pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
 const HEADING: &str = "Endcord Settings";
@@ -102,6 +110,8 @@ static GROUP_ON: AtomicBool = AtomicBool::new(false);
 static FIRST_ID: AtomicU8 = AtomicU8::new(PREFERRED_FIRST_ID);
 /// Where the selected section byte sits in the settings state
 static SECTION_OFFSET: AtomicUsize = AtomicUsize::new(0);
+/// True when `section_view` passes a pointer to `state` in arg3 instead of `state` in arg2
+static SECTION_VIEW_INDIRECT: AtomicBool = AtomicBool::new(false);
 /// The last real section seen selected: what a click on our row puts back. Account until one is seen.
 static LAST_REAL: AtomicU8 = AtomicU8::new(0x01);
 /// The constant word a real label answer carries after its label, copied into ours
@@ -127,20 +137,27 @@ struct GroupTables {
     count: usize,
     ours: [u8; GROUP_STRIDE as usize],
     /// The sidebar loop's bound (an instruction's immediate): `count + 1` groups while ours shows, `count` while hidden
+    #[cfg_attr(unix, allow(dead_code))]
     bound_at: usize,
+    /// Additional loop-bound immediates as `(address, base_groups)`
+    #[cfg_attr(unix, allow(dead_code))]
+    extra_bounds: Vec<(usize, usize)>,
 }
 
 /// Hide Endcord (F8) has taken the group out of the sidebar
+#[cfg(windows)]
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// CustomProfile's row shows only while it's on. Kept current by the watch thread and the settings page.
 static PROFILE_ON: AtomicBool = AtomicBool::new(false);
 /// Whether the Hide Endcord plugin is on, kept current by the watch thread
 static HIDE_ENDCORD: AtomicBool = AtomicBool::new(false);
 
+#[cfg(windows)]
 pub fn enabled() -> bool {
     std::env::var_os(SIDEBAR_VARIABLE).is_none_or(|value| value != "0") || std::env::var_os(CRASH_VARIABLE).is_some()
 }
 
+#[cfg(windows)]
 fn native_requested() -> bool {
     std::env::var_os(NATIVE_VARIABLE).is_none_or(|value| value != "0")
 }
@@ -158,12 +175,31 @@ fn now_millis() -> u64 {
 /// A hook or patch that fails is logged and skipped, never fatal.
 ///
 /// # Safety
-/// `image` must be Discord's live module, and this must run in init, before Discord's main thread runs its code.
+/// `index` must be Discord's live module, and this must run in init, before Discord's main thread runs its code.
+#[cfg_attr(unix, allow(dead_code))]
 pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Arc<Log>, hooks: &mut Vec<Hook>, statuses: &mut Vec<HookStatus>) {
+    // SAFETY: forwarded from `install`.
+    unsafe { install_at(index, fingerprint, paths, log, None, hooks, statuses) };
+}
+
+/// Like [`install`], patching at `live_base + rva` when `live_base` is `Some` (Unix file scan + mapped ELF base).
+///
+/// # Safety
+/// See [`install`] and [`crate::live_code`].
+pub unsafe fn install_at(
+    index: &LazyIndex<'_, '_>,
+    fingerprint: &str,
+    paths: &Paths,
+    log: &Arc<Log>,
+    live_base: Option<usize>,
+    hooks: &mut Vec<Hook>,
+    statuses: &mut Vec<HookStatus>,
+) {
     let image = index.image();
     _ = LOG.set(log.clone());
     _ = PATHS.set(paths.clone());
     choose_words(paths);
+    #[cfg(windows)]
     if std::env::var_os(CRASH_VARIABLE).is_some() || Config::load(paths).crash_probe {
         // SAFETY: `crash_probe` only logs. It null-checks what it is handed and always lets the search go on.
         unsafe { AddVectoredExceptionHandler(1, Some(crash_probe)) };
@@ -192,16 +228,17 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
     }
     FIRST_ID.store(first, Ordering::Relaxed);
     SECTION_OFFSET.store(map.section_offset as usize, Ordering::Relaxed);
+    SECTION_VIEW_INDIRECT.store(map.section_view_indirect, Ordering::Relaxed);
 
     // Per-id hooks go in first so they're live before the sidebar is built. The group is listed only if all four are
     // in, since an uncaught click would select an id Discord doesn't know.
     let mut all = true;
     // SAFETY: still in init, as this function's caller promises, and every detour takes the six words of `Call`.
     unsafe {
-        all &= hook(image, "settings.filter", map.filter, filter_detour, &FILTER_ORIGINAL, hooks, statuses);
-        all &= hook(image, "settings.sections", map.sections, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses);
-        all &= hook(image, "settings.section_view", map.section_view, section_view_detour, &SECTION_VIEW_ORIGINAL, hooks, statuses);
-        all &= hook(image, "settings.section_load", map.section_load, section_load_detour, &SECTION_LOAD_ORIGINAL, hooks, statuses);
+        all &= hook((image, live_base), "settings.filter", map.filter, filter_detour, &FILTER_ORIGINAL, hooks, statuses);
+        all &= hook((image, live_base), "settings.sections", map.sections, sections_detour, &SECTIONS_ORIGINAL, hooks, statuses);
+        all &= hook((image, live_base), "settings.section_view", map.section_view, section_view_detour, &SECTION_VIEW_ORIGINAL, hooks, statuses);
+        all &= hook((image, live_base), "settings.section_load", map.section_load, section_load_detour, &SECTION_LOAD_ORIGINAL, hooks, statuses);
     }
     if !all {
         log.warn("settings: a sidebar hook is missing, so the Endcord rows are not added");
@@ -211,7 +248,7 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
 
     PROFILE_ON.store(Config::load(paths).enabled(endcord_common::page::PROFILE_PLUGIN), Ordering::Relaxed);
     // SAFETY: init, before the sidebar is built, as this function's caller promises.
-    let listed = unsafe { install_group(image, &map, Config::load(paths).settings_location, log) };
+    let listed = unsafe { install_group(image, live_base, &map, Config::load(paths).settings_location, log) };
     STARTED_AT.store(now_millis(), Ordering::Relaxed);
     GROUP_ON.store(listed, Ordering::Relaxed);
     statuses.push(HookStatus {
@@ -223,8 +260,9 @@ pub unsafe fn install(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Path
         return;
     }
     // SAFETY: as above.
-    unsafe { install_flags(image, &map, log) };
+    unsafe { install_flags(image, live_base, &map, log) };
 
+    #[cfg(windows)]
     if native_requested() && !guard::held_back(Feature::SettingsPage, "settings.native_page", statuses) {
         // SAFETY: `image` is Discord's live module and Discord's main thread hasn't run yet, as this function's caller promises.
         let ready = unsafe { crate::native_page::prepare(image, fingerprint, &map, first, paths, log) };
@@ -264,6 +302,10 @@ fn map_for(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths, log: &Lo
 /// on disk, so its addresses are only read through the image, which refuses any outside it.
 fn map_still_fits(image: &Image<'_>, map: &SettingsMap) -> bool {
     imm32_at(image, map.loop_bound_imm).is_some_and(|bound| Some(bound) == map.groups.checked_mul(GROUP_STRIDE))
+        && map
+            .extra_loop_bounds
+            .iter()
+            .all(|&(rva, base_groups)| imm32_at(image, rva).is_some_and(|bound| Some(bound) == base_groups.checked_mul(GROUP_STRIDE)))
         && map.table_leas.iter().all(|&(rva, length)| lea_points_at(image, rva, length, map.group_table))
         && lea_points_at(image, map.flag_lea.0, map.flag_lea.1, map.flag_table)
 }
@@ -287,15 +329,16 @@ fn lea_points_at(image: &Image<'_>, rva: u32, length: u32, target: u32) -> bool 
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
-unsafe fn install_flags(image: &Image<'_>, map: &SettingsMap, log: &Log) {
-    let base = image.image_base as usize;
+unsafe fn install_flags(image: &Image<'_>, live_base: Option<usize>, map: &SettingsMap, log: &Log) {
+    let base = live_base.unwrap_or(image.image_base as usize);
     let (site, length) = map.flag_lea;
     if !lea_points_at(image, site, length, map.flag_table) {
         log.warn("settings: the flag-table reference is not the instruction mapped, icons left as they are");
         return;
     }
     // Discord's table may hold fewer than FLAG_COUNT ids, so this reads on into whatever follows, but never past its section
-    let Some(flags) = image.read(map.flag_table, FLAG_COUNT * 2) else {
+    // SAFETY: forwarded from `install_at`.
+    let Some(flags) = (unsafe { crate::live_code(image, live_base, map.flag_table, map.flag_table + (FLAG_COUNT * 2) as u32) }) else {
         log.warn("settings: the flag table runs past the image, icons left as they are");
         return;
     };
@@ -342,7 +385,7 @@ pub(crate) fn displacement(target: usize, next: usize) -> Option<i32> {
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init.
 unsafe fn hook(
-    image: &Image<'_>,
+    (image, live_base): (&Image<'_>, Option<usize>),
     name: &str,
     (begin, end): (u32, u32),
     detour: Call,
@@ -351,7 +394,8 @@ unsafe fn hook(
     statuses: &mut Vec<HookStatus>,
 ) -> bool {
     let exact = image.function_containing(begin).is_some_and(|function| function.begin == begin && function.end == end && !function.guessed);
-    let Some(code) = image.read(begin, (end - begin) as usize) else { return false };
+    // SAFETY: forwarded from `install_at`.
+    let Some(code) = (unsafe { crate::live_code(image, live_base, begin, end) }) else { return false };
     if !exact {
         log_warn(&format!("settings: {name} is not the function mapped at {begin:#x}, not hooked"));
         statuses.push(HookStatus { name: name.into(), active: false, problem: Some("bounds differ from the map".into()) });
@@ -407,6 +451,7 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         return out;
     }
     // While our page is open the selected section is 0, which no row uses, and its label becomes the page title.
+    #[cfg(windows)]
     if out != 0
         && id & 0xff == 0
         && let Some(title) = crate::native_page::title()
@@ -448,15 +493,25 @@ fn section_slot(state: usize) -> Option<*mut u8> {
 
 /// Draws our page while it's open, and the previous section should one of our ids ever be selected. Discord's view
 /// otherwise.
-unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
+unsafe extern "C-unwind" fn section_view_detour(out: usize, a2: usize, a3: usize, d: usize, e: usize, f: usize) -> usize {
     let _scope = guard::enter(Feature::SettingsRows);
     // SAFETY: SECTION_VIEW_ORIGINAL is the view's trampoline, stored by `hook` in init. Every call below passes the
     // view's own arguments back, with `state` maybe holding a different section byte.
     let original: Call = unsafe { std::mem::transmute(SECTION_VIEW_ORIGINAL.load(Ordering::Relaxed)) };
     if !GROUP_ON.load(Ordering::Relaxed) {
         // SAFETY: see `original` above.
-        return unsafe { original(out, state, c, d, e, f) };
+        return unsafe { original(out, a2, a3, d, e, f) };
     }
+    let state = if SECTION_VIEW_INDIRECT.load(Ordering::Relaxed) {
+        if a3 >= 0x1_0000 && readable(a3, 8) {
+            // SAFETY: `a3` was checked readable and holds `*const State` in indirect `section_view` builds.
+            unsafe { std::ptr::read_unaligned(a3 as *const usize) }
+        } else {
+            0
+        }
+    } else {
+        a2
+    };
     if let Some(slot) = section_slot(state) {
         // SAFETY: `state` is the settings state the view was handed, and its section byte is the one the view itself
         // reads (checked by `settings_map`). The view runs on Discord's UI thread, the only one that touches it.
@@ -465,7 +520,7 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
             // SAFETY: the same byte, put back before returning, and see `original` above.
             unsafe {
                 *slot = LAST_REAL.load(Ordering::Relaxed);
-                let result = original(out, state, c, d, e, f);
+                let result = original(out, a2, a3, d, e, f);
                 *slot = current;
                 return result;
             }
@@ -473,9 +528,11 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
         if current != 0 {
             LAST_REAL.store(current, Ordering::Relaxed);
             // A real section is showing, however it got there: our page is no longer open.
+            #[cfg(windows)]
             crate::native_page::close();
         } else {
             // Section 0 while our page is open: draw it. `f` is the view's `&mut Context`.
+            #[cfg(windows)]
             // SAFETY: this is the section view, so `out` is its output slot and this runs inside its render on the UI thread.
             if let Some(result) = unsafe { crate::native_page::draw(out, f) } {
                 return result;
@@ -483,7 +540,7 @@ unsafe extern "C-unwind" fn section_view_detour(out: usize, state: usize, c: usi
         }
     }
     // SAFETY: see `original` above.
-    unsafe { original(out, state, c, d, e, f) }
+    unsafe { original(out, a2, a3, d, e, f) }
 }
 
 /// The load path runs right after a click stores the new section. For our ids it puts the previous section back before
@@ -505,6 +562,7 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
     // (checked by `settings_map`). The load runs on Discord's UI thread, the only one that touches it.
     let current = unsafe { *slot };
     match entry_index(current) {
+        #[cfg(windows)]
         Some(index) if crate::native_page::open(index) => {
             // Section 0 is a real but empty page no row uses, so any real row clicked next is a change. Ours draws over it.
             // SAFETY: the same byte, and see `original` above.
@@ -527,6 +585,7 @@ unsafe extern "C-unwind" fn section_load_detour(state: usize, b: usize, c: usize
             if current != 0 {
                 LAST_REAL.store(current, Ordering::Relaxed);
             }
+            #[cfg(windows)]
             crate::native_page::close();
             // SAFETY: see `original` above.
             unsafe { original(state, b, c, d, e, f) }
@@ -551,13 +610,24 @@ fn open_entry(_index: usize) {
     }
 }
 
-/// Opens a folder or file in Explorer, or an `https://` URL in the browser. Off the UI thread, since starting a process
-/// takes a moment.
+/// Opens a folder or file in the desktop handler, or an `https://` URL in the browser. Off the UI thread.
 pub(crate) fn open_target(target: String) {
     let spawned = std::thread::Builder::new().name("endcord-open".into()).spawn(move || {
-        // Explorer by full path, so an explorer.exe in Discord's working folder isn't the one run.
-        let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        match std::process::Command::new(windows.join("explorer.exe")).arg(&target).spawn() {
+        #[cfg(windows)]
+        let result = {
+            let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+            std::process::Command::new(windows.join("explorer.exe")).arg(&target).spawn()
+        };
+        #[cfg(unix)]
+        let result = {
+            let program = if cfg!(target_vendor = "apple") { "open" } else { "xdg-open" };
+            let mut command = std::process::Command::new(program);
+            if let Some(env) = crate::unix::environment() {
+                command.env_clear().envs(env.iter().cloned());
+            }
+            command.arg(&target).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+        };
+        match result {
             Ok(_) => log_info(&format!("settings: opened {target}")),
             Err(error) => log_warn(&format!("settings: couldn't open {target}: {error}")),
         }
@@ -568,9 +638,11 @@ pub(crate) fn open_target(target: String) {
 }
 
 /// Set once a relaunch has started, so a second click doesn't start a second one
+#[cfg(windows)]
 static RELAUNCHING: AtomicBool = AtomicBool::new(false);
 
 /// Restarts Discord through `endcord-launch.exe`. `plain` starts it without Endcord (safe mode).
+#[cfg(windows)]
 pub(crate) fn relaunch(plain: bool) {
     if RELAUNCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -590,9 +662,11 @@ pub(crate) fn relaunch(plain: bool) {
 }
 
 /// Set while a check started from the Updater page runs
+#[cfg(windows)]
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 /// Runs `endcord-launch --check-update`, which downloads a newer release if there is one. Discord keeps running.
+#[cfg(windows)]
 pub(crate) fn check_updates() {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return;
@@ -609,6 +683,7 @@ pub(crate) fn check_updates() {
 }
 
 /// Goes back to the version the last update replaced: the launcher puts its files back and restarts Discord on it
+#[cfg(windows)]
 pub(crate) fn roll_back() {
     if RELAUNCHING.swap(true, Ordering::SeqCst) {
         return;
@@ -625,6 +700,7 @@ pub(crate) fn roll_back() {
 
 /// Starts the `endcord-launch.exe` beside the DLL with `args` and `--home`, windowless and outside Discord's process group
 /// and job, so it outlives the Discord it may close
+#[cfg(windows)]
 fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
     let spawned = std::thread::Builder::new().name("endcord-launch".into()).spawn(move || {
         use std::os::windows::process::CommandExt;
@@ -654,6 +730,7 @@ fn spawn_launcher(args: Vec<std::ffi::OsString>, what: &'static str) -> bool {
     spawned.is_ok()
 }
 
+#[cfg(windows)]
 fn module_dir() -> Option<std::path::PathBuf> {
     let mut module = std::ptr::null_mut();
     let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
@@ -676,10 +753,8 @@ fn module_dir() -> Option<std::path::PathBuf> {
 ///
 /// # Safety
 /// `image` must be Discord's live module, and this must run in init, before the sidebar is built.
-unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: SettingsLocation, log: &Log) -> bool {
-    // The loader writes the address it mapped the module at into its header, so `base + rva` is the byte `image.read`
-    // finds at `rva`. Every address patched here is checked through the image first.
-    let base = image.image_base as usize;
+unsafe fn install_group(image: &Image<'_>, live_base: Option<usize>, map: &SettingsMap, location: SettingsLocation, log: &Log) -> bool {
+    let base = live_base.unwrap_or(image.image_base as usize);
     let table = base + map.group_table as usize;
     let groups = map.groups as usize;
     let stride = GROUP_STRIDE as usize;
@@ -690,11 +765,19 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
         log.warn("settings: the sidebar loop bound is not the instruction mapped, group not added");
         return false;
     }
+    for &(extra_rva, base_groups) in &map.extra_loop_bounds {
+        if imm32_at(image, extra_rva) != Some(base_groups * GROUP_STRIDE) {
+            log.warn("settings: an extra sidebar loop bound is not the instruction mapped, group not added");
+            return false;
+        }
+    }
     if !map.table_leas.iter().all(|&(rva, length)| lea_points_at(image, rva, length, map.group_table)) {
         log.warn("settings: the sidebar table references are not the instructions mapped, group not added");
         return false;
     }
-    let Some(original) = image.read(map.group_table, groups * stride) else {
+    // Read from live memory so relocated pointers in ELF PIE `.data.rel.ro` are already resolved by the dynamic linker.
+    // SAFETY: forwarded from `install_at`.
+    let Some(original) = (unsafe { crate::live_code(image, live_base, map.group_table, map.group_table + (groups * stride) as u32) }) else {
         log.warn("settings: the sidebar group table runs past the image, group not added");
         return false;
     };
@@ -732,7 +815,8 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
         log.warn("settings: couldn't allocate the new sidebar table near the image, group not added");
         return false;
     };
-    let tables = GroupTables { original: table, copy: new_table, count: groups, ours, bound_at };
+    let extra_bounds: Vec<(usize, usize)> = map.extra_loop_bounds.iter().map(|&(rva, base_groups)| (base + rva as usize, base_groups as usize)).collect();
+    let tables = GroupTables { original: table, copy: new_table, count: groups, ours, bound_at, extra_bounds: extra_bounds.clone() };
     // SAFETY: `original` is the `groups` groups read above, `copy` was just sized for one more, and nothing reads it yet.
     let place = unsafe { tables.fill(location) };
 
@@ -750,19 +834,42 @@ unsafe fn install_group(image: &Image<'_>, map: &SettingsMap, location: Settings
         return false;
     };
 
-    // Raise the loop bound by one group, and repoint every table load at the new table.
+    // Raise every loop bound by one group, and repoint every table load at the new table.
     let new_bound = (map.groups + 1) * GROUP_STRIDE;
     // SAFETY: `bound_at` is the imm32 checked above, and Discord's code isn't running yet.
     if unsafe { patch_code(bound_at, &new_bound.to_le_bytes()) }.is_err() {
         log.warn("settings: couldn't raise the sidebar loop bound, group not added");
         return false;
     }
+    let mut patched_extras: Vec<(usize, u32)> = Vec::new();
+    for &(addr, base_groups) in &extra_bounds {
+        let old_val = (base_groups as u32) * GROUP_STRIDE;
+        let new_val = (base_groups as u32 + 1) * GROUP_STRIDE;
+        // SAFETY: `addr` is an imm32 checked above.
+        if unsafe { patch_code(addr, &new_val.to_le_bytes()) }.is_err() {
+            // SAFETY: revert all bounds patched so far.
+            unsafe {
+                _ = patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes());
+                for (prev_addr, prev_val) in patched_extras {
+                    _ = patch_code(prev_addr, &prev_val.to_le_bytes());
+                }
+            }
+            log.warn("settings: couldn't raise an extra sidebar loop bound, group not added");
+            return false;
+        }
+        patched_extras.push((addr, old_val));
+    }
     for (site, disp) in repoints {
         // SAFETY: each site is a 7-byte rip-relative lea checked above, whose disp32 starts at +3.
         if unsafe { patch_code(site + 3, &disp.to_le_bytes()) }.is_err() {
-            // Put the bound back so the walk never reads past the old table through an unpatched load.
-            // SAFETY: as for raising it.
-            _ = unsafe { patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes()) };
+            // Put the bounds back so the walk never reads past the old table through an unpatched load.
+            // SAFETY: as for raising them.
+            unsafe {
+                _ = patch_code(bound_at, &(map.groups * GROUP_STRIDE).to_le_bytes());
+                for (prev_addr, prev_val) in patched_extras {
+                    _ = patch_code(prev_addr, &prev_val.to_le_bytes());
+                }
+            }
             log.warn("settings: couldn't repoint a sidebar table reference, group not added");
             return false;
         }
@@ -820,6 +927,7 @@ impl GroupTables {
     }
 }
 
+#[cfg(windows)]
 impl GroupTables {
     /// Takes our group out. The loop bound drops first, so the walk never reaches a slot being rewritten.
     ///
@@ -832,6 +940,10 @@ impl GroupTables {
         if unsafe { patch_code(self.bound_at, &((self.count * stride) as u32).to_le_bytes()) }.is_err() {
             return false;
         }
+        for &(addr, base_groups) in &self.extra_bounds {
+            // SAFETY: checked imm32 from `install_group`.
+            _ = unsafe { patch_code(addr, &((base_groups * stride) as u32).to_le_bytes()) };
+        }
         // SAFETY: both tables hold at least `count` groups, and nothing walks them between frames.
         unsafe { std::ptr::copy_nonoverlapping(self.original as *const u8, self.copy as *mut u8, self.count * stride) };
         true
@@ -842,17 +954,22 @@ impl GroupTables {
     /// # Safety
     /// As [`Self::hide`].
     unsafe fn show(&self, location: SettingsLocation) -> bool {
+        let stride = GROUP_STRIDE as usize;
         // SAFETY: between frames on the UI thread nothing reads `copy`, and these are the tables `install_group` built.
         // The bound goes back up only once the table holds our group again.
         unsafe {
             self.fill(location);
-            patch_code(self.bound_at, &(((self.count + 1) * GROUP_STRIDE as usize) as u32).to_le_bytes()).is_ok()
+            for &(addr, base_groups) in &self.extra_bounds {
+                _ = patch_code(addr, &(((base_groups + 1) * stride) as u32).to_le_bytes());
+            }
+            patch_code(self.bound_at, &(((self.count + 1) * stride) as u32).to_le_bytes()).is_ok()
         }
     }
 }
 
 /// Runs on Discord's UI thread between frames (a button on our page), so the sidebar is never read mid-change. Does
 /// nothing while Hide Endcord has the group out, and the saved place applies when it comes back.
+#[cfg(windows)]
 pub(crate) fn move_group(location: SettingsLocation) {
     let Some(tables) = GROUPS.get() else { return };
     if HIDDEN.load(Ordering::Relaxed) {
@@ -867,7 +984,11 @@ pub(crate) fn move_group(location: SettingsLocation) {
 /// Custom Profile is listed while CustomProfile is on or its page is open. Its settings can open the page while it's
 /// off, and the sidebar then shows that row as selected.
 fn listed(index: usize) -> bool {
-    ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed) || crate::native_page::open_entry() == Some(index)
+    #[cfg(windows)]
+    let open = crate::native_page::open_entry() == Some(index);
+    #[cfg(not(windows))]
+    let open = false;
+    ENTRIES[index].page != PROFILE_PAGE || PROFILE_ON.load(Ordering::Relaxed) || open
 }
 
 const PROFILE_PAGE: &str = "profile";
@@ -882,11 +1003,13 @@ pub(crate) fn set_hide_endcord(on: bool) {
     HIDE_ENDCORD.store(on, Ordering::Relaxed);
 }
 
+#[cfg(windows)]
 pub(crate) fn hide_endcord_on() -> bool {
     HIDE_ENDCORD.load(Ordering::Relaxed)
 }
 
 /// F8 with Hide Endcord on. Runs on Discord's UI thread from the key hook, between frames.
+#[cfg(windows)]
 pub(crate) fn toggle_hidden() {
     if !hide_endcord_on() {
         return;
@@ -895,6 +1018,7 @@ pub(crate) fn toggle_hidden() {
 }
 
 /// Brings the group back when Hide Endcord is turned off while hidden. Runs on Discord's UI thread from the key hook.
+#[cfg(windows)]
 pub(crate) fn keep_visibility() {
     if HIDDEN.load(Ordering::Relaxed) && !hide_endcord_on() {
         set_hidden(false);
@@ -902,6 +1026,7 @@ pub(crate) fn keep_visibility() {
 }
 
 /// Only from the key hook, which runs on Discord's UI thread as it takes a message, between frames
+#[cfg(windows)]
 fn set_hidden(hidden: bool) {
     let Some(tables) = GROUPS.get() else { return };
     let done = if hidden {
@@ -921,11 +1046,14 @@ fn set_hidden(hidden: bool) {
 }
 
 /// Sign-in startup entries, and the name of ours
+#[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
 const RUN_VALUE: &str = "Endcord Phoenix";
 
 /// Syncs the Run entry with Start with Windows: `endcord-start.exe` (beside this DLL) with this Discord and home, plus
 /// `--minimized` when asked. Also runs at start so the entry follows a moved install.
+#[cfg(windows)]
 pub(crate) fn apply_login() {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
 
@@ -964,6 +1092,7 @@ pub(crate) fn apply_login() {
 }
 
 /// Reserves and commits read-write memory within `REACH` of `base`. Scans upward first, then down. Only allocates.
+#[cfg(windows)]
 pub(crate) fn alloc_near(base: usize, size: usize) -> Option<usize> {
     const GRANULARITY: usize = 0x1_0000;
     let aligned = |at: usize| (at + GRANULARITY - 1) & !(GRANULARITY - 1);
@@ -990,10 +1119,66 @@ pub(crate) fn alloc_near(base: usize, size: usize) -> Option<usize> {
     None
 }
 
+/// Maps read-write memory within `REACH` of `base` on Unix using `mmap` (`MAP_FIXED_NOREPLACE` on Linux).
+#[cfg(unix)]
+pub(crate) fn alloc_near(base: usize, size: usize) -> Option<usize> {
+    use std::ffi::c_int;
+    const PROT_READ: c_int = 1;
+    const PROT_WRITE: c_int = 2;
+    const MAP_PRIVATE: c_int = 0x02;
+    #[cfg(target_os = "linux")]
+    const MAP_ANON: c_int = 0x20;
+    #[cfg(target_os = "linux")]
+    const MAP_FIXED_NOREPLACE: c_int = 0x10_0000;
+    #[cfg(not(target_os = "linux"))]
+    const MAP_ANON: c_int = 0x1000;
+    #[cfg(not(target_os = "linux"))]
+    const MAP_FIXED_NOREPLACE: c_int = 0;
+    const STEP: usize = 0x10_0000;
+    unsafe extern "C" {
+        fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: isize) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    }
+    let len = size.next_multiple_of(0x1000);
+    let try_at = |at: usize| -> Option<usize> {
+        // SAFETY: anonymous read-write mapping; MAP_FIXED_NOREPLACE never clobbers an existing mapping on Linux.
+        let ptr = unsafe { mmap(at as *mut c_void, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED_NOREPLACE, -1, 0) };
+        if ptr == usize::MAX as *mut c_void || ptr.is_null() {
+            return None;
+        }
+        let got = ptr as usize;
+        if got.abs_diff(base) <= REACH {
+            return Some(got);
+        }
+        // SAFETY: `ptr` was just returned by `mmap` with length `len`.
+        unsafe { munmap(ptr, len) };
+        None
+    };
+    let start = (base + STEP - 1) & !(STEP - 1);
+    let high = base.saturating_add(REACH);
+    let mut at = start;
+    while at < high {
+        if let Some(got) = try_at(at) {
+            return Some(got);
+        }
+        at = at.saturating_add(STEP);
+    }
+    let low = base.saturating_sub(REACH).max(STEP);
+    let mut at = start.saturating_sub(STEP);
+    while at > low {
+        if let Some(got) = try_at(at) {
+            return Some(got);
+        }
+        at = at.saturating_sub(STEP);
+    }
+    None
+}
+
 /// Writes `bytes` over code at `at`, restoring the page's protection and flushing the instruction cache.
 ///
 /// # Safety
 /// `at` must be inside this process's executable image, and no thread may be running these bytes while they change.
+#[cfg(windows)]
 pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
     let mut old: PAGE_PROTECTION_FLAGS = 0;
     // SAFETY: only loosens protection on the image range the caller vouches for.
@@ -1013,7 +1198,40 @@ pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
     if landed { Ok(()) } else { Err(()) }
 }
 
-/// Whether `length` bytes at `address` are committed and readable. Only asks Windows, never reads `address`.
+/// Writes `bytes` over code at `at` through a temporary RWX window, then restores RX.
+///
+/// # Safety
+/// `at` must be inside this process's executable image.
+#[cfg(unix)]
+pub(crate) unsafe fn patch_code(at: usize, bytes: &[u8]) -> Result<(), ()> {
+    use std::ffi::c_int;
+    const PROT_READ: c_int = 1;
+    const PROT_WRITE: c_int = 2;
+    const PROT_EXEC: c_int = 4;
+    unsafe extern "C" {
+        fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+        fn getpagesize() -> c_int;
+    }
+    // SAFETY: `getpagesize` has no preconditions.
+    let page = usize::try_from(unsafe { getpagesize() }).unwrap_or(4096).max(4096);
+    let start = at & !(page - 1);
+    let end = (at + bytes.len() + page - 1) & !(page - 1);
+    let span = end - start;
+    // SAFETY: caller vouches `at..at+bytes.len()` lies in the mapped executable image.
+    if unsafe { mprotect(start as *mut c_void, span, PROT_READ | PROT_WRITE | PROT_EXEC) } != 0 {
+        return Err(());
+    }
+    // SAFETY: range was just made writable.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+    // SAFETY: range was just written and is mapped readable.
+    let landed = unsafe { std::slice::from_raw_parts(at as *const u8, bytes.len()) } == bytes;
+    // SAFETY: restores read-execute on the same page span.
+    unsafe { mprotect(start as *mut c_void, span, PROT_READ | PROT_EXEC) };
+    if landed { Ok(()) } else { Err(()) }
+}
+
+/// Whether `length` bytes at `address` are committed and readable. Only asks the OS, never reads `address`.
+#[cfg(windows)]
 pub(crate) fn readable(address: usize, length: usize) -> bool {
     if !(0x1_0000..=0x7fff_ffff_ffff).contains(&address) {
         return false;
@@ -1027,7 +1245,13 @@ pub(crate) fn readable(address: usize, length: usize) -> bool {
     info.State == MEM_COMMIT && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0 && address.saturating_add(length) <= end
 }
 
+#[cfg(unix)]
+pub(crate) fn readable(address: usize, length: usize) -> bool {
+    crate::unix::readable(address, length)
+}
+
 /// Logs where a fault happened and never handles the exception
+#[cfg(windows)]
 unsafe extern "system" fn crash_probe(pointers: *mut EXCEPTION_POINTERS) -> i32 {
     if let Some(log) = LOG.get()
         // SAFETY: Windows hands the handler valid exception pointers, or null, which `as_ref` turns into None.
