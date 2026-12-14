@@ -14,18 +14,21 @@ in-Discord pages, and writes `status.json`. Home: `%APPDATA%\EndcordPhoenix`.
 
 ### Linux
 
-Loads, reports, hooks nothing yet. `endcord-launch --exe <Discord Phoenix> [--dll libendcord.so] [--home <dir>]`
-starts Discord with `libendcord.so` added to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`; `--plain` starts it
-without Endcord. The library's constructor takes itself out of `LD_PRELOAD`, so Discord's child processes start
-without it, and starts a thread that:
+Loads, reports, runs plugins with desktop integration, hooks nothing yet. `endcord-launch` finds Discord Phoenix in
+common install paths or takes `--exe <path>`, adds `libendcord.so` to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`;
+`--restart`, `--plain`, `--reset-guard`, `--no-update`, `--check-update` and `--rollback` work as on Windows. The
+library's constructor takes itself out of `LD_PRELOAD`, so Discord's child processes start without it, and starts a
+thread that:
 
 - reads Discord's executable through `/proc/self/exe`, runs the lookups `endcord-check` runs and reports what they
   find.
 - writes `status.json` with the state `report-only`.
-- runs the plugins with what needs no hooks: settings, storage, timers, logs, and `net.fetch` through `curl`.
+- runs the plugins with what needs no hooks: settings, storage, timers, logs, `net.fetch` through `curl`, desktop
+  notifications (`notify-send`), clipboard (`wl-copy`, `xclip`, `xsel`), links (`xdg-open`) and cached sounds
+  (`pw-play`, `paplay`, `ffplay`, `mpv`).
 
 Nothing in Discord's memory is read or written. Hooks wait until the calling conventions and offsets are measured on
-a real build. Home: `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
+a real Linux Phoenix build. Home: `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
 
 `endcord-check <path>` runs the same lookups against a build on disk, from any OS.
 
