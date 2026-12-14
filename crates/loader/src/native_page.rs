@@ -91,7 +91,7 @@ static APP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "linux")]
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 #[cfg(target_os = "linux")]
-const HOVER_STYLE_OFFSET: usize = 0x480;
+const HOVER_STYLE_OFFSET: usize = 0x498;
 /// Discord's own `__rust_alloc(size, align) -> *mut u8`, resolved from `div`'s GOT call in `prepare()`
 #[cfg(target_os = "linux")]
 static DISCORD_ALLOC: AtomicUsize = AtomicUsize::new(0);
@@ -383,6 +383,7 @@ pub unsafe fn prepare(
                 let alloc_fn = unsafe { std::ptr::read_unaligned(got_addr as *const usize) };
                 if alloc_fn != 0 {
                     DISCORD_ALLOC.store(alloc_fn, Ordering::Relaxed);
+                    log.info(&format!("native page: resolved Discord allocator at {alloc_fn:#x}"));
                 }
             }
         }
