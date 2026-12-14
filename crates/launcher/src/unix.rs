@@ -42,15 +42,21 @@ pub fn spawn(preload: &Preload) -> Result<Child, Error> {
     command.spawn().map_err(|error| Error::Start(error.to_string()))
 }
 
-/// Processes running `exe`: through `/proc` on Linux, and `ps` where there is no `/proc` (macOS)
+/// Processes running `exe`: through `/proc` on Linux, and `ps` where there is no `/proc` (macOS).
+/// When `exe` is `discord-phoenix`, also matches an older auto-updated `phoenix-2.0.*` instance.
 pub fn running(exe: &Path) -> Vec<u32> {
     let Ok(wanted) = exe.canonicalize() else { return Vec::new() };
+    let match_phoenix = wanted.file_name().and_then(|n| n.to_str()) == Some("discord-phoenix");
     if let Ok(entries) = std::fs::read_dir("/proc") {
         return entries
             .flatten()
             .filter_map(|entry| {
                 let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-                (std::fs::read_link(entry.path().join("exe")).ok()? == wanted).then_some(pid)
+                let link = std::fs::read_link(entry.path().join("exe")).ok()?;
+                let same = link == wanted
+                    || (match_phoenix
+                        && link.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "discord-phoenix" || n.starts_with("discord-phoenix ")));
+                same.then_some(pid)
             })
             .collect();
     }

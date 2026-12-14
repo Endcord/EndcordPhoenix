@@ -216,7 +216,7 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args().skip(1);
     let (mut restart, mut plain, mut no_update, mut check_only) = (false, false, false, false);
-    let (mut reset_guard, mut roll_back) = (false, false);
+    let (mut reset_guard, mut roll_back, mut install_menu, mut uninstall_menu) = (false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -224,8 +224,11 @@ fn main() -> ExitCode {
             "--plain" => plain = true,
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
+            "--minimized" => {}
             "--reset-guard" => reset_guard = true,
             "--rollback" => roll_back = true,
+            "--install" => install_menu = true,
+            "--uninstall" => uninstall_menu = true,
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(absolute),
             "--home" => home = args.next().map(absolute),
@@ -236,6 +239,9 @@ fn main() -> ExitCode {
         }
     }
     let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    if install_menu || uninstall_menu {
+        return handle_desktop_install(&paths, install_menu);
+    }
     if check_only {
         check_now(&paths);
         return ExitCode::SUCCESS;
@@ -482,6 +488,82 @@ fn look_for_update(paths: &endcord_common::Paths) {
         Ok(staged) => println!("downloaded Endcord {}", staged.version),
         Err(problem) => eprintln!("couldn't download the update, starting the current version: {problem}"),
     }
+}
+
+#[cfg(unix)]
+fn handle_desktop_install(paths: &endcord_common::Paths, install: bool) -> ExitCode {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        eprintln!("HOME isn't set");
+        return ExitCode::from(1);
+    };
+    let apps = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("applications");
+    let desktop = apps.join("endcord-phoenix.desktop");
+    if !install {
+        match std::fs::remove_file(&desktop) {
+            Ok(()) => println!("removed {}", desktop.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => println!("{} wasn't installed", desktop.display()),
+            Err(error) => {
+                eprintln!("couldn't remove {}: {error}", desktop.display());
+                return ExitCode::from(1);
+            }
+        }
+        _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
+        return ExitCode::SUCCESS;
+    }
+    let Ok(self_exe) = std::env::current_exe() else {
+        eprintln!("couldn't locate endcord-launch");
+        return ExitCode::from(1);
+    };
+    let Some(src_dir) = self_exe.parent() else {
+        eprintln!("couldn't locate endcord-launch's folder");
+        return ExitCode::from(1);
+    };
+    let bin_dir = paths.root.join("bin");
+    if let Err(error) = std::fs::create_dir_all(&bin_dir) {
+        eprintln!("couldn't create {}: {error}", bin_dir.display());
+        return ExitCode::from(1);
+    }
+    let files = ["endcord-launch", endcord_common::LOADER_FILE, "endcord-check"];
+    for name in files {
+        let src = src_dir.join(name);
+        if !src.is_file() {
+            if name == "endcord-check" {
+                continue;
+            }
+            eprintln!("missing {} next to endcord-launch", src.display());
+            return ExitCode::from(1);
+        }
+        let dst = bin_dir.join(name);
+        if src.canonicalize().ok() != dst.canonicalize().ok() {
+            // Unlink before copy so a running process's mmap'd shared library isn't overwritten in place
+            _ = std::fs::remove_file(&dst);
+            if let Err(error) = std::fs::copy(&src, &dst) {
+                eprintln!("couldn't copy {} to {}: {error}", src.display(), dst.display());
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let icon = [
+        home.join(".local/opt/discord-canary/discord.png"),
+        PathBuf::from("/usr/share/pixmaps/discord-canary.png"),
+        PathBuf::from("/usr/share/pixmaps/discord.png"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .map(|p| p.display().to_string())
+    .unwrap_or_else(|| "discord".to_owned());
+    let launcher = bin_dir.join("endcord-launch");
+    let entry = format!(
+        "[Desktop Entry]\nName=Discord Phoenix (Endcord)\nComment=Discord Phoenix with Endcord\nExec=\"{}\" --restart\nIcon={icon}\nType=Application\nCategories=Network;InstantMessaging;\nStartupWMClass=discord\n",
+        launcher.display()
+    );
+    if let Err(error) = std::fs::create_dir_all(&apps).and_then(|()| std::fs::write(&desktop, entry)) {
+        eprintln!("couldn't write {}: {error}", desktop.display());
+        return ExitCode::from(1);
+    }
+    _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
+    println!("installed Endcord to {} and wrote {}", bin_dir.display(), desktop.display());
+    ExitCode::SUCCESS
 }
 
 #[cfg(all(test, any(windows, unix)))]

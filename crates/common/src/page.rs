@@ -1560,8 +1560,12 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     };
 
     let mut general = Section::new("General");
-    general.switch(Action::StartOnLogin, "Start with Windows", "Opens Discord with Endcord when you sign in", config.start_on_login);
-    general.switch(Action::StartMinimized, "Start minimized", "Starts in the taskbar when opened with Windows", config.start_minimized);
+    #[cfg(windows)]
+    let (login_label, min_desc) = ("Start with Windows", "Starts in the taskbar when opened with Windows");
+    #[cfg(not(windows))]
+    let (login_label, min_desc) = ("Start on login", "Starts minimized when opened on login");
+    general.switch(Action::StartOnLogin, login_label, "Opens Discord with Endcord when you sign in", config.start_on_login);
+    general.switch(Action::StartMinimized, "Start minimized", min_desc, config.start_minimized);
     let locations = SettingsLocation::ALL
         .iter()
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
