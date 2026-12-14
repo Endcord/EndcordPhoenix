@@ -307,7 +307,7 @@ impl<'a> Image<'a> {
     pub fn functions_in_file(&self, table: &[StrRef], suffix: &str) -> Vec<Function> {
         let functions: BTreeSet<Function> = table
             .iter()
-            .filter(|entry| self.str_text(entry).is_some_and(|text| text.ends_with(suffix)))
+            .filter(|entry| self.str_text(entry).is_some_and(|text| path_ends_with(text, suffix)))
             .flat_map(|entry| self.references_to(entry.pointer))
             .filter_map(|reference| self.function_containing(reference))
             .collect();
@@ -339,9 +339,25 @@ impl<'a> Image<'a> {
     }
 }
 
+/// Tail match on source paths treating `/` and `\` as equal, so one manifest works on PE, ELF and Mach-O
+pub(crate) fn path_ends_with(text: &str, suffix: &str) -> bool {
+    if text.len() < suffix.len() {
+        return false;
+    }
+    let tail = &text.as_bytes()[text.len() - suffix.len()..];
+    tail.iter().zip(suffix.as_bytes()).all(|(&a, &b)| a == b || (matches!(a, b'/' | b'\\') && matches!(b, b'/' | b'\\')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_tail_matches_either_separator() {
+        assert!(path_ends_with("crates/discord-desktop/src/user/host/sidebar.rs", r"user\host\sidebar.rs"));
+        assert!(path_ends_with(r"crates\discord-desktop\src\user\host\sidebar.rs", "user/host/sidebar.rs"));
+        assert!(!path_ends_with("sidebar.rs", r"user\host\sidebar.rs"));
+    }
 
     #[test]
     fn patterns_parse_and_match_with_wildcards() {

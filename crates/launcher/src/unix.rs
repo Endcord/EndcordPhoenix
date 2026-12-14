@@ -102,6 +102,7 @@ pub fn phoenix_exe() -> Option<PathBuf> {
         ];
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
+            paths.push(home.join(".local/opt/discord-phoenix/bin/discord-phoenix"));
             paths.push(home.join(".local/share/discord-phoenix/Discord"));
             paths.push(home.join(".local/opt/discord-phoenix/Discord"));
         }

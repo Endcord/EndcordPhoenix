@@ -106,7 +106,7 @@ impl XrefIndex {
 
     /// Every function that loads one of `table`'s strings whose text ends with `suffix`, each once
     pub fn functions_in_file(&self, image: &Image<'_>, table: &[StrRef], suffix: &str) -> Vec<Function> {
-        let pointers = table.iter().filter(|entry| image.str_text(entry).is_some_and(|text| text.ends_with(suffix)));
+        let pointers = table.iter().filter(|entry| image.str_text(entry).is_some_and(|text| crate::path_ends_with(text, suffix)));
         dedup(pointers.flat_map(|entry| self.references_to(entry.pointer)).filter_map(|site| image.function_containing(site)))
     }
 }
