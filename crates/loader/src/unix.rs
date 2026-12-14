@@ -61,6 +61,8 @@ static STARTING: OnceLock<PathBuf> = OnceLock::new();
 /// Runs at `exit()`, never after a crash, an abort or a kill, so the start didn't end early
 extern "C" fn normal_exit() {
     _ = catch_unwind(|| {
+        #[cfg(target_os = "linux")]
+        crate::guard::clean_exit();
         if let Some(path) = STARTING.get() {
             _ = std::fs::remove_file(path);
         }
@@ -143,6 +145,10 @@ fn start(paths: Paths, boot: endcord_common::boot::Start) {
         && let Some((bytes, fingerprint, Some(gateway_fn))) = loaded
         && engine.is_ok()
     {
+        #[cfg(target_os = "linux")]
+        {
+            status.tripped = crate::guard::start(&paths, &fingerprint, &log);
+        }
         install_linux_hooks(&paths, &log, &bytes, &fingerprint, gateway_fn, &mut status)
     } else {
         false
@@ -321,14 +327,14 @@ fn main_image_base() -> Option<usize> {
         phdr: *const Elf64Phdr,
         phnum: u16,
     }
-    type Callback = unsafe extern "C" fn(*mut DlPhdrInfo, usize, *mut c_void) -> c_int;
+    type Callback = unsafe extern "C" fn(*mut c_void, usize, *mut c_void) -> c_int;
     unsafe extern "C" {
         fn dl_iterate_phdr(callback: Callback, data: *mut c_void) -> c_int;
     }
-    unsafe extern "C" fn first_main(info: *mut DlPhdrInfo, _size: usize, data: *mut c_void) -> c_int {
+    unsafe extern "C" fn first_main(info: *mut c_void, _size: usize, data: *mut c_void) -> c_int {
         let _scope = guard::enter(Feature::Gateway);
         // SAFETY: `dl_iterate_phdr` passes a valid `DlPhdrInfo` and our `&mut Option<usize>` pointer.
-        let info = unsafe { &*info };
+        let info = unsafe { &*(info as *const DlPhdrInfo) };
         // SAFETY: `info.name` is a NUL-terminated string from the dynamic linker; empty means the main executable.
         if !info.name.is_null() && unsafe { *info.name } != 0 {
             return 0;

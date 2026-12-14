@@ -268,7 +268,7 @@ fn write_note(out: &mut [u8], feature: &str, code: u32, place: Place, fingerprin
     Some(cursor.at)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use handler::{clean_exit, start};
 
 #[cfg(windows)]
@@ -447,6 +447,236 @@ mod handler {
         if let Some(path) = PATH.get() {
             // SAFETY: `arm` set `path` with a trailing zero.
             unsafe { DeleteFileW(path.as_ptr()) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod handler {
+    use std::cell::{Cell, UnsafeCell};
+    use std::ffi::{c_char, c_int, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use endcord_common::Paths;
+    use endcord_common::guard::{ENDCORD, Tripped};
+
+    use super::{CURRENT, DISCORD, FAULTED, Feature, OURS, Place, TRIPPED, feature_of, write_note};
+    use crate::log::Log;
+
+    static PATH: OnceLock<Vec<u8>> = OnceLock::new();
+    static FINGERPRINT: OnceLock<String> = OnceLock::new();
+    static PID: OnceLock<u32> = OnceLock::new();
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static NOTED_AT: AtomicU64 = AtomicU64::new(0);
+    const FRESH_SECONDS: u64 = 10;
+
+    struct Note(UnsafeCell<[u8; 512]>);
+    // SAFETY: only used while `BUSY` is held.
+    unsafe impl Sync for Note {}
+    static NOTE: Note = Note(UnsafeCell::new([0; 512]));
+
+    #[repr(C)]
+    struct SigAction {
+        sa_sigaction: usize,
+        sa_mask: [u64; 16],
+        sa_flags: c_int,
+        sa_restorer: usize,
+    }
+
+    #[repr(C)]
+    struct DlPhdrInfo {
+        dlpi_addr: usize,
+        dlpi_name: *const c_char,
+        dlpi_phdr: *const ElfPhdr,
+        dlpi_phnum: u16,
+    }
+
+    #[repr(C)]
+    struct ElfPhdr {
+        p_type: u32,
+        p_flags: u32,
+        p_offset: u64,
+        p_vaddr: u64,
+        p_paddr: u64,
+        p_filesz: u64,
+        p_memsz: u64,
+        p_align: u64,
+    }
+
+    const PT_LOAD: u32 = 1;
+    const SIGILL: c_int = 4;
+    const SIGBUS: c_int = 7;
+    const SIGFPE: c_int = 8;
+    const SIGSEGV: c_int = 11;
+    const SA_SIGINFO: c_int = 0x4;
+    const SA_RESETHAND: c_int = 0x8000_0000u32 as c_int;
+    const O_WRONLY: c_int = 1;
+    const O_CREAT: c_int = 0o100;
+    const O_TRUNC: c_int = 0o1000;
+
+    unsafe extern "C" {
+        fn sigaction(sig: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
+        fn raise(sig: c_int) -> c_int;
+        fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+        fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+        fn close(fd: c_int) -> c_int;
+        fn unlink(path: *const c_char) -> c_int;
+        fn time(tloc: *mut i64) -> i64;
+        fn dl_iterate_phdr(cb: unsafe extern "C" fn(*mut c_void, usize, *mut c_void) -> c_int, data: *mut c_void) -> c_int;
+    }
+
+    fn unix_seconds() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
+    }
+
+    /// Folds the last run's crash into `guard.json`, keeps off what it lists for this build and arms the signal handler.
+    pub fn start(paths: &Paths, fingerprint: &str, log: &Log) -> Vec<Tripped> {
+        let (mut saved, crash) = endcord_common::guard::fold_crash(paths);
+        if saved.forget_other_version(fingerprint, env!("CARGO_PKG_VERSION")) {
+            _ = saved.save(paths);
+            log.info("crash guard: this Endcord version retries what an older one turned off");
+        }
+        if let Some(crash) = crash {
+            log.error(&format!(
+                "crash guard: the last run crashed in {} at {} (signal {}, build {})",
+                crash.feature, crash.address, crash.code, crash.fingerprint
+            ));
+        }
+        let ours = saved.strikes(fingerprint, ENDCORD);
+        if ours > 0 {
+            log.warn(&format!("crash guard: Discord crashed in Endcord's own code {ours} time(s) on this build"));
+        }
+        let mut off = Vec::new();
+        for id in saved.tripped(fingerprint) {
+            let Some(feature) = Feature::from_id(&id) else { continue };
+            TRIPPED.fetch_or(feature.bit(), Ordering::Relaxed);
+            log.warn(&format!("crash guard: {id} stays off on this build after a crash, until the Endcord page turns it back on"));
+            off.push(Tripped { id, name: feature.name().into() });
+        }
+        arm(paths, fingerprint);
+        off
+    }
+
+    struct Probe {
+        ours_ip: usize,
+    }
+
+    unsafe extern "C" fn record_modules(info: *mut c_void, _size: usize, data: *mut c_void) -> c_int {
+        // SAFETY: `dl_iterate_phdr` passes a valid `DlPhdrInfo` and our `&Probe` pointer.
+        let (info, probe) = unsafe { (&*(info as *const DlPhdrInfo), &*(data as *const Probe)) };
+        let mut lo = usize::MAX;
+        let mut hi = 0usize;
+        for idx in 0..usize::from(info.dlpi_phnum) {
+            // SAFETY: `idx < dlpi_phnum`, all program headers are contiguous in memory.
+            let phdr = unsafe { &*info.dlpi_phdr.add(idx) };
+            if phdr.p_type != PT_LOAD {
+                continue;
+            }
+            let start = info.dlpi_addr.wrapping_add(phdr.p_vaddr as usize);
+            let end = start.saturating_add(phdr.p_memsz as usize);
+            lo = lo.min(start);
+            hi = hi.max(end);
+        }
+        if lo >= hi {
+            return 0;
+        }
+        let size = hi - lo;
+        // Main executable has an empty `dlpi_name`
+        // SAFETY: `dlpi_name` is a NUL-terminated string when non-null.
+        if !info.dlpi_name.is_null() && unsafe { *info.dlpi_name } == 0 {
+            DISCORD.set(lo, size);
+        } else if (lo..hi).contains(&probe.ours_ip) {
+            OURS.set(lo, size);
+        }
+        0
+    }
+
+    fn arm(paths: &Paths, fingerprint: &str) {
+        if ARMED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let mut probe = Probe { ours_ip: arm as *const () as usize };
+        // SAFETY: `record_modules` only reads `DlPhdrInfo` and `probe` during the callback.
+        unsafe { dl_iterate_phdr(record_modules, (&raw mut probe).cast()) };
+        let mut bytes = paths.crash().as_os_str().as_bytes().to_vec();
+        bytes.push(0);
+        _ = PATH.set(bytes);
+        _ = FINGERPRINT.set(fingerprint.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect());
+        _ = PID.set(std::process::id());
+        let act = SigAction { sa_sigaction: on_signal as *const () as usize, sa_mask: [0; 16], sa_flags: SA_SIGINFO | SA_RESETHAND, sa_restorer: 0 };
+        for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
+            // SAFETY: `on_signal` is async-signal-safe and `SA_RESETHAND` restores the default disposition before re-raising.
+            unsafe { sigaction(sig, &act, std::ptr::null_mut()) };
+        }
+    }
+
+    extern "C" fn on_signal(sig: c_int, _info: *mut c_void, uctx: *mut c_void) {
+        #[cfg(target_arch = "x86_64")]
+        let ip = if uctx.is_null() {
+            0
+        } else {
+            // SAFETY: on Linux x86-64, `ucontext_t.uc_mcontext.gregs[REG_RIP]` sits at byte offset 168 (0xa8).
+            unsafe { std::ptr::read_unaligned((uctx as *const u8).add(168) as *const usize) }
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let ip = {
+            let _ = uctx;
+            0usize
+        };
+        if !BUSY.swap(true, Ordering::Acquire) {
+            let state = CURRENT.try_with(Cell::get).unwrap_or(0);
+            let place = Place::of(ip);
+            let feature = match (super::trampoline_feature(ip), feature_of(state), place) {
+                (Some(feature), ..) | (None, Some(feature), _) => Some(feature.id()),
+                (None, None, Place::Endcord(_)) => Some(ENDCORD),
+                _ => None,
+            };
+            if let Some(feature) = feature
+                && let Some(path) = PATH.get()
+                && let Some(fp) = FINGERPRINT.get()
+            {
+                // SAFETY: `time(NULL)` is async-signal-safe on Linux.
+                let now = unsafe { time(std::ptr::null_mut()) }.max(0) as u64;
+                let pid = PID.get().copied().unwrap_or(0);
+                // SAFETY: `BUSY` is held so no other thread touches `NOTE`.
+                let buf = unsafe { &mut *NOTE.0.get() };
+                if let Some(len) = write_note(buf, feature, sig as u32, place, fp, now, pid) {
+                    write_file(path, &buf[..len]);
+                    NOTED_AT.store(now.max(1), Ordering::Relaxed);
+                }
+            }
+            _ = CURRENT.try_with(|current| current.set(current.get() | FAULTED));
+            BUSY.store(false, Ordering::Release);
+        }
+        // SAFETY: `SA_RESETHAND` already restored the default handler, so `raise` terminates with the original signal.
+        unsafe { raise(sig) };
+    }
+
+    fn write_file(path: &[u8], bytes: &[u8]) {
+        // SAFETY: `path` is NUL-terminated; `open`, `write`, `close` are async-signal-safe.
+        unsafe {
+            let fd = open(path.as_ptr().cast(), O_WRONLY | O_CREAT | O_TRUNC, 0o600 as c_int);
+            if fd < 0 {
+                return;
+            }
+            let _ = write(fd, bytes.as_ptr().cast(), bytes.len());
+            close(fd);
+        }
+    }
+
+    pub fn clean_exit() {
+        let noted = NOTED_AT.load(Ordering::Relaxed);
+        let faulted = CURRENT.try_with(Cell::get).is_ok_and(|state| state & FAULTED != 0);
+        if noted == 0 || faulted || unix_seconds().saturating_sub(noted) < FRESH_SECONDS {
+            return;
+        }
+        if let Some(path) = PATH.get() {
+            // SAFETY: `arm` set `path` with a trailing zero.
+            unsafe { unlink(path.as_ptr().cast()) };
         }
     }
 }
