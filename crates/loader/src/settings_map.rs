@@ -65,8 +65,11 @@ fn lea_target(instruction: &Instruction) -> Option<u32> {
     (instruction.mnemonic() == Mnemonic::Lea && instruction.memory_base() == Register::RIP).then(|| instruction.memory_displacement64() as u32)
 }
 
-/// Resolves the three manifest functions
-fn manifest_functions(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<[(u32, u32); 3], String> {
+type Span = (u32, u32);
+
+/// Resolves the three manifest functions (`settings.section_view` may have a small helper in the same file on Linux,
+/// disambiguated later against `section_offset`)
+fn manifest_functions(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<(Span, Span, Vec<Span>), String> {
     let manifest = Manifest::parse(MANIFEST).map_err(|error| format!("settings manifest: {error}"))?;
     let resolved = manifest.resolve(image, index, table);
     let get = |name: &str| -> Result<(u32, u32), String> {
@@ -76,12 +79,20 @@ fn manifest_functions(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) ->
             other => Err(format!("{name} didn't resolve: {other:?}")),
         }
     };
-    Ok([get("settings.sidebar")?, get("settings.sections")?, get("settings.section_view")?])
+    let views = {
+        let entry = resolved.iter().find(|entry| entry.name == "settings.section_view").ok_or("settings.section_view isn't in the settings manifest")?;
+        match &entry.outcome {
+            Outcome::Found(function) => vec![bounds(*function)],
+            Outcome::Many(functions) => functions.iter().copied().map(bounds).collect(),
+            other => return Err(format!("settings.section_view didn't resolve: {other:?}")),
+        }
+    };
+    Ok((get("settings.sidebar")?, get("settings.sections")?, views))
 }
 
 /// Maps the settings sidebar in `image`. `index` and `table` are the image's xref index and `&str` table.
 pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<SettingsMap, String> {
-    let [sidebar, sections, section_view] = manifest_functions(image, index, table)?;
+    let (sidebar, sections, section_views) = manifest_functions(image, index, table)?;
     let code = decode(image, sidebar)?;
 
     // The group walk is bounded by `cmp reg64, N*stride`. The first rip-relative `lea` after it loads the group table,
@@ -125,7 +136,7 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
         let entry = group_table + group * GROUP_STRIDE;
         let bytes = image.read(entry, GROUP_STRIDE as usize).ok_or_else(|| format!("group {group} at {entry:#x} isn't readable"))?;
         let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
-        let (run, length) = (word(0x30), word(0x38));
+        let (run, length) = (image.pointer(entry + 0x30).unwrap_or(0), word(0x38));
         if !(1..=32).contains(&length) || run < image_base {
             return Err(format!("group {group} doesn't hold an id run (pointer {run:#x}, length {length})"));
         }
@@ -157,16 +168,22 @@ pub fn derive(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Result<
 
     // The section view must read the same byte the page switches store.
     let (section_load, section_offset) = find_load_path(image, index, table)?;
-    let view = decode(image, section_view)?;
-    let view_reads = view.iter().any(|instruction| {
-        instruction.op_count() == 2
-            && (0..2).any(|operand| instruction.op_kind(operand) == OpKind::Memory)
-            && instruction.memory_displacement64() == section_offset as u64
-            && instruction.memory_size().size() == 1
-    });
-    if !view_reads {
-        return Err(format!("the section view doesn't read the section byte at +{section_offset:#x}"));
+    let mut matching_views = Vec::new();
+    for candidate in section_views {
+        let view = decode(image, candidate)?;
+        let reads = view.iter().any(|instruction| {
+            instruction.op_count() == 2
+                && (0..2).any(|operand| instruction.op_kind(operand) == OpKind::Memory)
+                && instruction.memory_displacement64() == section_offset as u64
+                && instruction.memory_size().size() == 1
+        });
+        if reads {
+            matching_views.push(candidate);
+        }
     }
+    let [section_view] = matching_views[..] else {
+        return Err(format!("the section view reading +{section_offset:#x}: {} candidates, want 1", matching_views.len()));
+    };
 
     let selected_call = find_selected_call(image, &code, section_offset);
     let title = find_title(image, index, table, sidebar, sections, section_offset);

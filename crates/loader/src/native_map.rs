@@ -244,7 +244,7 @@ pub fn icon_numbers(image: &Image<'_>) -> Result<Vec<Option<u16>>, String> {
         data.iter().any(|section| section.contains(rva)).then_some(rva).filter(|&rva| image.read(rva, 1).is_some_and(|b| b[0].is_ascii_uppercase()))
     };
     for section in &data {
-        let words: Vec<u64> = section.data.as_chunks::<8>().0.iter().map(|word| u64::from_le_bytes(*word)).collect();
+        let words: Vec<u64> = (0..section.data.len() / 8).map(|i| image.pointer(section.rva + (i * 8) as u32).unwrap_or(0)).collect();
         let mut from = 0;
         for at in 0..=words.len() {
             if at < words.len() && names_at(words[at]).is_some() {
