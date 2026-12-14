@@ -70,8 +70,20 @@ fn main() {
     let image = Image::parse(&bytes, Layout::File).expect("the build parses");
     let code: Vec<&Section<'_>> = image.sections.iter().filter(|section| section.is_code()).collect();
     let index = XrefIndex::build(&image);
-    for builder in native_map::BUILDERS.iter().chain(native_map::LAYOUTS) {
-        let rva = builder.rva;
+    let overrides: Vec<(String, u32)> = std::env::args()
+        .skip(2)
+        .filter_map(|arg| {
+            let (name, hex) = arg.split_once('=')?;
+            let rva = u32::from_str_radix(hex.trim_start_matches("0x"), 16).ok()?;
+            Some((name.to_owned(), rva))
+        })
+        .collect();
+    let targets: Vec<(&str, u32)> = if overrides.is_empty() {
+        native_map::BUILDERS.iter().chain(native_map::LAYOUTS).map(|b| (b.name, b.rva)).collect()
+    } else {
+        overrides.iter().map(|(n, r)| (n.as_str(), *r)).collect()
+    };
+    for (name, rva) in targets {
         let len = match image.function_containing(rva) {
             Some(function) if function.begin == rva && !function.guessed => (function.end - function.begin) as usize,
             _ => leaf_len(&image, rva),
@@ -103,7 +115,7 @@ fn main() {
             let mut best: Option<(usize, String)> = None;
             let debug = std::env::var_os("SHAPES_DEBUG").is_some();
             if debug {
-                eprintln!("{}: {} call sites", builder.name, index.calls_to(rva).count());
+                eprintln!("{name}: {} call sites", index.calls_to(rva).count());
             }
             let mut sites: Vec<u32> = index.calls_to(rva).take(MAX_SITES).collect();
             if sites.is_empty() {
@@ -111,7 +123,7 @@ fn main() {
                 let target_va = image.image_base + u64::from(rva);
                 let mut got_slots = Vec::new();
                 for section in &image.sections {
-                    if !section.is_constant_data() {
+                    if section.is_code() {
                         continue;
                     }
                     for i in 0..section.data.len() / 8 {
@@ -194,6 +206,6 @@ fn main() {
             }
         }
         let find = found.unwrap_or_else(|| "/* NOT FOUND */ Find::Start(\"\")".to_owned());
-        println!("    Builder {{ name: \"{}\", rva: {rva:#010x}, len: {len}, hash: {hash:#018x}, deep: {deep:#x}, find: {find} }},", builder.name);
+        println!("    Builder {{ name: \"{name}\", rva: {rva:#010x}, len: {len}, hash: {hash:#018x}, deep: {deep:#x}, find: {find} }},");
     }
 }

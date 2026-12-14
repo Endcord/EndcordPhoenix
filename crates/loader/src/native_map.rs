@@ -107,8 +107,8 @@ pub const BUILDERS: &[Builder] = &[
     Builder { name: "text_new", rva: 0x146aeeb0, len: 373, hash: 0xbd296e605d2a09ef, deep: 0x0, find: Find::Start("55 41 57 41 56 53 48 81 EC C8 02 00 00 48 89 CB 49 89 D7") },
     Builder { name: "text_into_any", rva: 0x14b5bca0, len: 143, hash: 0x3f3c3480e0cfb215, deep: 0x0, find: Find::Start("53 48 81 EC 90 06 00 00 48 89 FB 48 8D 7C 24 18") },
     Builder { name: "switch_new", rva: 0x11c0402e, len: 390, hash: 0xed5704995aa4a805, deep: 0x0, find: Find::Start("55 41 56 53 48 81 EC 00 04 00 00 89 CD 48 89 FB") },
-    Builder { name: "switch_label", rva: 0x11f28f9a, len: 125, hash: 0x8b2fd9a1e863d28f, deep: 0x0, find: Find::Start("41 57 41 56 41 54 53 50 49 89 D7 48 89 F3 49 89 FE 4C 8D A6 10 02 00 00 4C 89 E7 E8 ?? ?? ?? ?? 49 8B 47 10 49 89 44 24 10 41 0F 10 07 41 0F 11 04 24 BA 58 02 00 00") },
-    Builder { name: "switch_description", rva: 0x11f29017, len: 125, hash: 0x64d8f42770125967, deep: 0x0, find: Find::Start("41 57 41 56 41 54 53 50 49 89 D7 48 89 F3 49 89 FE 4C 8D A6 28 02 00 00 4C 89 E7 E8 ?? ?? ?? ?? 49 8B 47 10 49 89 44 24 10 41 0F 10 07 41 0F 11 04 24 BA 58 02 00 00") },
+    Builder { name: "switch_label", rva: 0x13cb00f0, len: 227, hash: 0x9f55814f313733c5, deep: 0x0, find: Find::Start("41 57 41 56 41 55 41 54 53 49 89 D4 48 89 F3 49 89 FE 4C 8D AE 98 00 00 00") },
+    Builder { name: "switch_description", rva: 0x11c2ea81, len: 213, hash: 0x0446dcdeb76cc297, deep: 0x0, find: Find::CallIn("BA E8 01 00 00 48 89 DF 48 89 EE 41 FF D5 4C 89 FF 48 89 DE 4C 89 F2 FF 15 ?? ?? ?? ??", 23) },
     Builder { name: "switch_into_any", rva: 0x145704a0, len: 143, hash: 0x578a6e4c8de28fa1, deep: 0x0, find: Find::Start("53 48 81 EC C0 05 00 00 48 89 FB 48 8D 7C 24 18") },
     Builder { name: "app_notify", rva: 0x15a40160, len: 1597, hash: 0xdc7e5632a5df176a, deep: 0x0, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D1") },
     Builder { name: "style_of", rva: 0x15ad5310, len: 52, hash: 0xef0da6033dbaa43b, deep: 0x0, find: Find::Start("48 8B 07 48 85 C0 74 06 80 78 10 00 74 0C 48 8B 47 08") },
@@ -166,6 +166,9 @@ pub const TEXT_SIZE: usize = 0x310;
 #[cfg(not(windows))]
 pub const TEXT_SIZE: usize = 0x328;
 pub const SWITCH_SIZE: usize = 0x258;
+/// The inner `Field` inside a Phoenix 2.0 `Switch` that `switch_label` and `switch_description` rewrite
+#[cfg(not(windows))]
+pub const SWITCH_FIELD_SIZE: usize = 0x1e8;
 pub const SHARED_STRING_SIZE: usize = 0x18;
 /// Where a Switch keeps its change callback (an `Rc<dyn Fn>`: pointer, vtable)
 pub const SWITCH_CALLBACK: usize = 0x240;
@@ -187,7 +190,7 @@ pub const CARD_PADDED: usize = 0x299;
 #[cfg(windows)]
 pub const BUTTON_VARIANT: usize = 0x222;
 #[cfg(not(windows))]
-pub const BUTTON_VARIANT: usize = 0x247;
+pub const BUTTON_VARIANT: usize = 0x254;
 /// Where a Button keeps its click callback (`Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`: pointer, vtable)
 #[cfg(windows)]
 pub const BUTTON_CALLBACK: usize = 0x270;
@@ -195,6 +198,12 @@ pub const BUTTON_CALLBACK: usize = 0x270;
 pub const BUTTON_CALLBACK: usize = 0x2a8;
 /// Where a mana Text keeps its `StyleRefinement`
 pub const TEXT_STYLE: usize = 0x10;
+/// `Text`'s own semantic colour enum on Phoenix 2.0: 0 uses the theme's default text colour (overriding
+/// `StyleRefinement::text.color`), 9 leaves `StyleRefinement::text.color` intact
+#[cfg(not(windows))]
+pub const TEXT_COLOR_MODE: usize = 0x2d8;
+#[cfg(not(windows))]
+pub const TEXT_COLOR_INHERIT: u32 = 9;
 
 pub const CLICKABLE_SIZE: usize = 0x290;
 /// The Clickable's own Div: children go in it, and its style is the clickable area's

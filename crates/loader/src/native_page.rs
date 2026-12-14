@@ -30,6 +30,8 @@ use crate::native_map::{
     TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG, TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET,
     icon_named, style,
 };
+#[cfg(not(windows))]
+use crate::native_map::{SWITCH_FIELD_SIZE, TEXT_COLOR_INHERIT, TEXT_COLOR_MODE};
 
 /// Warning (a triangle), by the restart card
 const ICON_WARNING: u16 = 0x02a9;
@@ -1329,7 +1331,11 @@ impl Ui<'_> {
             (self.b.text_new)(value.ptr(), variant, string.ptr(), &LOCATION);
             let style = value.ptr().add(TEXT_STYLE);
             match tone_color(tone) {
-                Some(hsl) => color(style, hsl),
+                Some(hsl) => {
+                    #[cfg(not(windows))]
+                    set(value.ptr(), TEXT_COLOR_MODE, TEXT_COLOR_INHERIT);
+                    color(style, hsl);
+                }
                 None if tone == Tone::Muted => set(style, style::OPACITY, some(MUTED)),
                 None => {}
             }
@@ -1772,6 +1778,7 @@ impl Ui<'_> {
     }
 
     /// Discord's settings switch row: label and description, with the switch at the end
+    #[cfg(windows)]
     unsafe fn switch(&mut self, label: &str, description: &str, on: bool) -> Option<Element> {
         let vtable = SWITCH_VTABLE.get()?;
         let (id, callback_box) = self.control()?;
@@ -1796,6 +1803,41 @@ impl Ui<'_> {
             std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
             let mut element = Buf::<ANY_SIZE>::new();
             (self.b.switch_into_any)(element.ptr(), finished.ptr(), &LOCATION);
+            Some(element)
+        }
+    }
+
+    /// Discord's settings switch row on Phoenix 2.0: `leyline::hosted::Switch` embeds a `SWITCH_FIELD_SIZE`-byte
+    /// `Field` at offset 0, and `switch_label` / `switch_description` transform that inner `Field`.
+    #[cfg(not(windows))]
+    unsafe fn switch(&mut self, label: &str, description: &str, on: bool) -> Option<Element> {
+        let vtable = SWITCH_VTABLE.get()?;
+        let (id, callback_box) = self.control()?;
+        // SAFETY: per [`Ui`]. `switch_new` initializes SWITCH_SIZE bytes with its inner Field in 0..SWITCH_FIELD_SIZE;
+        // `switch_label` and `switch_description` move that Field into a new SWITCH_FIELD_SIZE buffer which is copied
+        // back over the switch's start before writing the callback at SWITCH_CALLBACK.
+        unsafe {
+            let mut switch = Buf::<SWITCH_SIZE>::new();
+            (self.b.switch_new)(switch.ptr(), id.as_ptr(), id.len(), on);
+            let mut field_in = Buf::<SWITCH_FIELD_SIZE>::new();
+            std::ptr::copy_nonoverlapping(switch.ptr(), field_in.ptr(), SWITCH_FIELD_SIZE);
+            let mut field_labeled = Buf::<SWITCH_FIELD_SIZE>::new();
+            let mut label = self.shared_string(label);
+            (self.b.switch_label)(field_labeled.ptr(), field_in.ptr(), label.ptr());
+            let mut field_described = Buf::<SWITCH_FIELD_SIZE>::new();
+            let field_out = if description.is_empty() {
+                field_labeled.ptr()
+            } else {
+                let mut description = self.shared_string(description);
+                (self.b.switch_description)(field_described.ptr(), field_labeled.ptr(), description.ptr());
+                field_described.ptr()
+            };
+            std::ptr::copy_nonoverlapping(field_out, switch.ptr(), SWITCH_FIELD_SIZE);
+            let callback = switch.ptr().add(SWITCH_CALLBACK);
+            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
+            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.switch_into_any)(element.ptr(), switch.ptr(), &LOCATION);
             Some(element)
         }
     }
