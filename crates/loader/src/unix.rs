@@ -212,7 +212,7 @@ const CHORES: Chores = Chores {
 };
 
 /// Reads Discord's executable and resolves the manifest (cached per build fingerprint so repeat starts take milliseconds).
-fn load_executable(log: &Log, paths: &Paths, status: &mut Status) -> Result<(Vec<u8>, String, Option<Function>), String> {
+fn load_executable(log: &Log, paths: &Paths, status: &mut Status) -> Result<(MappedFile, String, Option<Function>), String> {
     let (path, bytes) = executable()?;
     let fingerprint = scan::file_fingerprint(&bytes);
     status.discord = DiscordBuild { path: path.display().to_string(), fingerprint: fingerprint.clone() };
@@ -503,18 +503,70 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     }
 }
 
-/// The main executable's path and its bytes on disk
-#[cfg(not(target_vendor = "apple"))]
-fn executable() -> Result<(PathBuf, Vec<u8>), String> {
-    let link = PathBuf::from("/proc/self/exe");
-    // Read through the link, which still works when the file was replaced after Discord started
-    let bytes = std::fs::read(&link).map_err(|error| format!("Discord's executable couldn't be read: {error}"))?;
-    Ok((std::fs::read_link(&link).unwrap_or(link), bytes))
+/// Read-only `mmap` of Discord's executable on disk, so cached startups only fault the pages they inspect instead of
+/// copying a 400+ MB binary into heap memory.
+struct MappedFile {
+    ptr: *mut c_void,
+    len: usize,
 }
 
-/// The main executable's path and its bytes on disk
+impl MappedFile {
+    fn open(path: &std::path::Path) -> Result<Self, String> {
+        use std::os::fd::AsRawFd;
+        const PROT_READ: c_int = 1;
+        const MAP_PRIVATE: c_int = 2;
+        unsafe extern "C" {
+            fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: isize) -> *mut c_void;
+        }
+        let file = std::fs::File::open(path).map_err(|error| format!("Discord's executable couldn't be opened: {error}"))?;
+        let len = usize::try_from(file.metadata().map_err(|error| format!("Discord's executable metadata couldn't be read: {error}"))?.len())
+            .map_err(|_| "Discord's executable is too large to map")?;
+        if len == 0 {
+            return Err("Discord's executable is empty".into());
+        }
+        // SAFETY: `file` is a valid open descriptor of length `len`; `MAP_PRIVATE | PROT_READ` creates an immutable
+        // private view that outlives closing `file`.
+        let ptr = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+        if ptr == usize::MAX as *mut c_void || ptr.is_null() {
+            return Err("Discord's executable couldn't be mapped".into());
+        }
+        Ok(Self { ptr, len })
+    }
+}
+
+impl std::ops::Deref for MappedFile {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: `self.ptr..self.ptr + self.len` is a valid read-only mapping until `Drop` unmaps it.
+        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
+    }
+}
+
+impl Drop for MappedFile {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        }
+        // SAFETY: `self.ptr` and `self.len` came from `mmap` in `MappedFile::open`.
+        unsafe {
+            munmap(self.ptr, self.len);
+        }
+    }
+}
+
+/// The main executable's path and its read-only memory mapping on disk
+#[cfg(not(target_vendor = "apple"))]
+fn executable() -> Result<(PathBuf, MappedFile), String> {
+    let link = PathBuf::from("/proc/self/exe");
+    // Open through the link, which still works when the file was replaced after Discord started
+    let mapped = MappedFile::open(&link)?;
+    Ok((std::fs::read_link(&link).unwrap_or(link), mapped))
+}
+
+/// The main executable's path and its read-only memory mapping on disk
 #[cfg(target_vendor = "apple")]
-fn executable() -> Result<(PathBuf, Vec<u8>), String> {
+fn executable() -> Result<(PathBuf, MappedFile), String> {
     use std::ffi::{CStr, c_char, c_int};
     use std::os::unix::ffi::OsStrExt;
 
@@ -532,8 +584,8 @@ fn executable() -> Result<(PathBuf, Vec<u8>), String> {
     }
     let path = CStr::from_bytes_until_nul(&buffer).map_err(|_| "dyld gave an unterminated path")?;
     let path = PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes()));
-    let bytes = std::fs::read(&path).map_err(|error| format!("Discord's executable couldn't be read: {error}"))?;
-    Ok((path, bytes))
+    let mapped = MappedFile::open(&path)?;
+    Ok((path, mapped))
 }
 
 static SOUND_FOLDER: OnceLock<PathBuf> = OnceLock::new();

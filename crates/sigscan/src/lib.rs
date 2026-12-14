@@ -54,6 +54,10 @@ impl Pattern {
         self.0.is_empty()
     }
 
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        self.matches_at(bytes, 0)
+    }
+
     fn matches_at(&self, haystack: &[u8], start: usize) -> bool {
         haystack.len() >= start + self.0.len() && self.0.iter().zip(&haystack[start..]).all(|(want, got)| want.is_none_or(|want| want == *got))
     }

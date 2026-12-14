@@ -282,11 +282,17 @@ struct Located {
     builders: Vec<u32>,
     layouts: Vec<u32>,
     hitbox: Option<u32>,
+    #[serde(default)]
+    icons: Option<Vec<Option<u16>>>,
+    #[serde(default)]
+    wayland_input: Option<u32>,
+    #[serde(default)]
+    x11_input: Option<u32>,
 }
 
 /// The builders on this build, and the code that shows the layouts they're used with are as measured: where they were
 /// last found when they still check out, else searched for and cached
-fn locate_builders(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Log) -> Result<Vec<u32>, String> {
+fn locate_builders(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Log) -> Result<Located, String> {
     let cache = paths.cache().join(format!("native-{fingerprint}.json"));
     let known: Located = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let started = std::time::Instant::now();
@@ -297,14 +303,23 @@ fn locate_builders(image: &Image<'_>, fingerprint: &str, paths: &Paths, log: &Lo
     let accessor =
         native_map::BUILDERS.iter().position(|builder| builder.name == "interactivity_of").map(|index| builders[index]).ok_or("no interactivity_of")?;
     let hitbox = Some(native_map::hitbox_site(image, accessor, known.hitbox)?);
-    let now = Located { builders, layouts, hitbox };
+    let expected_icons = native_map::measured_icon_numbers().len();
+    let icons = match known.icons.as_ref().filter(|v| v.len() == expected_icons) {
+        Some(cached) => Some(cached.clone()),
+        None => native_map::icon_numbers(image).ok(),
+    };
+    #[cfg(target_os = "linux")]
+    let (wayland_input, x11_input) = resolve_linux_input_rvas(image, known.wayland_input, known.x11_input);
+    #[cfg(not(target_os = "linux"))]
+    let (wayland_input, x11_input) = (known.wayland_input, known.x11_input);
+    let now = Located { builders, layouts, hitbox, icons, wayland_input, x11_input };
     if now != known {
         log.info(&format!("native page: found its builders and layouts in {} ms", started.elapsed().as_millis()));
         if let Ok(json) = serde_json::to_vec(&now) {
             _ = endcord_common::write_atomic(&cache, &json);
         }
     }
-    Ok(now.builders)
+    Ok(now)
 }
 
 /// Checks the builders and redirects the sidebar's highlight. Err says what is off.
@@ -321,15 +336,15 @@ pub unsafe fn prepare(
     log: &Arc<Log>,
 ) -> Result<(), String> {
     READY.store(false, Ordering::Relaxed);
-    let rvas = locate_builders(image, fingerprint, paths, log)?;
-    match native_map::icon_numbers(image) {
-        Ok(numbers) => native_map::set_icon_numbers(numbers),
-        Err(problem) if fingerprint == native_map::MEASURED_BUILD => {
-            log.warn(&format!("native page: {problem}, so the measured icon numbers are used"));
-            native_map::set_icon_numbers(native_map::measured_icon_numbers());
-        }
-        // Better no icons than ones that may point past the end of Discord's set
-        Err(problem) => log.warn(&format!("native page: {problem}, so it draws no icons")),
+    let located = locate_builders(image, fingerprint, paths, log)?;
+    let rvas = &located.builders;
+    if let Some(numbers) = located.icons {
+        native_map::set_icon_numbers(numbers);
+    } else if fingerprint == native_map::MEASURED_BUILD {
+        log.warn("native page: icon names weren't found, so the measured icon numbers are used");
+        native_map::set_icon_numbers(native_map::measured_icon_numbers());
+    } else {
+        log.warn("native page: icon names weren't found, so it draws no icons");
     }
     let (call_site, mapper) = map.selected_call.ok_or("the sidebar's selection call wasn't found on this build")?;
     let base = live_base.unwrap_or(image.image_base as usize);
@@ -428,7 +443,7 @@ pub unsafe fn prepare(
     #[cfg(target_os = "linux")]
     // SAFETY: `image` is Discord's module at `base`, in init before Discord's main thread runs.
     unsafe {
-        install_linux_input_hooks(image, base, log);
+        install_linux_input_hooks(image, base, located.wayland_input, located.x11_input, log);
     }
     log.info("settings: the in-Discord page is ready");
     Ok(())
@@ -2257,48 +2272,61 @@ fn drain_pending_paste() {
     }
 }
 
+/// `WaylandWindow::handle_input(&self, input: PlatformInput)`: ends with `jmp drop_in_place<PlatformInput>` at +0x49.
+#[cfg(target_os = "linux")]
+const WAYLAND_INPUT_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
+    49 89 F6 49 BF FF FF FF FF FF FF FF 7F \
+    4C 8B 2F 4D 39 7D 10 0F 83 ?? ?? ?? ?? \
+    49 83 BD ?? ?? ?? ?? 00 74 19 4C 89 F7 48 81 C4 F8 01 00 00 5B 41 5C 41 5D 41 5E 41 5F 5D E9 ?? ?? ?? ??";
+/// `X11Window::handle_input(&self, input: PlatformInput)`
+#[cfg(target_os = "linux")]
+const X11_INPUT_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
+    49 89 F6 4C 8B 2F 49 8B 45 10 48 B9 FF FF FF FF FF FF FF 7F \
+    48 39 C8 0F 83 ?? ?? ?? ?? 48 8D 48 01 49 89 4D 10 49 8B 8D ?? ?? ?? ??";
+
+/// Checks cached Wayland/X11 `handle_input` RVAs in place before falling back to a full `.text` scan.
+#[cfg(target_os = "linux")]
+fn resolve_linux_input_rvas(image: &Image<'_>, cached_wl: Option<u32>, cached_x11: Option<u32>) -> (Option<u32>, Option<u32>) {
+    use endcord_sigscan::Pattern;
+    let (Ok(wl_pat), Ok(x11_pat)) = (Pattern::parse(WAYLAND_INPUT_PAT), Pattern::parse(X11_INPUT_PAT)) else {
+        return (None, None);
+    };
+    let wl = cached_wl.filter(|&rva| image.read(rva, wl_pat.len()).is_some_and(|b| wl_pat.matches(b)));
+    let x11 = cached_x11.filter(|&rva| image.read(rva, x11_pat.len()).is_some_and(|b| x11_pat.matches(b)));
+    if wl.is_some() && x11.is_some() {
+        return (wl, x11);
+    }
+    let found = image.find_code_all(&[wl_pat, x11_pat]);
+    let wl = wl.or_else(|| (found[0].len() == 1).then(|| found[0][0]));
+    let x11 = x11.or_else(|| (found[1].len() == 1).then(|| found[1][0]));
+    (wl, x11)
+}
+
 /// Hooks GPUI's Wayland and X11 `handle_input` entry points so typing into the search box or a plugin setting,
 /// and pressing F8 while Hide Endcord is on, work natively on Linux.
 ///
 /// # Safety
 /// `image` must be Discord's module at `base`, called in init before Discord's UI thread runs.
 #[cfg(target_os = "linux")]
-unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
-    use endcord_sigscan::Pattern;
-
+unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, wl_rva: Option<u32>, x11_rva: Option<u32>, log: &Log) {
     if guard::tripped(Feature::Keys) {
         log.warn("settings page: keyboard input hook held back by crash guard");
         return;
     }
 
-    // `WaylandWindow::handle_input(&self, input: PlatformInput)`: ends with `jmp drop_in_place<PlatformInput>` at +0x49.
-    const WAYLAND_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
-        49 89 F6 49 BF FF FF FF FF FF FF FF 7F \
-        4C 8B 2F 4D 39 7D 10 0F 83 ?? ?? ?? ?? \
-        49 83 BD ?? ?? ?? ?? 00 74 19 4C 89 F7 48 81 C4 F8 01 00 00 5B 41 5C 41 5D 41 5E 41 5F 5D E9 ?? ?? ?? ??";
-    // `X11Window::handle_input(&self, input: PlatformInput)`
-    const X11_PAT: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC F8 01 00 00 \
-        49 89 F6 4C 8B 2F 49 8B 45 10 48 B9 FF FF FF FF FF FF FF 7F \
-        48 39 C8 0F 83 ?? ?? ?? ?? 48 8D 48 01 49 89 4D 10 49 8B 8D ?? ?? ?? ??";
-
-    let (Ok(wl_pat), Ok(x11_pat)) = (Pattern::parse(WAYLAND_PAT), Pattern::parse(X11_PAT)) else { return };
-    let found = image.find_code_all(&[wl_pat, x11_pat]);
-    let wayland = &found[0];
-    let x11 = &found[1];
-
-    if wayland.len() == 1
-        && let Some(jmp_bytes) = image.read(wayland[0] + 0x49, 5)
+    if let Some(rva) = wl_rva
+        && let Some(jmp_bytes) = image.read(rva + 0x49, 5)
         && jmp_bytes[0] == 0xE9
     {
         let rel = i32::from_le_bytes([jmp_bytes[1], jmp_bytes[2], jmp_bytes[3], jmp_bytes[4]]);
-        if let Some(drop_rva) = (wayland[0] + 0x49 + 5).checked_add_signed(rel) {
+        if let Some(drop_rva) = (rva + 0x49 + 5).checked_add_signed(rel) {
             PLATFORM_INPUT_DROP.store(base + drop_rva as usize, Ordering::SeqCst);
         }
     }
 
     let mut wl_ok = false;
-    if wayland.len() == 1
-        && let Some(func) = image.function_containing(wayland[0])
+    if let Some(rva) = wl_rva
+        && let Some(func) = image.function_containing(rva)
     {
         let len = (func.end - func.begin) as usize;
         // SAFETY: `base + func.begin` is the live `WaylandWindow::handle_input` function, `len` bytes long, before UI starts.
@@ -2312,8 +2340,8 @@ unsafe fn install_linux_input_hooks(image: &Image<'_>, base: usize, log: &Log) {
         }
     }
     let mut x11_ok = false;
-    if x11.len() == 1
-        && let Some(func) = image.function_containing(x11[0])
+    if let Some(rva) = x11_rva
+        && let Some(func) = image.function_containing(rva)
     {
         let len = (func.end - func.begin) as usize;
         // SAFETY: `base + func.begin` is the live `X11Window::handle_input` function, `len` bytes long, before UI starts.

@@ -66,13 +66,66 @@ pub fn fingerprint(image: &[u8]) -> Option<String> {
     Some(format!("{stamp:08x}-{size:08x}-{checksum:08x}"))
 }
 
-/// [`fingerprint`] for a PE file. ELF and Mach-O have no link time and checksum to read, so they get the start of the
-/// file's SHA-256 instead.
+/// Reads the GNU build ID from a 64-bit little-endian ELF's `PT_NOTE` program headers (`NT_GNU_BUILD_ID = 3`),
+/// avoiding hashing a 400+ MB executable on every start.
+fn elf_build_id(file: &[u8]) -> Option<String> {
+    if file.len() < 64 || !file.starts_with(b"\x7fELF") || file[4] != 2 || file[5] != 1 {
+        return None;
+    }
+    let u16_at = |o: usize| file.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |o: usize| file.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64_at = |o: usize| file.get(o..o + 8).map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+
+    let phoff = usize::try_from(u64_at(32)?).ok()?;
+    let phentsize = usize::from(u16_at(54)?);
+    let phnum = usize::from(u16_at(56)?);
+    if phentsize < 56 || phnum == 0 {
+        return None;
+    }
+    const PT_NOTE: u32 = 4;
+    const NT_GNU_BUILD_ID: u32 = 3;
+    for idx in 0..phnum {
+        let ph = phoff.checked_add(idx.checked_mul(phentsize)?)?;
+        if u32_at(ph)? != PT_NOTE {
+            continue;
+        }
+        let off = usize::try_from(u64_at(ph + 8)?).ok()?;
+        let filesz = usize::try_from(u64_at(ph + 32)?).ok()?;
+        let end = off.checked_add(filesz)?;
+        let mut cur = off;
+        while cur + 12 <= end && cur + 12 <= file.len() {
+            let namesz = u32_at(cur)? as usize;
+            let descsz = u32_at(cur + 4)? as usize;
+            let ntype = u32_at(cur + 8)?;
+            let name_start = cur + 12;
+            let desc_start = name_start.checked_add((namesz + 3) & !3)?;
+            let desc_end = desc_start.checked_add(descsz)?;
+            let next = desc_start.checked_add((descsz + 3) & !3)?;
+            if desc_end > end || desc_end > file.len() {
+                break;
+            }
+            if ntype == NT_GNU_BUILD_ID && file.get(name_start..name_start + namesz) == Some(b"GNU\0") && descsz >= 12 {
+                return Some(hex(&file[desc_start..desc_end.min(desc_start + 12)]));
+            }
+            if next <= cur {
+                break;
+            }
+            cur = next;
+        }
+    }
+    None
+}
+
+/// [`fingerprint`] for a PE file. ELF reads `NT_GNU_BUILD_ID` from `PT_NOTE` (instant); other binaries fall back to
+/// the start of the file's SHA-256.
 pub fn file_fingerprint(file: &[u8]) -> String {
     if file.starts_with(b"MZ")
         && let Some(fingerprint) = fingerprint(file)
     {
         return fingerprint;
+    }
+    if let Some(id) = elf_build_id(file) {
+        return id;
     }
     endcord_common::sha256::hex(file)[..24].to_owned()
 }
