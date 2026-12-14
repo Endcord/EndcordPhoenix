@@ -115,9 +115,8 @@ const CHIP_BUTTON_MIN: f32 = 72.0;
 const GRID_GAP: f32 = 12.0;
 /// How strongly the cards behind an open popup show
 const DIMMED: f32 = 0.35;
-/// The popup's width, and how far under the top of its card's row it starts (under the cards' title line)
-const POPUP_WIDTH: f32 = 440.0;
-const POPUP_TOP: f32 = 44.0;
+/// The popup's width when shown as a centred modal window
+const POPUP_WIDTH: f32 = 560.0;
 /// A drop-down's width at the end of a row, as Endcord's own settings draw it
 const DROPDOWN_WIDTH: f32 = 285.0;
 const COLOR_FIELD_WIDTH: f32 = 200.0;
@@ -137,6 +136,8 @@ struct Look {
     dim: bool,
     /// A fixed width
     width: Option<f32>,
+    /// Reverse paint order (`COLUMN_REVERSE`) so an open floating dropdown paints over later items in this card
+    reverse_paint: bool,
 }
 /// How strongly secondary text (descriptions, notes) shows
 const MUTED: f32 = 0.7;
@@ -565,7 +566,7 @@ unsafe fn draw_page(out: usize, cx: usize) -> Option<usize> {
             }
         }
     }
-    let ui = Ui { b: builders, next: 0, app };
+    let ui = Ui { b: builders, next: 0, app, modal: None };
     // SAFETY: on the UI thread in a render, as the caller promised, and `out` is the view's element slot.
     unsafe { ui.page(&page, out as *mut u8) };
     Some(out)
@@ -683,6 +684,8 @@ struct Ui<'b> {
     next: usize,
     /// Discord's `&mut App`, for the theme, or 0 when it wasn't read
     app: usize,
+    /// Open plugin-settings modal window (built in grid control order, mounted over the whole page)
+    modal: Option<(Element, f32)>,
 }
 
 impl Ui<'_> {
@@ -693,7 +696,11 @@ impl Ui<'_> {
     unsafe fn page(mut self, page: &Page, out: *mut u8) {
         // SAFETY: as the caller promised. Every child pushed was built by this Ui, and the root moves into `out`.
         unsafe {
-            let overlay = page.blocks.iter().any(|block| matches!(block, Block::Search { dropdowns, .. } if dropdowns.iter().any(|d| d.open)));
+            let has_open_dropdown = page.blocks.iter().any(|block| match block {
+                Block::Search { dropdowns, .. } => dropdowns.iter().any(|d| d.open),
+                Block::Section(section) => section.items.iter().any(|item| matches!(item, Item::Dropdown { dropdown, .. } if dropdown.open)),
+                _ => false,
+            });
             // Build top-to-bottom so control indices always match `Page::controls`.
             let mut built = Vec::with_capacity(1 + page.blocks.len());
             built.push(self.header(&page.header));
@@ -706,14 +713,23 @@ impl Ui<'_> {
                 };
                 built.push(element);
             }
+            let modal = self.modal.take();
             let mut root = self.column(PAGE_GAP);
-            if overlay {
-                // Reverse paint order so an open search dropdown paints over the plugin grid below without shifting it.
+            if let Some((_, modal_height)) = &modal {
+                // Ensure the page is tall enough to scroll through the entire modal window without clipping.
+                set(self.style(&mut root), style::PADDING + 16, pixels(*modal_height));
+            }
+            if has_open_dropdown && modal.is_none() {
+                // Reverse paint order so an open floating dropdown paints over later sections/grid without shifting them.
                 set(self.style(&mut root), style::DIRECTION, style::COLUMN_REVERSE);
                 built.reverse();
             }
             for mut child in built {
                 (self.b.push_child)(root.ptr(), child.ptr());
+            }
+            if let Some((mut modal_layer, _)) = modal {
+                // Added last so the modal window and its backdrop always paint on top of the entire page.
+                (self.b.push_child)(root.ptr(), modal_layer.ptr());
             }
             (self.b.div_into_any)(out, root.ptr(), &LOCATION);
         }
@@ -798,25 +814,25 @@ impl Ui<'_> {
     unsafe fn section(&mut self, section: &Section) -> Element {
         // SAFETY: per [`Ui`]; only builder calls.
         unsafe {
+            let reverse_paint = section.items.iter().any(|item| matches!(item, Item::Dropdown { dropdown, .. } if dropdown.open));
             let mut items = Vec::with_capacity(section.items.len());
             for item in &section.items {
                 items.extend(self.item(item));
             }
-            let card = self.card(items, Look { dividers: true, ..Look::default() });
+            let card = self.card(items, Look { dividers: true, reverse_paint, ..Look::default() });
             self.titled(&section.title, card)
         }
     }
 
-    /// Equal-width cards, `columns` to a row, with empty space filling a short last row. An open popup draws in its
-    /// card's row over the rows below, and the cards behind it are dimmed.
+    /// Equal-width cards, `columns` to a row, with empty space filling a short last row. An open popup is built in its
+    /// control order and stored on `self.modal` so [`Ui::page`] mounts it as a centred modal window over the whole page.
     unsafe fn grid(&mut self, grid: &Grid) -> Element {
-        // SAFETY: per [`Ui`]; spacers get `share`, and the rows column its DIRECTION byte and bottom padding (PADDING + 16).
+        // SAFETY: per [`Ui`]; spacers get `share`.
         unsafe {
             let columns = grid.columns.max(1);
             let dim = grid.popup.is_some();
             // Built top to bottom, so the controls are numbered in the page's order
-            let mut built = Vec::new();
-            let mut popup_height = 0.0;
+            let mut rows = self.column(GRID_GAP);
             for (cards, popup) in grid.rows() {
                 let mut row = self.row(GRID_GAP, false);
                 for card in cards {
@@ -830,22 +846,11 @@ impl Ui<'_> {
                     self.push(&mut row, spacer);
                 }
                 if let Some(popup) = popup {
-                    popup_height = estimated_height(popup);
+                    let height = estimated_height(popup);
                     let element = self.popup(popup);
-                    self.push(&mut row, element);
+                    self.modal = Some((element, height));
                 }
-                built.push(self.finish(&mut row));
-            }
-            let mut rows = self.column(GRID_GAP);
-            if dim {
-                // Discord paints children in the order added. Rows go in bottom first and lay out bottom to top, so each
-                // paints over the ones below and the popup covers them. Room under the last row keeps a low popup whole.
-                let style = self.style(&mut rows);
-                set(style, style::DIRECTION, style::COLUMN_REVERSE);
-                set(style, style::PADDING + 16, pixels(popup_height));
-                built.reverse();
-            }
-            for row in built {
+                let row = self.finish(&mut row);
                 self.push(&mut rows, row);
             }
             let rows = self.finish(&mut rows);
@@ -853,16 +858,16 @@ impl Ui<'_> {
         }
     }
 
-    /// A plugin's settings as a panel over the cards, positioned absolutely under the cards' title line, centred, and
-    /// blocking the mouse
+    /// A plugin's settings as a standalone centred modal window over a dark full-page backdrop
     unsafe fn popup(&mut self, popup: &Popup) -> Element {
         // SAFETY: per [`Ui`]. HITBOX_BEHAVIOR is the byte Discord's layers set in what `interactivity_of` returns, checked at
         // HITBOX_SITE on this build. The other writes are fields of rows built here.
         unsafe {
+            let reverse_paint = popup.items.iter().any(|item| matches!(item, Item::Dropdown { dropdown, .. } if dropdown.open));
             let mut head = self.row(12.0, true);
-            let mut titles = self.column(2.0);
+            let mut titles = self.column(3.0);
             share(self.style(&mut titles));
-            self.push(&mut titles, self.text(TEXT_NAME, &popup.title, Tone::Plain));
+            self.push(&mut titles, self.text(TEXT_TITLE, &popup.title, Tone::Plain));
             if !popup.description.is_empty() {
                 self.push(&mut titles, self.text(TEXT_SMALL, &popup.description, Tone::Muted));
             }
@@ -875,25 +880,42 @@ impl Ui<'_> {
             for item in &popup.items {
                 children.extend(self.item(item));
             }
-            let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), ..Look::default() });
+            let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), reverse_paint, ..Look::default() });
 
-            // Block clicks from reaching the cards underneath but let the wheel through, so a panel taller than the
-            // window still scrolls with the page
-            let mut shield = self.row(0.0, false);
-            set(self.style(&mut shield), style::FLEX_SHRINK, some(0.0));
-            *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
-            self.push(&mut shield, card);
-            let shield = self.finish(&mut shield);
+            // Standalone window frame with crisp border over the darkened backdrop
+            let mut window = self.row(0.0, false);
+            let wstyle = self.style(&mut window);
+            set(wstyle, style::FLEX_SHRINK, some(0.0));
+            for corner in 0..4 {
+                set(wstyle, style::CORNER_RADII + corner * 8, pixels(12.0));
+            }
+            for side in 0..4 {
+                set(wstyle, style::BORDER_WIDTHS + side * 8, pixels(1.0));
+            }
+            set(wstyle, style::BORDER_COLOR, 1u32);
+            set(wstyle, style::BORDER_COLOR + 4, [0.0f32, 0.0, 1.0, 0.14]);
+            set(wstyle, style::BACKGROUND, 0u64);
+            set(wstyle, style::BACKGROUND + 8, [0.63f32, 0.08, 0.11, 0.99]);
+            std::ptr::write_bytes(wstyle.add(style::BACKGROUND + 0x18), 0, 0x30);
+            self.push(&mut window, card);
+            let window = self.finish(&mut window);
 
-            let mut layer = self.row(0.0, false);
-            let style = self.style(&mut layer);
+            // Full-page darkened backdrop that blocks clicks to the underlying page while allowing wheel scroll
+            let mut backdrop = self.row(0.0, false);
+            let style = self.style(&mut backdrop);
             set(style, style::POSITION, 1u8);
-            set(style, style::INSET, pixels(POPUP_TOP));
+            set(style, style::INSET, pixels(0.0));
             set(style, style::INSET + 8, pixels(0.0));
+            set(style, style::INSET + 16, pixels(0.0));
             set(style, style::INSET + 24, pixels(0.0));
+            set(style, style::PADDING, pixels(24.0));
             set(style, style::JUSTIFY, style::CENTER);
-            self.push(&mut layer, shield);
-            self.finish(&mut layer)
+            set(style, style::BACKGROUND, 0u64);
+            set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
+            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+            *(self.b.interactivity_of)(backdrop.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
+            self.push(&mut backdrop, window);
+            self.finish(&mut backdrop)
         }
     }
 
@@ -1061,7 +1083,7 @@ impl Ui<'_> {
                     Some(self.finish(&mut column))
                 }
                 Item::Dropdown { label, description, dropdown } => {
-                    // Label and description on the left, the field at the end, and the choices under it when open
+                    // Label and description on the left, the field at the end, and the menu floating over items below when open
                     let mut top = self.row(16.0, true);
                     let style = self.style(&mut top);
                     set(style, style::PADDING, pixels(2.0));
@@ -1077,23 +1099,21 @@ impl Ui<'_> {
                     let field = self.dropdown_field(dropdown);
                     let field = self.fixed(DROPDOWN_WIDTH, field);
                     self.push(&mut top, field);
-                    let top = self.finish(&mut top);
-                    if !dropdown.open {
-                        return Some(top);
+                    if dropdown.open {
+                        let menu = self.dropdown_menu(dropdown);
+                        let mut shield = self.row(0.0, false);
+                        let sstyle = self.style(&mut shield);
+                        set(sstyle, style::POSITION, 1u8);
+                        set(sstyle, style::INSET, pixels(44.0));
+                        set(sstyle, style::INSET + 8, pixels(0.0));
+                        set(sstyle, style::SIZE, pixels(DROPDOWN_WIDTH));
+                        set(sstyle, style::FLEX_SHRINK, some(0.0));
+                        *(self.b.interactivity_of)(shield.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
+                        self.push(&mut shield, menu);
+                        let shield = self.finish(&mut shield);
+                        self.push(&mut top, shield);
                     }
-                    let mut column = self.column(6.0);
-                    self.push(&mut column, top);
-                    let mut under = self.row(16.0, false);
-                    let mut spacer = self.div();
-                    share(self.style(&mut spacer));
-                    let spacer = self.finish(&mut spacer);
-                    self.push(&mut under, spacer);
-                    let menu = self.dropdown_menu(dropdown);
-                    let menu = self.fixed(DROPDOWN_WIDTH, menu);
-                    self.push(&mut under, menu);
-                    let under = self.finish(&mut under);
-                    self.push(&mut column, under);
-                    Some(self.finish(&mut column))
+                    Some(self.finish(&mut top))
                 }
                 Item::Text { label, description, text, placeholder, active, .. } => {
                     // Label and description over the field (its text or a faint placeholder, a caret while typing)
@@ -1355,7 +1375,7 @@ impl Ui<'_> {
             let base = card.ptr();
             *base.add(CARD_PADDED) = 1;
             set(base, style::DISPLAY, 1u8);
-            set(base, style::DIRECTION, 1u8);
+            set(base, style::DIRECTION, if look.reverse_paint { style::COLUMN_REVERSE } else { 1u8 });
             let gap = look.gap.unwrap_or(ITEM_GAP);
             set(base, style::GAP, pixels(gap));
             set(base, style::GAP + 8, pixels(gap));
@@ -1370,15 +1390,22 @@ impl Ui<'_> {
                 set(base, style::SIZE, pixels(width));
                 set(base, style::FLEX_SHRINK, some(0.0));
             }
-            for (index, mut item) in items.into_iter().enumerate() {
+            let mut entries = Vec::with_capacity(if look.dividers { items.len() * 2 } else { items.len() });
+            for (index, item) in items.into_iter().enumerate() {
                 if look.dividers && index > 0 {
                     let mut divider = Buf::<DIVIDER_SIZE>::new();
                     (self.b.divider_new)(divider.ptr());
                     let mut element = Buf::<ANY_SIZE>::new();
                     (self.b.divider_into_any)(element.ptr(), divider.ptr(), &LOCATION);
-                    (self.b.card_push)(card.ptr(), element.ptr());
+                    entries.push(element);
                 }
-                (self.b.card_push)(card.ptr(), item.ptr());
+                entries.push(item);
+            }
+            if look.reverse_paint {
+                entries.reverse();
+            }
+            for mut entry in entries {
+                (self.b.card_push)(card.ptr(), entry.ptr());
             }
             let mut element = Buf::<ANY_SIZE>::new();
             (self.b.card_into_any)(element.ptr(), card.ptr(), &LOCATION);
