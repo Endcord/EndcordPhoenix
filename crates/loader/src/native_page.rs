@@ -752,6 +752,11 @@ fn pixels(value: f32) -> u64 {
     u64::from(value.to_bits()) << 32
 }
 
+/// A fractional length (`relative(value)`) for a `{tag u32, f32}` length (`tag = 2`)
+fn relative(value: f32) -> u64 {
+    2u64 | (u64::from(value.to_bits()) << 32)
+}
+
 /// # Safety
 /// As [`set`].
 unsafe fn pad(style: *mut u8, value: f32) {
@@ -1082,6 +1087,7 @@ impl Ui<'_> {
     unsafe fn dismiss_backdrop(&self, darkened: bool) -> Option<Element> {
         let vtable = BUTTON_VTABLE.get()?;
         // SAFETY: per [`Ui`]; uses the static never-freed `DISMISS_BOX` without consuming a `Page::controls` slot.
+        // The outer div is `absolute inset-0` so the inner `Clickable` fills 100% x 100% and actually receives clicks.
         unsafe {
             let id = "endcord-dismiss";
             let mut label = self.shared_string("Dismiss");
@@ -1089,23 +1095,30 @@ impl Ui<'_> {
             (self.b.clickable_new)(clickable.ptr(), id.as_ptr(), id.len(), label.ptr());
             let div = clickable.ptr().add(CLICKABLE_DIV);
             let style = (self.b.style_of)(div);
-            set(style, style::POSITION, 1u8);
-            set(style, style::INSET, pixels(0.0));
-            set(style, style::INSET + 8, pixels(0.0));
-            set(style, style::INSET + 16, pixels(0.0));
-            set(style, style::INSET + 24, pixels(0.0));
+            set(style, style::DISPLAY, 1u8);
+            set(style, style::SIZE, relative(1.0));
+            set(style, style::SIZE + 8, relative(1.0));
             if darkened {
                 set(style, style::BACKGROUND, 0u64);
                 set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
                 std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
             }
-            *(self.b.interactivity_of)(div).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
             let callback = clickable.ptr().add(CLICKABLE_CALLBACK);
             std::ptr::write_unaligned(callback as *mut usize, (&raw const DISMISS_BOX) as usize);
             std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
-            let mut element = Buf::<ANY_SIZE>::new();
-            (self.b.clickable_into_any)(element.ptr(), clickable.ptr(), &LOCATION);
-            Some(element)
+            let mut click_el = Buf::<ANY_SIZE>::new();
+            (self.b.clickable_into_any)(click_el.ptr(), clickable.ptr(), &LOCATION);
+
+            let mut wrapper = self.row(0.0, false);
+            let wstyle = self.style(&mut wrapper);
+            set(wstyle, style::POSITION, 1u8);
+            set(wstyle, style::INSET, pixels(0.0));
+            set(wstyle, style::INSET + 8, pixels(0.0));
+            set(wstyle, style::INSET + 16, pixels(0.0));
+            set(wstyle, style::INSET + 24, pixels(0.0));
+            *(self.b.interactivity_of)(wrapper.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
+            self.push(&mut wrapper, click_el);
+            Some(self.finish(&mut wrapper))
         }
     }
 
