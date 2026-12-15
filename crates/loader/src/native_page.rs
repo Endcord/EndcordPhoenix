@@ -214,6 +214,9 @@ static BOXES: OnceLock<&'static [RcBox]> = OnceLock::new();
 static CONTROL_IDS: OnceLock<Vec<&'static str>> = OnceLock::new();
 static SWITCH_VTABLE: OnceLock<FnVtable> = OnceLock::new();
 static BUTTON_VTABLE: OnceLock<FnVtable> = OnceLock::new();
+/// Sentinel control index for full-page click-outside dismiss backdrops (outside `0..MAX_CONTROLS`)
+const DISMISS_CONTROL: usize = usize::MAX;
+static DISMISS_BOX: RcBox = RcBox { strong: AtomicUsize::new(1 << 30), weak: AtomicUsize::new(1 << 30), control: DISMISS_CONTROL };
 
 type Div = unsafe extern "C" fn(*mut u8, *const Location) -> *mut u8;
 type Step = unsafe extern "C" fn(*mut u8, *mut u8) -> *mut u8;
@@ -840,7 +843,7 @@ impl Ui<'_> {
     unsafe fn page(mut self, page: &Page, out: *mut u8) {
         // SAFETY: as the caller promised. Every child pushed was built by this Ui, and the root moves into `out`.
         unsafe {
-            let has_open_dropdown = page.blocks.iter().any(|block| match block {
+            let open_dropdown_block = page.blocks.iter().position(|block| match block {
                 Block::Search { dropdowns, .. } => dropdowns.iter().any(|d| d.open),
                 Block::Section(section) => section.items.iter().any(|item| matches!(item, Item::Dropdown { dropdown, .. } if dropdown.open)),
                 _ => false,
@@ -863,10 +866,17 @@ impl Ui<'_> {
                 // Ensure the page is tall enough to scroll through the entire modal window without clipping.
                 set(self.style(&mut root), style::PADDING + 16, pixels(*modal_height));
             }
-            if has_open_dropdown && modal.is_none() {
+            if let Some(block_index) = open_dropdown_block
+                && modal.is_none()
+            {
                 // Reverse paint order so an open floating dropdown paints over later sections/grid without shifting them.
+                // Mount a transparent click-outside dismiss layer right before the open dropdown's block.
                 set(self.style(&mut root), style::DIRECTION, style::COLUMN_REVERSE);
                 built.reverse();
+                let insert_at = built.len().saturating_sub(block_index + 2);
+                if let Some(dismiss) = self.dismiss_backdrop(false) {
+                    built.insert(insert_at, dismiss);
+                }
             }
             for mut child in built {
                 (self.b.push_child)(root.ptr(), child.ptr());
@@ -977,7 +987,7 @@ impl Ui<'_> {
             let dim = grid.popup.is_some();
             // Built top to bottom, so the controls are numbered in the page's order
             let mut rows = self.column(GRID_GAP);
-            for (cards, popup) in grid.rows() {
+            for (row_index, (cards, popup)) in grid.rows().into_iter().enumerate() {
                 let mut row = self.row(GRID_GAP, false);
                 for card in cards {
                     let element = self.grid_card(card, dim);
@@ -991,7 +1001,7 @@ impl Ui<'_> {
                 }
                 if let Some(popup) = popup {
                     let height = estimated_height(popup);
-                    let element = self.popup(popup);
+                    let element = self.popup(popup, row_index);
                     self.modal = Some((element, height));
                 }
                 let row = self.finish(&mut row);
@@ -1002,10 +1012,11 @@ impl Ui<'_> {
         }
     }
 
-    /// A plugin's settings as a standalone centred modal window over a dark full-page backdrop
-    unsafe fn popup(&mut self, popup: &Popup) -> Element {
+    /// A plugin's settings as a standalone centred modal window over a dark full-page click-to-dismiss backdrop,
+    /// positioned vertically near `row_index` so opening a plugin further down the list doesn't force scrolling back up.
+    unsafe fn popup(&mut self, popup: &Popup, row_index: usize) -> Element {
         // SAFETY: per [`Ui`]. HITBOX_BEHAVIOR is the byte Discord's layers set in what `interactivity_of` returns, checked at
-        // HITBOX_SITE on this build. The other writes are fields of rows built here.
+        // HITBOX_SITE on this build. The other writes are fields of rows/columns built here.
         unsafe {
             let reverse_paint = popup.items.iter().any(|item| matches!(item, Item::Dropdown { dropdown, .. } if dropdown.open));
             let mut head = self.row(12.0, true);
@@ -1026,7 +1037,8 @@ impl Ui<'_> {
             }
             let card = self.card(children, Look { dividers: true, width: Some(POPUP_WIDTH), reverse_paint, ..Look::default() });
 
-            // Standalone window frame with crisp border over the darkened backdrop
+            // Standalone window frame with crisp border over the darkened backdrop; blocks clicks from falling through
+            // to the dismiss backdrop underneath.
             let mut window = self.row(0.0, false);
             let wstyle = self.style(&mut window);
             set(wstyle, style::FLEX_SHRINK, some(0.0));
@@ -1041,27 +1053,59 @@ impl Ui<'_> {
             set(wstyle, style::BACKGROUND, 0u64);
             set(wstyle, style::BACKGROUND + 8, [0.63f32, 0.08, 0.11, 0.99]);
             std::ptr::write_bytes(wstyle.add(style::BACKGROUND + 0x18), 0, 0x30);
+            *(self.b.interactivity_of)(window.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
             self.push(&mut window, card);
             let window = self.finish(&mut window);
 
-            // Full-page darkened backdrop that blocks clicks to the underlying page while allowing wheel scroll.
-            // Column layout with `ALIGN_ITEMS = CENTER` centres the modal horizontally while keeping its natural height.
-            let mut backdrop = self.column(0.0);
-            let style = self.style(&mut backdrop);
+            // Full-page overlay: sibling click-to-dismiss backdrop behind the centred modal window.
+            // Top padding aligns the modal vertically with the plugin row that opened it.
+            let top_pad = 64.0 + row_index as f32 * 116.0;
+            let mut overlay = self.column(0.0);
+            let style = self.style(&mut overlay);
             set(style, style::POSITION, 1u8);
             set(style, style::INSET, pixels(0.0));
             set(style, style::INSET + 8, pixels(0.0));
             set(style, style::INSET + 16, pixels(0.0));
             set(style, style::INSET + 24, pixels(0.0));
-            set(style, style::PADDING, pixels(36.0));
+            set(style, style::PADDING, pixels(top_pad));
             set(style, style::PADDING + 16, pixels(36.0));
             set(style, style::ALIGN_ITEMS, style::CENTER);
-            set(style, style::BACKGROUND, 0u64);
-            set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
-            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
-            *(self.b.interactivity_of)(backdrop.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
-            self.push(&mut backdrop, window);
-            self.finish(&mut backdrop)
+            if let Some(backdrop) = self.dismiss_backdrop(true) {
+                self.push(&mut overlay, backdrop);
+            }
+            self.push(&mut overlay, window);
+            self.finish(&mut overlay)
+        }
+    }
+
+    /// Full-page absolute clickable layer that dismisses open modals and dropdowns when clicked outside.
+    unsafe fn dismiss_backdrop(&self, darkened: bool) -> Option<Element> {
+        let vtable = BUTTON_VTABLE.get()?;
+        // SAFETY: per [`Ui`]; uses the static never-freed `DISMISS_BOX` without consuming a `Page::controls` slot.
+        unsafe {
+            let id = "endcord-dismiss";
+            let mut label = self.shared_string("Dismiss");
+            let mut clickable = Buf::<CLICKABLE_SIZE>::new();
+            (self.b.clickable_new)(clickable.ptr(), id.as_ptr(), id.len(), label.ptr());
+            let div = clickable.ptr().add(CLICKABLE_DIV);
+            let style = (self.b.style_of)(div);
+            set(style, style::POSITION, 1u8);
+            set(style, style::INSET, pixels(0.0));
+            set(style, style::INSET + 8, pixels(0.0));
+            set(style, style::INSET + 16, pixels(0.0));
+            set(style, style::INSET + 24, pixels(0.0));
+            if darkened {
+                set(style, style::BACKGROUND, 0u64);
+                set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
+                std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+            }
+            *(self.b.interactivity_of)(div).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
+            let callback = clickable.ptr().add(CLICKABLE_CALLBACK);
+            std::ptr::write_unaligned(callback as *mut usize, (&raw const DISMISS_BOX) as usize);
+            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.clickable_into_any)(element.ptr(), clickable.ptr(), &LOCATION);
+            Some(element)
         }
     }
 
@@ -1289,12 +1333,12 @@ impl Ui<'_> {
                     Some(self.finish(&mut column))
                 }
                 Item::Note(text) => {
-                    let mut row = self.row(0.0, true);
-                    let style = self.style(&mut row);
+                    let mut column = self.column(0.0);
+                    let style = self.style(&mut column);
                     set(style, style::PADDING, pixels(2.0));
                     set(style, style::PADDING + 16, pixels(2.0));
-                    self.push(&mut row, self.text(TEXT_SMALL, text, Tone::Muted));
-                    Some(self.finish(&mut row))
+                    self.push(&mut column, self.text(TEXT_SMALL, text, Tone::Muted));
+                    Some(self.finish(&mut column))
                 }
             }
         }
@@ -2354,6 +2398,29 @@ unsafe fn paint_square(style: *mut u8, rgb: Option<u32>, size: f32, picked: bool
 
 /// Carries out a control and asks the settings view to draw again
 fn run(control: usize, on: bool, app: usize) {
+    if control == DISMISS_CONTROL {
+        _ = std::panic::catch_unwind(|| {
+            let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            view.dropdown = None;
+            view.picker = None;
+            view.settings = None;
+            view.finding = false;
+            view.find.clear();
+            view.editing = None;
+            view.searching = false;
+            SEARCHING.store(false, Ordering::Relaxed);
+            DROPPING.store(false, Ordering::Relaxed);
+        });
+        invalidate();
+        if let Some(builders) = BUILDERS.get()
+            && ENTITY_SEEN.load(Ordering::Relaxed)
+            && app != 0
+        {
+            // SAFETY: `app` is the `&mut App` Discord handed the callback, on its UI thread.
+            unsafe { (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed)) };
+        }
+        return;
+    }
     let result = std::panic::catch_unwind(|| {
         let paths = PATHS.get()?;
         let action = control_action(control)?;
