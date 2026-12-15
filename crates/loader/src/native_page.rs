@@ -2,7 +2,7 @@
 //! build `native_map` was measured on, after every builder checks out, and off with `ENDCORD_NATIVE_PAGE=0`. Elsewhere
 //! the rows open Endcord's folder.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -214,9 +214,12 @@ static BOXES: OnceLock<&'static [RcBox]> = OnceLock::new();
 static CONTROL_IDS: OnceLock<Vec<&'static str>> = OnceLock::new();
 static SWITCH_VTABLE: OnceLock<FnVtable> = OnceLock::new();
 static BUTTON_VTABLE: OnceLock<FnVtable> = OnceLock::new();
-/// Sentinel control index for full-page click-outside dismiss backdrops (outside `0..MAX_CONTROLS`)
-const DISMISS_CONTROL: usize = usize::MAX;
-static DISMISS_BOX: RcBox = RcBox { strong: AtomicUsize::new(1 << 48), weak: AtomicUsize::new(1 << 48), control: DISMISS_CONTROL };
+/// Sentinel control index for inside-overlay Clickables that absorb clicks so window-level outside-click dismiss
+/// knows the click landed inside a modal or dropdown menu (outside `0..MAX_CONTROLS`).
+const KEEP_OPEN_CONTROL: usize = usize::MAX;
+static KEEP_OPEN_BOX: RcBox = RcBox { strong: AtomicUsize::new(1 << 48), weak: AtomicUsize::new(1 << 48), control: KEEP_OPEN_CONTROL };
+/// Incremented synchronously whenever any Endcord switch, button, or inside-overlay surface handles a click.
+static CONTROL_CLICKS: AtomicU64 = AtomicU64::new(0);
 
 type Div = unsafe extern "C" fn(*mut u8, *const Location) -> *mut u8;
 type Step = unsafe extern "C" fn(*mut u8, *mut u8) -> *mut u8;
@@ -843,7 +846,7 @@ impl Ui<'_> {
     unsafe fn page(mut self, page: &Page, out: *mut u8) {
         // SAFETY: as the caller promised. Every child pushed was built by this Ui, and the root moves into `out`.
         unsafe {
-            let open_dropdown_block = page.blocks.iter().position(|block| match block {
+            let has_open_dropdown = page.blocks.iter().any(|block| match block {
                 Block::Search { dropdowns, .. } => dropdowns.iter().any(|d| d.open),
                 Block::Section(section) => section.items.iter().any(|item| matches!(item, Item::Dropdown { dropdown, .. } if dropdown.open)),
                 _ => false,
@@ -866,17 +869,10 @@ impl Ui<'_> {
                 // Ensure the page is tall enough to scroll through the entire modal window without clipping.
                 set(self.style(&mut root), style::PADDING + 16, pixels(*modal_height));
             }
-            if let Some(block_index) = open_dropdown_block
-                && modal.is_none()
-            {
+            if has_open_dropdown && modal.is_none() {
                 // Reverse paint order so an open floating dropdown paints over later sections/grid without shifting them.
-                // Mount a transparent click-outside dismiss layer right before the open dropdown's block.
                 set(self.style(&mut root), style::DIRECTION, style::COLUMN_REVERSE);
                 built.reverse();
-                let insert_at = built.len().saturating_sub(block_index + 2);
-                if let Some(dismiss) = self.dismiss_backdrop(false) {
-                    built.insert(insert_at, dismiss);
-                }
             }
             for mut child in built {
                 (self.b.push_child)(root.ptr(), child.ptr());
@@ -1057,7 +1053,11 @@ impl Ui<'_> {
             self.push(&mut window, card);
             let window = self.finish(&mut window);
 
-            // Full-page overlay: sibling click-to-dismiss backdrop behind the centred modal window.
+            // Wrap the modal window in a `KEEP_OPEN_BOX` Clickable so clicking non-interactive text/padding inside
+            // the modal registers as an inside click and doesn't trigger window-level outside-click dismiss.
+            let window = self.keep_open_clickable("endcord-modal-keep", window);
+
+            // Full-page darkened backdrop that blocks clicks to the underlying page while allowing wheel scroll.
             // Top padding aligns the modal vertically with the plugin row that opened it.
             let top_pad = 64.0 + row_index as f32 * 116.0;
             let mut overlay = self.column(0.0);
@@ -1070,52 +1070,35 @@ impl Ui<'_> {
             set(style, style::PADDING, pixels(top_pad));
             set(style, style::PADDING + 16, pixels(36.0));
             set(style, style::ALIGN_ITEMS, style::CENTER);
-            if let Some(backdrop) = self.dismiss_backdrop(true) {
-                self.push(&mut overlay, backdrop);
-            }
+            set(style, style::BACKGROUND, 0u64);
+            set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
+            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+            *(self.b.interactivity_of)(overlay.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
             self.push(&mut overlay, window);
             self.finish(&mut overlay)
         }
     }
 
-    /// Full-page absolute clickable layer that dismisses open modals and dropdowns when clicked outside.
-    unsafe fn dismiss_backdrop(&self, darkened: bool) -> Option<Element> {
-        let vtable = BUTTON_VTABLE.get()?;
-        // SAFETY: per [`Ui`]; uses the static never-freed `DISMISS_BOX` without consuming a `Page::controls` slot.
-        // The outer div is `absolute inset-0` so the inner `Clickable` fills 100% x 100% and actually receives clicks.
+    /// Wraps `child` in a bare `Clickable` wired to `KEEP_OPEN_BOX` so clicks on non-interactive space inside a modal
+    /// or dropdown menu increment `CONTROL_CLICKS` and aren't mistaken for an outside click.
+    unsafe fn keep_open_clickable(&self, id: &'static str, mut child: Element) -> Element {
+        let Some(vtable) = BUTTON_VTABLE.get() else { return child };
+        // SAFETY: per [`Ui`]; uses the static never-freed `KEEP_OPEN_BOX` without consuming a `Page::controls` slot.
         unsafe {
-            let id = "endcord-dismiss";
-            let mut label = self.shared_string("Dismiss");
+            let mut label = self.shared_string("");
             let mut clickable = Buf::<CLICKABLE_SIZE>::new();
             (self.b.clickable_new)(clickable.ptr(), id.as_ptr(), id.len(), label.ptr());
             let div = clickable.ptr().add(CLICKABLE_DIV);
             let style = (self.b.style_of)(div);
             set(style, style::DISPLAY, 1u8);
-            // Explicit pixel bounds prevent an empty `Clickable` wrapper from collapsing to 0x0 under `absolute inset-0`.
-            set(style, style::SIZE, pixels(4000.0));
-            set(style, style::SIZE + 8, pixels(12000.0));
             set(style, style::FLEX_SHRINK, some(0.0));
-            if darkened {
-                set(style, style::BACKGROUND, 0u64);
-                set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
-                std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
-            }
+            (self.b.push_child)(div, child.ptr());
             let callback = clickable.ptr().add(CLICKABLE_CALLBACK);
-            std::ptr::write_unaligned(callback as *mut usize, (&raw const DISMISS_BOX) as usize);
+            std::ptr::write_unaligned(callback as *mut usize, (&raw const KEEP_OPEN_BOX) as usize);
             std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
-            let mut click_el = Buf::<ANY_SIZE>::new();
-            (self.b.clickable_into_any)(click_el.ptr(), clickable.ptr(), &LOCATION);
-
-            let mut wrapper = self.row(0.0, false);
-            let wstyle = self.style(&mut wrapper);
-            set(wstyle, style::POSITION, 1u8);
-            set(wstyle, style::INSET, pixels(0.0));
-            set(wstyle, style::INSET + 8, pixels(0.0));
-            set(wstyle, style::INSET + 16, pixels(0.0));
-            set(wstyle, style::INSET + 24, pixels(0.0));
-            *(self.b.interactivity_of)(wrapper.ptr()).add(HITBOX_BEHAVIOR) = BLOCK_MOUSE_EXCEPT_SCROLL;
-            self.push(&mut wrapper, click_el);
-            Some(self.finish(&mut wrapper))
+            let mut element = Buf::<ANY_SIZE>::new();
+            (self.b.clickable_into_any)(element.ptr(), clickable.ptr(), &LOCATION);
+            element
         }
     }
 
@@ -2408,27 +2391,8 @@ unsafe fn paint_square(style: *mut u8, rgb: Option<u32>, size: f32, picked: bool
 
 /// Carries out a control and asks the settings view to draw again
 fn run(control: usize, on: bool, app: usize) {
-    if control == DISMISS_CONTROL {
-        _ = std::panic::catch_unwind(|| {
-            let mut view = VIEW.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            view.dropdown = None;
-            view.picker = None;
-            view.settings = None;
-            view.finding = false;
-            view.find.clear();
-            view.editing = None;
-            view.searching = false;
-            SEARCHING.store(false, Ordering::Relaxed);
-            DROPPING.store(false, Ordering::Relaxed);
-        });
-        invalidate();
-        if let Some(builders) = BUILDERS.get()
-            && ENTITY_SEEN.load(Ordering::Relaxed)
-            && app != 0
-        {
-            // SAFETY: `app` is the `&mut App` Discord handed the callback, on its UI thread.
-            unsafe { (builders.app_notify)(app as *mut u8, ENTITY_INDEX.load(Ordering::Relaxed), ENTITY_VERSION.load(Ordering::Relaxed)) };
-        }
+    CONTROL_CLICKS.fetch_add(1, Ordering::Relaxed);
+    if control == KEEP_OPEN_CONTROL {
         return;
     }
     let result = std::panic::catch_unwind(|| {
@@ -2762,15 +2726,45 @@ unsafe fn read_gpui_string(addr: usize) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn dismiss_open_overlays() -> bool {
+    let changed = {
+        let Some(mut view) = take(&VIEW) else { return false };
+        if view.dropdown.is_some() {
+            view.dropdown = None;
+            view.finding = false;
+            view.find.clear();
+            SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
+            true
+        } else if view.settings.is_some() {
+            view.settings = None;
+            view.picker = None;
+            view.editing = None;
+            SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
+            DROPPING.store(false, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        invalidate();
+        redraw_outside_a_frame();
+    }
+    changed
+}
+
+#[cfg(target_os = "linux")]
 unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
     type HandleInput = unsafe extern "C" fn(*mut u8, *mut u8);
     type DropInput = unsafe extern "C" fn(*mut u8);
 
     drain_pending_paste();
     let mut consume = false;
+    let mut is_mouse_up = false;
     if !input.is_null() && crate::settings::readable(input as usize, 0x40) {
         // SAFETY: `input` is a live `gpui::PlatformInput` (0x48 bytes), readable check passed.
         let tag = unsafe { std::ptr::read_unaligned(input as *const u32) };
+        is_mouse_up = tag == 11;
         // `PlatformInput::MouseDown` has discriminant 10 (0xa): end typing/search without consuming the click.
         if tag == 10 && SEARCHING.load(Ordering::Relaxed) {
             _ = std::panic::catch_unwind(|| type_key(Key::Done));
@@ -2814,6 +2808,9 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
                     }
                     return true;
                 }
+                if key == "escape" && !control && !alt && !shift && !platform && dismiss_open_overlays() {
+                    return true;
+                }
                 if key == "f8" && !control && !alt && !shift && !platform && crate::settings::hide_endcord_on() {
                     crate::settings::toggle_hidden();
                     return true;
@@ -2837,12 +2834,18 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
             return;
         }
     }
+    let clicks_before = if is_mouse_up { CONTROL_CLICKS.load(Ordering::Relaxed) } else { 0 };
     if orig != 0 {
         // SAFETY: `orig` is the trampoline for the hooked `handle_input`.
         unsafe {
             let original: HandleInput = std::mem::transmute(orig);
             original(window, input);
         }
+    }
+    // Any MouseUp in the Discord window that wasn't handled by an Endcord control or inside-overlay surface closes the
+    // open dropdown or plugin modal (works even in the black margins outside the settings column).
+    if is_mouse_up && CONTROL_CLICKS.load(Ordering::Relaxed) == clicks_before {
+        _ = std::panic::catch_unwind(dismiss_open_overlays);
     }
 }
 
