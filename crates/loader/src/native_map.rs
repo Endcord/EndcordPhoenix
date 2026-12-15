@@ -14,7 +14,7 @@ use crate::shape;
 #[cfg(windows)]
 pub const MEASURED_BUILD: &str = "407236a9-1e8a2000-1e866d4d";
 #[cfg(not(windows))]
-pub const MEASURED_BUILD: &str = "f9aa7001f3c173f87c994f3e";
+pub const MEASURED_BUILD: &str = "2be0f5f6e0b5bd08830840ff";
 
 /// How a builder is found on a build where it moved
 #[derive(Debug, Clone, Copy)]
@@ -97,20 +97,20 @@ pub const BUILDERS: &[Builder] = &[
 #[cfg(not(windows))]
 #[rustfmt::skip]
 pub const BUILDERS: &[Builder] = &[
-    Builder { name: "div", rva: 0x15aaf7b0, len: 364, hash: 0xe1b453da3d1606d1, deep: 0x0, find: Find::Start("41 56 53 48 81 EC 18 05 00 00 48 89 FB 66 66 66 64 48 8B 04 25 00 00 00 00") },
+    Builder { name: "div", rva: 0x1602fcb0, len: 364, hash: 0x70ecb110dc4307be, deep: 0x0, find: Find::Start("41 56 53 48 81 EC 18 05 00 00 48 89 FB 66 66 66 64 48 8B 04 25 00 00 00 00") },
     Builder { name: "flex", rva: 0x15af46c0, len: 122, hash: 0x5525a8307a686d59, deep: 0x0, find: Find::Start("41 56 53 50 48 89 F3 49 89 FE 48 8B 06 48 85 C0 74 06 80 78 10 00 74 2E 48 8B 43 08 48 8B 80 48 04 00 00 C6 80 77 02 00 00 01") },
     Builder { name: "flex_col", rva: 0x15af49e0, len: 122, hash: 0xee92ee483ccb230e, deep: 0x0, find: Find::Start("41 56 53 50 48 89 F3 49 89 FE 48 8B 06 48 85 C0 74 06 80 78 10 00 74 2E 48 8B 43 08 48 8B 80 48 04 00 00 C6 80 78 02 00 00 01") },
     Builder { name: "gap", rva: 0x148474e0, len: 106, hash: 0x4f5be5e9372bca4d, deep: 0x82a106cc6e38f6ea, find: Find::Start("41 56 53 50 F3 0F 11 44 24 04 48 89 F3 49 89 FE 48 89 F7 FF 15 ?? ?? ?? ?? 66 0F 6E 44 24 04 66 0F 7E C1 48 C1 E1 20 48 89 88 B8 01 00 00 48 89 88 C0 01 00 00") },
     Builder { name: "push_child", rva: 0x159650f0, len: 10, hash: 0x9803594e12a9a443, deep: 0x252ef6ff0223e5d8, find: Find::Start("48 83 C7 40 FF 25 ?? ?? ?? ??") },
-    Builder { name: "div_into_any", rva: 0x158abd30, len: 451, hash: 0x74c78eac3d710244, deep: 0x0, find: Find::Start("55 41 57 41 56 53 48 81 EC 38 01 00 00 49 89 F7 49 89 FE") },
+    Builder { name: "div_into_any", rva: 0x15e13490, len: 451, hash: 0x52c11a0b87405e13, deep: 0x0, find: Find::Start("55 41 57 41 56 53 48 81 EC 38 01 00 00 49 89 F7 49 89 FE") },
     Builder { name: "shared_string", rva: 0x15af8816, len: 121, hash: 0x1dbac1d0670899a8, deep: 0x0, find: Find::Start("41 57 41 56 41 55 41 54 53 48 83 EC 20 49 89 D6 49 89 F7 48 89 FB 4C 8D 64 24 08 4C 89 E7 FF 15 ?? ?? ?? ?? 41 80 3C 24 FF") },
     Builder { name: "text_new", rva: 0x146aeeb0, len: 373, hash: 0xbd296e605d2a09ef, deep: 0x0, find: Find::Start("55 41 57 41 56 53 48 81 EC C8 02 00 00 48 89 CB 49 89 D7") },
     Builder { name: "text_into_any", rva: 0x14b5bca0, len: 143, hash: 0x3f3c3480e0cfb215, deep: 0x0, find: Find::Start("53 48 81 EC 90 06 00 00 48 89 FB 48 8D 7C 24 18") },
-    Builder { name: "switch_new", rva: 0x11c0402e, len: 390, hash: 0xed5704995aa4a805, deep: 0x0, find: Find::Start("55 41 56 53 48 81 EC 00 04 00 00 89 CD 48 89 FB") },
-    Builder { name: "switch_label", rva: 0x13cb00f0, len: 227, hash: 0x9f55814f313733c5, deep: 0x0, find: Find::Start("41 57 41 56 41 55 41 54 53 49 89 D4 48 89 F3 49 89 FE 4C 8D AE 98 00 00 00") },
-    Builder { name: "switch_description", rva: 0x11c2ea81, len: 213, hash: 0x0446dcdeb76cc297, deep: 0x0, find: Find::CallIn("BA E8 01 00 00 48 89 DF 48 89 EE 41 FF D5 4C 89 FF 48 89 DE 4C 89 F2 FF 15 ?? ?? ?? ??", 23) },
-    Builder { name: "switch_into_any", rva: 0x145704a0, len: 143, hash: 0x578a6e4c8de28fa1, deep: 0x0, find: Find::Start("53 48 81 EC C0 05 00 00 48 89 FB 48 8D 7C 24 18") },
-    Builder { name: "app_notify", rva: 0x15a40160, len: 1597, hash: 0xdc7e5632a5df176a, deep: 0x0, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D1") },
+    Builder { name: "switch_new", rva: 0x12114591, len: 400, hash: 0xbe94bb9ec91c36c6, deep: 0x0, find: Find::Start("55 41 56 53 48 81 EC 10 04 00 00 89 CD 48 89 FB") },
+    Builder { name: "switch_label", rva: 0x140e5180, len: 227, hash: 0x47c7c8c15696c3ed, deep: 0x0, find: Find::Start("41 57 41 56 41 55 41 54 53 49 89 D4 48 89 F3 49 89 FE 4C 8D AE 98 00 00 00") },
+    Builder { name: "switch_description", rva: 0x120d4bab, len: 213, hash: 0x7a613de3a952129f, deep: 0x0, find: Find::CallIn("BA F0 01 00 00 48 89 DF 48 89 EE 41 FF D5 4C 89 FF 48 89 DE 4C 89 F2 FF 15 ?? ?? ?? ??", 23) },
+    Builder { name: "switch_into_any", rva: 0x14a42c80, len: 140, hash: 0x3d2c90e07584fde3, deep: 0x0, find: Find::Start("53 48 81 EC C0 05 00 00 48 89 FB 48 8D 7C 24 10 BA 60 02 00 00") },
+    Builder { name: "app_notify", rva: 0x15fb87a0, len: 1597, hash: 0x6de3d25602dc9d42, deep: 0x0, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D1") },
     Builder { name: "style_of", rva: 0x15ad5310, len: 52, hash: 0xef0da6033dbaa43b, deep: 0x0, find: Find::Start("48 8B 07 48 85 C0 74 06 80 78 10 00 74 0C 48 8B 47 08") },
     Builder { name: "card_new", rva: 0x1417c040, len: 147, hash: 0x9e9cc49747342a19, deep: 0x0, find: Find::Start("53 48 81 EC A0 02 00 00 48 89 FB 48 C7 44 24 08 00 00 00 00") },
     Builder { name: "card_push", rva: 0x11cd0605, len: 39, hash: 0x5c8a1613a0092867, deep: 0x0, find: Find::Start("48 83 EC 28 48 81 C7 80 02 00 00 0F 10 06 0F 10 4E 10") },
@@ -120,10 +120,10 @@ pub const BUILDERS: &[Builder] = &[
     Builder { name: "button_new", rva: 0x13c30540, len: 415, hash: 0xd67b9f33a56aa089, deep: 0x0, find: Find::Start("48 89 F8 48 8B 4A 10 48 89 4C 24 F8 0F 10 02 0F 11 44 24 E8 48 8B 4E 10 48 89 4F 18 0F 10 06 0F 11 47 08 C7 87 42 02 00 00 00 00 00 00") },
     Builder { name: "button_prepare", rva: 0x13c43f00, len: 294, hash: 0x74e8fefa29f5b9c1, deep: 0x0, find: Find::Start("41 57 41 56 41 55 41 54 53 48 83 EC 40 49 89 CE 49 89 D4 48 89 F3 49 89 FF 0F 57 C0 0F 29 04 24") },
     Builder { name: "button_into_any", rva: 0x145693e0, len: 143, hash: 0x7a26f85d91e7c16b, deep: 0x0, find: Find::Start("53 48 81 EC 30 06 00 00 48 89 FB 48 8D 7C 24 18") },
-    Builder { name: "clickable_new", rva: 0x1241f6be, len: 932, hash: 0x426a34b5f043a378, deep: 0x0, find: Find::Start("41 57 41 56 53 48 81 EC 70 01 00 00 48 89 CB 49 89 FE C6 44 24 38 18") },
-    Builder { name: "clickable_into_any", rva: 0x14b43f60, len: 140, hash: 0x1d2875e771148900, deep: 0x0, find: Find::Start("53 48 81 EC F0 05 00 00 48 89 FB 48 8D BC 24 30 03 00 00") },
+    Builder { name: "clickable_new", rva: 0x127873e6, len: 939, hash: 0x1267ee06b45853ce, deep: 0x0, find: Find::Start("41 57 41 56 53 48 81 EC 70 01 00 00 48 89 CB 49 89 FE C6 44 24 38 18") },
+    Builder { name: "clickable_into_any", rva: 0x1502fa90, len: 143, hash: 0xdd052a2b77a911c9, deep: 0x0, find: Find::Start("53 48 81 EC 40 06 00 00 48 89 FB 48 8D BC 24 38 03 00 00 BA D8 02 00 00") },
     Builder { name: "icon_into_any", rva: 0x14516bb0, len: 165, hash: 0xdfc10df9b2157c74, deep: 0x0, find: Find::Start("53 48 81 EC A0 03 00 00 48 89 FB 0F 10 06 0F 10 4E 10 0F 10 56 20 0F 10 5E 30 0F 11 9C 24 60 03 00 00 0F 11 94 24 50 03 00 00 0F 11 8C 24 40 03 00 00 0F 11 84 24 30 03 00 00 C7 84 24 80 03 00 00 00 00 00 00 48 C7 44 24 10 02 00 00 00 0F 57 C0 0F 11 84 24 88 03 00 00 48 C7 04 24 00 00 00 00 C6 84 24 98 03 00 00 00 48 C7 84 24 90 02 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 70 03 00 00 48 C7 84 24 78 03 00 00 1B 00 00 00") },
-    Builder { name: "theme_of", rva: 0x149ed650, len: 325, hash: 0x77286a46a7caff2b, deep: 0x0, find: Find::Start("41 57 41 56 53 48 83 EC 60 48 89 FB FF 15 ?? ?? ?? ?? 48 85 C0") },
+    Builder { name: "theme_of", rva: 0x14ed4340, len: 325, hash: 0x53e25f76800a6f52, deep: 0x0, find: Find::Start("41 57 41 56 53 48 83 EC 60 48 89 FB FF 15 ?? ?? ?? ?? 48 85 C0") },
     Builder { name: "interactivity_of", rva: 0x15ad6990, len: 45, hash: 0x8826dcded7c05c75, deep: 0x0, find: Find::Start("48 8B 07 48 85 C0 74 06 80 78 10 00 74 05 48 8B 47 08") },
 ];
 
@@ -165,13 +165,19 @@ pub const ANY_SIZE: usize = 0x20;
 pub const TEXT_SIZE: usize = 0x310;
 #[cfg(not(windows))]
 pub const TEXT_SIZE: usize = 0x328;
+#[cfg(windows)]
 pub const SWITCH_SIZE: usize = 0x258;
+#[cfg(not(windows))]
+pub const SWITCH_SIZE: usize = 0x260;
 /// The inner `Field` inside a Phoenix 2.0 `Switch` that `switch_label` and `switch_description` rewrite
 #[cfg(not(windows))]
-pub const SWITCH_FIELD_SIZE: usize = 0x1e8;
+pub const SWITCH_FIELD_SIZE: usize = 0x1f0;
 pub const SHARED_STRING_SIZE: usize = 0x18;
 /// Where a Switch keeps its change callback (an `Rc<dyn Fn>`: pointer, vtable)
+#[cfg(windows)]
 pub const SWITCH_CALLBACK: usize = 0x240;
+#[cfg(not(windows))]
+pub const SWITCH_CALLBACK: usize = 0x248;
 
 pub const CARD_SIZE: usize = 0x2a0;
 pub const DIVIDER_SIZE: usize = 0x290;
@@ -205,11 +211,20 @@ pub const TEXT_COLOR_MODE: usize = 0x2d8;
 #[cfg(not(windows))]
 pub const TEXT_COLOR_INHERIT: u32 = 9;
 
+#[cfg(windows)]
 pub const CLICKABLE_SIZE: usize = 0x290;
+#[cfg(not(windows))]
+pub const CLICKABLE_SIZE: usize = 0x2d8;
 /// The Clickable's own Div: children go in it, and its style is the clickable area's
+#[cfg(windows)]
 pub const CLICKABLE_DIV: usize = 0x188;
+#[cfg(not(windows))]
+pub const CLICKABLE_DIV: usize = 0x1d0;
 /// `Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`, called like a Button's
+#[cfg(windows)]
 pub const CLICKABLE_CALLBACK: usize = 0x220;
+#[cfg(not(windows))]
+pub const CLICKABLE_CALLBACK: usize = 0x268;
 
 /// An Icon as Discord's callers fill it: `[0] = 2`, `+0x20` size (3 for Party Mode's back arrow), `+0x28` theme colour
 /// word, `+0x38` icon number, `+0x3b = 1`

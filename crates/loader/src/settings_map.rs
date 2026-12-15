@@ -445,7 +445,7 @@ fn section_store(code: &[Instruction], self_reg: Register, val_reg32: Register, 
             }
         }
     }
-    code.iter().enumerate().find_map(|(at, instruction)| {
+    if let Some(found) = code.iter().enumerate().find_map(|(at, instruction)| {
         (instruction.code() == Code::Mov_rm8_r8
             && instruction.op0_kind() == OpKind::Memory
             && self_regs.contains(&instruction.memory_base())
@@ -453,7 +453,30 @@ fn section_store(code: &[Instruction], self_reg: Register, val_reg32: Register, 
             && val_regs.contains(&instruction.op1_register())
             && instruction.memory_displacement64() > 0x40)
             .then(|| (at, instruction.memory_displacement64() as u32))
-    })
+    }) {
+        return Some(found);
+    }
+    // Phoenix 2.0.101716+: the helper converts the section byte via a call returning `(rax, dl)` and stores `dl`/`al`.
+    for (at, inst) in code.iter().enumerate() {
+        if inst.mnemonic() == Mnemonic::Movzx
+            && inst.op1_kind() == OpKind::Register
+            && val_regs.contains(&inst.op1_register())
+            && code.get(at + 1).is_some_and(|next| next.mnemonic() == Mnemonic::Call)
+        {
+            for (k, store) in code[at + 2..code.len().min(at + 6)].iter().enumerate() {
+                if store.code() == Code::Mov_rm8_r8
+                    && store.op0_kind() == OpKind::Memory
+                    && self_regs.contains(&store.memory_base())
+                    && store.memory_index() == Register::None
+                    && matches!(store.op1_register(), Register::AL | Register::DL)
+                    && store.memory_displacement64() > 0x40
+                {
+                    return Some((at + 2 + k, store.memory_displacement64() as u32));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn low_byte_reg(reg: Register) -> Option<Register> {
@@ -503,7 +526,7 @@ fn find_load_path(image: &Image<'_>, index: &XrefIndex, table: &[StrRef]) -> Res
                     && let Some(func) = image.function_containing(helper)
                     && func.begin == helper
                     && !func.guessed
-                    && func.end - func.begin < 0x200
+                    && func.end - func.begin < 0x800
                     && let Ok(helper_code) = decode(image, bounds(func))
                     && let Some((_, offset)) = section_store(&helper_code, self_reg, val_reg32, val_reg8)
                 {

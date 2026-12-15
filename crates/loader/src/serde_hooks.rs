@@ -129,12 +129,21 @@ fn derive_message(index: &LazyIndex<'_, '_>) -> Option<Site> {
 fn derive_voice(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
     let (xrefs, _) = index.get();
-    let named = xrefs.functions_using_string(image, "VoiceStateUpdate");
+    let mut named = xrefs.functions_using_string(image, "VoiceStateUpdate");
+    let used_fallback = named.is_empty();
+    if used_fallback {
+        // Newer builds inline `serialize_struct` so the struct name string isn't loaded; match the serializer by its
+        // four adjacent voice-state fields (`guild_id`, `channel_id`, `self_mute`, `self_deaf`).
+        named = xrefs.functions_using_str(image, "self_mute");
+    }
     let found: Vec<(Function, u32)> = named
         .into_iter()
-        .filter(|function| !function.guessed)
+        .filter(|function| !function.guessed && (!used_fallback || function.end - function.begin < 0x400))
         .filter_map(|function| {
             let code = instructions(image, &function);
+            if used_fallback {
+                field_offset(image, &code, "channel_id")?;
+            }
             let mute = field_offset(image, &code, "self_mute")?;
             let deaf = field_offset(image, &code, "self_deaf")?;
             (deaf == mute + 1).then_some((function, mute))
