@@ -216,7 +216,7 @@ static SWITCH_VTABLE: OnceLock<FnVtable> = OnceLock::new();
 static BUTTON_VTABLE: OnceLock<FnVtable> = OnceLock::new();
 /// Sentinel control index for full-page click-outside dismiss backdrops (outside `0..MAX_CONTROLS`)
 const DISMISS_CONTROL: usize = usize::MAX;
-static DISMISS_BOX: RcBox = RcBox { strong: AtomicUsize::new(1 << 30), weak: AtomicUsize::new(1 << 30), control: DISMISS_CONTROL };
+static DISMISS_BOX: RcBox = RcBox { strong: AtomicUsize::new(1 << 48), weak: AtomicUsize::new(1 << 48), control: DISMISS_CONTROL };
 
 type Div = unsafe extern "C" fn(*mut u8, *const Location) -> *mut u8;
 type Step = unsafe extern "C" fn(*mut u8, *mut u8) -> *mut u8;
@@ -752,11 +752,6 @@ fn pixels(value: f32) -> u64 {
     u64::from(value.to_bits()) << 32
 }
 
-/// A fractional length (`relative(value)`) for a `{tag u32, f32}` length (`tag = 2`)
-fn relative(value: f32) -> u64 {
-    2u64 | (u64::from(value.to_bits()) << 32)
-}
-
 /// # Safety
 /// As [`set`].
 unsafe fn pad(style: *mut u8, value: f32) {
@@ -1096,8 +1091,10 @@ impl Ui<'_> {
             let div = clickable.ptr().add(CLICKABLE_DIV);
             let style = (self.b.style_of)(div);
             set(style, style::DISPLAY, 1u8);
-            set(style, style::SIZE, relative(1.0));
-            set(style, style::SIZE + 8, relative(1.0));
+            // Explicit pixel bounds prevent an empty `Clickable` wrapper from collapsing to 0x0 under `absolute inset-0`.
+            set(style, style::SIZE, pixels(4000.0));
+            set(style, style::SIZE + 8, pixels(12000.0));
+            set(style, style::FLEX_SHRINK, some(0.0));
             if darkened {
                 set(style, style::BACKGROUND, 0u64);
                 set(style, style::BACKGROUND + 8, [0.0f32, 0.0, 0.0, 0.72]);
