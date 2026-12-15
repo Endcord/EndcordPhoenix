@@ -3075,7 +3075,7 @@ mod tests {
         let paths = scratch("safety");
         let page = build(&paths, "updates", &Catalog::new(), "0.1.0", &View::default());
         let notes: Vec<&str> = page.notes().collect();
-        assert!(notes.iter().any(|note| note.starts_with("Signature: waiting")), "{notes:?}");
+        assert!(notes.iter().any(|note| note.starts_with("Signature: every update must be signed") || note.starts_with("Signature: waiting")), "{notes:?}");
         assert!(notes.iter().any(|note| note.starts_with("Installed files: waiting")));
         assert!(notes.iter().any(|note| note.starts_with("Going back: waiting")));
         assert!(!notes.iter().any(|note| note.contains(": checked")), "nothing reads as passed before a check ran");

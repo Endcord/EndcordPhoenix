@@ -63,7 +63,12 @@ pub const SIGNATURE: &str = "SHA256SUMS.sig";
 /// The public keys a release's `SHA256SUMS.sig` must verify under, as hex of the uncompressed point (65 bytes, from
 /// `openssl ec -in <key> -pubout -outform DER | tail -c 65`): the one every release uses and a backup kept offline.
 /// While this is empty, releases aren't required to be signed. docs/RELEASING.md says how to make the keys.
-pub const SIGNING_KEYS: &[&str] = &[];
+pub const SIGNING_KEYS: &[&str] = &[
+    // Primary release signing key (kept offline in ~/.config/endcord-release-keys/endcord-release.pem)
+    "04a4912ee3b34f692c8759f7bf7d15b844e5fb2a1d2e7ed8babeb81f1d97ea2f297af17b4df76cf775574058208d8d8bbe41e319e154e8702a10fe027c28bd04c4",
+    // Offline backup key (kept offline in ~/.config/endcord-release-keys/endcord-release-backup.pem)
+    "047e1df134052d2a9d2821df4e127d66bf606cad2db25cf99ad4692d0f52058035fc038b23e5dd6f70184b3762cfa47fd3d18ad81a2000b58168047af047bbcb80",
+];
 
 /// Files from earlier releases (the old control panel) that an update removes. One still in use stays until a later
 /// update.
@@ -654,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_newer_release_is_available_and_an_older_one_is_not() {
-        let newer = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip", LOADER, "SHA256SUMS"]), 5);
+        let newer = compare("0.1.0", &release("v0.2.0", &["endcord-windows.zip", LOADER, "SHA256SUMS", "SHA256SUMS.sig"]), 5);
         assert!(newer.available && newer.problem.is_none());
         assert_eq!(newer.archive.unwrap().name, "endcord-windows.zip");
         let same = compare("0.2.0", &release("v0.2.0", &["endcord-windows.zip"]), 5);
@@ -799,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_release_needs_the_loader_and_its_sums() {
-        let full = compare("0.1.0", &release("v0.2.0", &[LOADER, LAUNCHER, "SHA256SUMS", "endcord-phoenix-windows-x64.zip"]), 5);
+        let full = compare("0.1.0", &release("v0.2.0", &[LOADER, LAUNCHER, "SHA256SUMS", "SHA256SUMS.sig", "endcord-phoenix-windows-x64.zip"]), 5);
         assert!(full.available && full.problem.is_none(), "{:?}", full.problem);
         assert_eq!(full.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), [LOADER, LAUNCHER]);
         let unsummed = compare("0.1.0", &release("v0.2.0", &[LOADER]), 5);
