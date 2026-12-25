@@ -3,7 +3,7 @@
 
 export default definePlugin({
     name: "Hide Endcord",
-    description: "Press F8 to hide or bring back Endcord's settings and buttons. Plugins keep working, and badges stay.",
+    description: "Press F8 to hide or show Endcord without disabling plugins.",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "utility",

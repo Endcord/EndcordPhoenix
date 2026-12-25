@@ -1552,8 +1552,8 @@ function badgesOf(data, image) {
 const fromPlugins = badges => (Array.isArray(badges) ? badges : []).filter(entry => typeof entry?.icon === "string" && entry.icon.startsWith("ecec"));
 
 export default definePlugin({
-    name: "CustomProfile",
-    description: "Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too.",
+    name: "Custom Profile",
+    description: "Customize your avatar, banner, bio and badges in Endcord.",
     authors: [{ name: "rootpoi" }],
     version: "2.0.0",
     category: "social",
@@ -1564,14 +1564,14 @@ export default definePlugin({
         showOthers: { type: "boolean", default: true, description: "Show other Endcord users' custom profiles", order: -2 },
         mirror: {
             type: "string", default: MIRROR_URL, description: "Profiles mirror", order: -1, placeholder: "Off",
-            note: "A copy of #profiles, so you see every shared profile and not just the ones Discord sends you. Leave empty to turn it off."
+            note: "Load shared profiles from this URL. Leave blank to disable."
         },
         ...PROFILE_SETTINGS
     },
     actions: {
-        open: { label: "Open Custom Profile", description: "Edit your names, pictures, colors, badges and decorations", opens: "profile", page: "profile", alsoInSettings: true, order: 0 },
-        share: { label: "Share with other Endcord users", description: "Copies your profile as a message to paste in #profiles on the Endcord server", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
-        join: { label: "Join the Endcord server", description: "Profiles are shared in #profiles on the Endcord server", page: "profile", order: 2 }
+        open: { label: "Open Custom Profile", description: "Edit your profile and badges", opens: "profile", page: "profile", alsoInSettings: true, order: 0 },
+        share: { label: "Copy profile to share", description: "Copy a message to paste in #profiles", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
+        join: { label: "Join Endcord server", description: "Profiles are shared in #profiles on the Endcord server", page: "profile", order: 2 }
     },
     start(ctx) {
         // user id -> { m: message id, d: data }. Sanitized again on load since the file can be edited by hand

@@ -472,6 +472,8 @@ pub struct Popup {
     pub title: String,
     pub description: String,
     pub close: Action,
+    pub permissions: Vec<String>,
+    pub warning: Option<String>,
     pub items: Vec<Item>,
 }
 
@@ -481,14 +483,14 @@ pub struct Grid {
     pub title: String,
     pub columns: usize,
     pub cards: Vec<Card>,
-    pub popup: Option<Popup>,
+    pub popup: Option<Box<Popup>>,
 }
 
 impl Grid {
     /// The cards row by row, with the popup in the row it opens from
     pub fn rows(&self) -> Vec<(&[Card], Option<&Popup>)> {
         let columns = self.columns.max(1);
-        self.cards.chunks(columns).enumerate().map(|(row, cards)| (cards, self.popup.as_ref().filter(|popup| popup.card / columns == row))).collect()
+        self.cards.chunks(columns).enumerate().map(|(row, cards)| (cards, self.popup.as_deref().filter(|popup| popup.card / columns == row))).collect()
     }
 }
 
@@ -529,7 +531,7 @@ pub const MAX_FOUND: usize = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Section(Section),
-    /// A search box across the page with drop-downs under it, outside any card
+    /// Search and filters share a toolbar outside the list
     Search {
         search: Search,
         dropdowns: Vec<Dropdown>,
@@ -761,7 +763,16 @@ impl Page {
 
     /// Every line of text in the sections and the popup
     pub fn notes(&self) -> impl Iterator<Item = &str> {
-        self.items().filter_map(|item| if let Item::Note(text) = item { Some(text.as_str()) } else { None })
+        let notes = self.items().filter_map(|item| if let Item::Note(text) = item { Some(text.as_str()) } else { None });
+        let notices = self
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Grid(grid) => grid.popup.as_deref(),
+                _ => None,
+            })
+            .flat_map(|popup| popup.warning.iter().chain(&popup.permissions).map(String::as_str));
+        notes.chain(notices)
     }
 
     pub fn section(&self, title: &str) -> Option<&Section> {
@@ -1401,7 +1412,7 @@ fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
 /// Whether its gear opens anything: options, buttons or permissions to list
 fn has_panel(meta: Option<&PluginMeta>) -> bool {
     let any = |value: &Value| value.as_object().is_some_and(|map| !map.is_empty());
-    meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions) || !meta.permissions.is_empty())
+    meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions) || !meta.permissions.is_empty() || meta.warning.is_some() || !meta.conflicts.is_empty())
 }
 
 /// A line in a plugin's settings for each permission it declared
@@ -1578,16 +1589,17 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
         .collect();
     general.dropdown("Position in the settings sidebar", "", pick_one(DropdownId::Location, view, locations));
-    general.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
-    general.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
-    general.button(
+    let mut files = Section::new("Files and plugins");
+    files.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
+    files.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
+    files.button(
         "Install a plugin from a link",
-        "Copy the https link to its .js file first. It arrives turned off.",
+        "Copy the HTTPS link to a .js file first. New plugins start disabled.",
         button("Install", Action::InstallFromLink),
     );
     let linked = tab::linked_plugins(paths).len();
     if linked > 0 {
-        general.button(
+        files.button(
             "Update plugins from their links",
             format!("{}. One that asks for more permissions waits until you install it again.", plural(linked, "plugin", "plugins")),
             button("Update", Action::UpdateLinked),
@@ -1595,24 +1607,9 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     }
 
     let mut privacy = Section::new("Privacy");
-    privacy.switch(
-        Action::BlockTelemetry,
-        "Block Discord telemetry",
-        "Drops Discord's /science, /metrics, /track and crash-report requests before they leave your machine",
-        config.block_telemetry,
-    );
-    privacy.switch(
-        Action::CleanLinks,
-        "Strip tracking from opened links",
-        "Removes utm_*, fbclid, gclid, si and similar tracking parameters when opening links",
-        config.clean_links,
-    );
-    privacy.switch(
-        Action::OfflineMode,
-        "Offline mode",
-        "Blocks all external Endcord network requests, including update checks and remote plugin fetches",
-        config.offline_mode,
-    );
+    privacy.switch(Action::BlockTelemetry, "Block Discord telemetry", "Block analytics and crash reports sent to Discord.", config.block_telemetry);
+    privacy.switch(Action::CleanLinks, "Strip tracking from opened links", "Remove tracking parameters before opening links.", config.clean_links);
+    privacy.switch(Action::OfflineMode, "Offline mode", "Stop Endcord network requests, including updates and plugin downloads.", config.offline_mode);
 
     let mut developer = Section::new("Developer");
     developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
@@ -1658,7 +1655,14 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let mut blocks: Vec<Block> = held_block(status.as_ref()).into_iter().collect();
     blocks.extend(guard_block(paths, status.as_ref()));
     blocks.extend(health_block(status.as_ref()));
-    blocks.extend([Block::Section(general), Block::Section(privacy), Block::Section(developer), Block::Section(trouble), Block::Section(about)]);
+    blocks.extend([
+        Block::Section(general),
+        Block::Section(privacy),
+        Block::Section(files),
+        Block::Section(developer),
+        Block::Section(trouble),
+        Block::Section(about),
+    ]);
     Page { header, blocks }
 }
 
@@ -1672,6 +1676,10 @@ fn initials(name: &str) -> String {
 fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
+        return true;
+    }
+    // Keep exact searches for legacy unspaced names without adding spurious short substring matches.
+    if query == id.replace('-', "") {
         return true;
     }
     let mut text = format!("{} {} {}", name.to_lowercase(), id, initials(name));
@@ -1714,11 +1722,10 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         action: Action::Filter(if view.filter == which { Filter::All } else { which }),
         primary: view.filter == which,
     };
-    let mut counts = vec![count("Enabled", enabled, Filter::Enabled), count("Disabled", total - enabled, Filter::Disabled)];
+    let mut counts = vec![count("All", total, Filter::All), count("Enabled", enabled, Filter::Enabled), count("Disabled", total - enabled, Filter::Disabled)];
     if fresh > 0 {
         counts.push(count("New", fresh, Filter::New));
     }
-    counts.push(Button { label: format!("Total {total}"), action: Action::Filter(Filter::All), primary: false });
     let header = Header { title: "Plugins".into(), subtitle: String::new(), status: None, buttons: Vec::new(), filters: counts };
 
     let mut shows = vec![Filter::All, Filter::Enabled, Filter::Disabled, Filter::New];
@@ -1781,31 +1788,32 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         let meta = catalog.get(&row.id);
         let mut tags = Vec::new();
         if popular {
-            tags.push(line("POPULAR", Tone::Brand));
+            tags.push(line("Popular", Tone::Muted));
         }
         if has_tag(&row.id, "new") {
-            tags.push(line("NEW", Tone::Good));
+            tags.push(line("New", Tone::Good));
         }
         if !row.builtin {
-            tags.push(line("YOURS", Tone::Muted));
+            tags.push(line("Yours", Tone::Muted));
         }
         let open = view.settings.as_deref() == Some(row.id.as_str());
         if open && let Some(meta) = meta {
             let mut options = Section::new("");
-            if let Some(warning) = &meta.warning {
-                options.note(warning.clone());
-            }
             plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
-            for permission in &meta.permissions {
-                options.note(permission_label(permission));
-            }
             let conflicts: Vec<String> =
                 conflicts_of(catalog, &row.id).iter().map(|other| catalog.get(other).map_or_else(|| prettify(other), |meta| meta.name.clone())).collect();
             if !conflicts.is_empty() {
                 options.note(format!("Doesn't combine with {}. Turning it on turns that off.", conflicts.join(", ")));
             }
-            popup =
-                Some(Popup { card: index, title: name.clone(), description: meta.description.clone(), close: Action::Settings(None), items: options.items });
+            popup = Some(Box::new(Popup {
+                card: index,
+                title: name.clone(),
+                description: meta.description.clone(),
+                close: Action::Settings(None),
+                permissions: meta.permissions.iter().map(|name| permission_label(name)).collect(),
+                warning: meta.warning.clone(),
+                items: options.items,
+            }));
         }
         cards.push(Card::Plugin {
             action: Action::Plugin(row.id.clone()),
@@ -1820,10 +1828,20 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let block = if cards.is_empty() {
         let mut empty = Section::new("");
         let query = view.query.trim();
-        empty.note(if query.is_empty() { "No plugins to show".to_owned() } else { format!("No plugins match \"{query}\"") });
+        empty.title = "No results".into();
+        empty.note(if query.is_empty() {
+            "No plugins match these filters. Try removing a tag or selecting Show all.".to_owned()
+        } else {
+            format!("No plugins match \"{query}\". Try another name or change the filters.")
+        });
         Block::Section(empty)
     } else {
-        Block::Grid(Grid { title: String::new(), columns: 2, cards, popup })
+        let title = if !view.query.trim().is_empty() || view.filter != Filter::All || !view.tags.is_empty() {
+            plural(cards.len(), "result", "results")
+        } else {
+            String::new()
+        };
+        Block::Grid(Grid { title, columns: 2, cards, popup })
     };
     let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
     blocks.push(search);
@@ -1842,18 +1860,18 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
     let unsaved = view.has_unsaved(PROFILE_PLUGIN);
     let status = if unsaved {
-        line("Unsaved changes", Tone::Warning)
+        Some(line("Unsaved changes", Tone::Warning))
     } else if !enabled {
-        line("CustomProfile is off", Tone::Bad)
+        Some(line("CustomProfile is off", Tone::Bad))
     } else if view.saved {
-        line("Saved", Tone::Good)
+        Some(line("Saved", Tone::Good))
     } else {
-        line("On", Tone::Good)
+        None
     };
     let mut header = Header {
         title: "Custom Profile".into(),
-        subtitle: "How your profile looks to you and other Endcord users".into(),
-        status: Some(status),
+        subtitle: "Share your profile in #profiles to make it visible to other Endcord users.".into(),
+        status,
         buttons: Vec::new(),
         filters: Vec::new(),
     };
@@ -2581,7 +2599,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plugins_page_is_a_grid_of_cards_popular_first_and_stays_in_order() {
+    fn the_plugins_page_is_a_stable_list_with_popular_plugins_first() {
         let paths = scratch("plugins");
         let catalog = silent_typing();
         let mut view = View::default();
@@ -2591,13 +2609,13 @@ mod tests {
         assert_eq!((grid(&page).columns, cards.len()), (2, BUILTIN.len()));
         let Card::Plugin { action, name, on, tags, settings, .. } = &cards[0] else { panic!() };
         assert_eq!((action, name.as_str(), *on), (&Action::Plugin("silent-typing".into()), "Silent Typing", false), "popular plugins come first");
-        assert_eq!(tags, &vec![line("POPULAR", Tone::Brand)]);
+        assert_eq!(tags, &vec![line("Popular", Tone::Muted)]);
         assert_eq!(settings, &Some(Action::Settings(Some("silent-typing".into()))), "a plugin with settings has a gear");
         assert!(page.switches().iter().any(|(_, label, _, _)| *label == "Message Logger"), "unnamed plugins get a name from their id");
         let counts: Vec<&str> = page.header.filters.iter().map(|count| count.label.as_str()).collect();
-        assert_eq!(counts, ["Enabled 0".to_owned(), format!("Disabled {}", BUILTIN.len()), format!("Total {}", BUILTIN.len())]);
-        assert!(page.header.filters.iter().all(|count| !count.primary), "no count is picked while every plugin shows");
-        assert!(matches!(page.control(0), Some(Control::Button(Action::Filter(Filter::Enabled)))), "the counts come first");
+        assert_eq!(counts, [format!("All {}", BUILTIN.len()), "Enabled 0".to_owned(), format!("Disabled {}", BUILTIN.len())]);
+        assert!(page.header.filters[0].primary && page.header.filters.iter().skip(1).all(|count| !count.primary), "only All is selected");
+        assert!(matches!(page.control(0), Some(Control::Button(Action::Filter(Filter::All)))), "the counts come first");
         assert!(matches!(page.control(3), Some(Control::Button(Action::Search))), "then the search box, outside the header");
         assert!(matches!(page.control(4), Some(Control::Toggle(Dropdown { id: DropdownId::Show, .. }))), "then the drop-downs");
         assert!(matches!(page.control(5), Some(Control::Toggle(Dropdown { id: DropdownId::Tags, .. }))));
@@ -2623,9 +2641,9 @@ mod tests {
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
         assert_eq!(grid(&page).cards.len(), 1);
         assert!(matches!(&grid(&page).cards[0], Card::Plugin { on: true, .. }));
-        assert!(page.header.filters[0].primary, "Enabled is the count in use");
+        assert!(page.header.filters[1].primary, "Enabled is the count in use");
         assert_eq!(page.dropdown(DropdownId::Show).unwrap().text, "Show enabled", "the drop-down follows the count");
-        assert_eq!(page.header.filters[0].action, Action::Filter(Filter::All), "picked again, it shows every plugin");
+        assert_eq!(page.header.filters[1].action, Action::Filter(Filter::All), "picked again, it shows every plugin");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -2657,7 +2675,7 @@ mod tests {
         let tags = page.dropdown(DropdownId::Tags).unwrap();
         assert_eq!((tags.text.as_str(), tags.placeholder), ("Privacy", false));
         assert!(tags.options.iter().any(|option| option.label == "Privacy" && option.primary), "a picked tag stays listed to unpick");
-        assert!(page.notes().any(|note| note == "No plugins to show"), "no plugin is tagged Privacy");
+        assert!(page.notes().any(|note| note.starts_with("No plugins match these filters")), "no plugin is tagged Privacy");
         act(&paths, &Action::Tag("privacy".into()), true, &mut view).unwrap();
         assert!(view.tags.is_empty(), "picked again, it goes");
         act(&paths, &Action::Search, true, &mut view).unwrap();
@@ -2686,7 +2704,8 @@ mod tests {
         assert_eq!(settings, &Some(Action::Settings(None)), "the open plugin's gear closes it again");
         let rows = grid.rows();
         assert!(rows[0].1.is_some() && rows[1..].iter().all(|(_, popup)| popup.is_none()), "drawn in its card's row");
-        assert!(matches!(page.control(8), Some(Control::Switch(Action::Plugin(_)))), "after the row's second card");
+        assert_eq!(rows[0].0.len(), 2);
+        assert!(matches!(page.control(8), Some(Control::Switch(Action::Plugin(_)))));
         assert!(matches!(page.control(9), Some(Control::Button(Action::Settings(None)))), "comes the popup's close button");
 
         let switches = page.switches();
@@ -2784,11 +2803,12 @@ mod tests {
 
         let open = |id: &str| build(&paths, "plugins", &catalog, "0.1.0", &View { settings: Some(id.into()), ..View::default() });
         let page = open("hop-on");
-        let lines = &grid(&page).popup.as_ref().unwrap().items;
-        assert_eq!(lines, &[Item::Note("Can read and change gateway events".into()), Item::Note("Can open links in your browser".into())]);
+        let lines = &grid(&page).popup.as_ref().unwrap().permissions;
+        assert_eq!(lines, &["Can read and change gateway events", "Can open links in your browser"]);
         let page = open("silent-typing");
-        let items = &grid(&page).popup.as_ref().unwrap().items;
-        assert_eq!(items.last(), Some(&Item::Note("Can read, change and send Discord requests".into())), "after its options");
+        let popup = grid(&page).popup.as_ref().unwrap();
+        assert!(!popup.items.is_empty());
+        assert_eq!(popup.permissions, ["Can read, change and send Discord requests"]);
 
         catalog.get_mut("hop-on").unwrap().permissions.clear();
         assert_eq!(gear(&catalog), Some(None), "nothing to show, no gear");
@@ -2825,7 +2845,7 @@ mod tests {
         assert_eq!(page.header.status, None, "nothing to say while all is well");
         let titles: Vec<&str> =
             page.blocks.iter().filter_map(|block| if let Block::Section(section) = block { Some(section.title.as_str()) } else { None }).collect();
-        assert_eq!(titles, ["General", "Privacy", "Developer", "Troubleshooting", "About"]);
+        assert_eq!(titles, ["General", "Privacy", "Files and plugins", "Developer", "Troubleshooting", "About"]);
         let actions: Vec<&Action> = page.buttons().into_iter().map(|button| &button.action).collect();
         for wanted in [
             Action::Reload,
@@ -2971,7 +2991,8 @@ mod tests {
         let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
         let grid = page.blocks.iter().find_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None }).unwrap();
         let popup = grid.popup.as_ref().expect("its settings are open");
-        assert!(matches!(&popup.items[0], Item::Note(text) if *text == warning), "the warning comes first");
+        assert_eq!(popup.warning, Some(warning));
+        assert!(matches!(&grid.cards[popup.card], Card::Plugin { settings: Some(_), .. }));
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -3135,6 +3156,7 @@ mod tests {
 
     #[test]
     fn the_search_box_narrows_the_plugins() {
+        assert!(matches("CustomProfile", "custom-profile", "Custom Profile", None));
         let paths = scratch("search");
         let catalog = silent_typing();
         let mut view = View::default();

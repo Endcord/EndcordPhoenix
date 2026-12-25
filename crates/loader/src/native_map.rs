@@ -73,12 +73,6 @@ pub const BUILDERS: &[Builder] = &[
     // mana_html::hosted::display::Divider: `new(out[0x290])`, into AnyElement `(out, &Divider)`
     Builder { name: "divider_new", rva: 0x04fa_1cb0, len: 48, hash: 0xcf69e7a3736aa86d, deep: 0, find: Find::Start("56 48 83 EC 20 48 89 CE E8 ?? ?? ?? ?? C6 86 8A 02 00 00 03") },
     Builder { name: "divider_into_any", rva: 0x04fc_16e0, len: 139, hash: 0xe6609b6c13c5d630, deep: 0, find: Find::Start("56 48 81 EC 00 06 00 00 48 89 CE 48 8D 4C 24 38 41 B8 90 02 00 00 E8 ?? ?? ?? ?? C7 84 24 E8 05 00 00 00 00 00 00 48 C7 84 24 C8 02 00 00 02 00 00 00 48 C7 84 24 F0 05 00 00 00 00 00 00 48 C7 44 24 28 00 00 00 00 C6 84 24 F8 05 00 00 00 C6 84 24 D1 05 00 00 FF 48 8D 05 ?? ?? ?? ?? 48 89 84 24 D8 05 00 00 48 C7 84 24 E0 05 00 00 23 00 00 00") },
-    // mana_html::hosted::Button: `new(out[0x288], id ptr, id len, &SharedString moved)` (the login screens' per-crate
-    // copy), the prepare step every caller runs on its inner element before setting the click callback
-    // `(out[0x228], &Button)`, and into AnyElement `(out, &Button)`
-    Builder { name: "button_new", rva: 0x02fa_e9ae, len: 246, hash: 0xf112568c3036bedb, deep: 0, find: Find::CallIn("6A 16 41 58 4C 8D 8D 50 01 00 00 E8 ?? ?? ?? ??", 11) },
-    Builder { name: "button_prepare", rva: 0x07a2_8870, len: 200, hash: 0x87371499e7d074d2, deep: 0, find: Find::Start("55 56 48 81 EC 58 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 01 00 00 FE FF FF FF 48 89 CE 48 8D 4D A0") },
-    Builder { name: "button_into_any", rva: 0x04fb_e9e0, len: 139, hash: 0x11a7e82d34be8802, deep: 0, find: Find::Start("56 48 81 EC F0 05 00 00 48 89 CE 48 8D 4C 24 30") },
     // mana_gpui::components::clickable::Clickable: `new(out[0x290], id ptr, id len, &SharedString label)` (its Div at
     // +0x188 holds the children, its click callback is at +0x220), into AnyElement `(out, &Clickable)`
     Builder { name: "clickable_new", rva: 0x07e6_e9b5, len: 409, hash: 0xb4ec996cea975923, deep: 0, find: Find::Start("55 56 57 53 48 81 EC 98 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 10 01 00 00 FE FF FF FF 4C 89 8D 00 01 00 00 48 89 CB C6 85 E0 00 00 00 18") },
@@ -117,15 +111,82 @@ pub const BUILDERS: &[Builder] = &[
     Builder { name: "card_into_any", rva: 0x145fad00, len: 140, hash: 0xe29df8da530e9b1b, deep: 0x0, find: Find::Start("53 48 81 EC 00 06 00 00 48 89 FB 48 8D 7C 24 10 BA A0 02 00 00 FF 15 ?? ?? ?? ?? C7 84 24 E0 05 00 00 00 00 00 00 48 C7 84 24 B0 02 00 00 02 00 00 00 0F 57 C0 0F 11 84 24 E8 05 00 00 48 C7 04 24 00 00 00 00 C6 84 24 F8 05 00 00 00 48 C7 84 24 30 05 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 D0 05 00 00 48 C7 84 24 D8 05 00 00 1E 00 00 00") },
     Builder { name: "divider_new", rva: 0x141bdd60, len: 41, hash: 0x9d51e4bc724d1117, deep: 0x0, find: Find::Start("53 48 89 FB FF 15 ?? ?? ?? ?? C6 83 8A 02 00 00 03") },
     Builder { name: "divider_into_any", rva: 0x1460a620, len: 140, hash: 0x058933e147e8a484, deep: 0x0, find: Find::Start("53 48 81 EC F0 05 00 00 48 89 FB 48 8D 7C 24 10 BA 90 02 00 00 FF 15 ?? ?? ?? ?? C7 84 24 D0 05 00 00 00 00 00 00 48 C7 84 24 A0 02 00 00 02 00 00 00 0F 57 C0 0F 11 84 24 D8 05 00 00 48 C7 04 24 00 00 00 00 C6 84 24 E8 05 00 00 00 48 C7 84 24 20 05 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 C0 05 00 00 48 C7 84 24 C8 05 00 00 21 00 00 00") },
-    Builder { name: "button_new", rva: 0x13c30540, len: 415, hash: 0xd67b9f33a56aa089, deep: 0x0, find: Find::Start("48 89 F8 48 8B 4A 10 48 89 4C 24 F8 0F 10 02 0F 11 44 24 E8 48 8B 4E 10 48 89 4F 18 0F 10 06 0F 11 47 08 C7 87 42 02 00 00 00 00 00 00") },
-    Builder { name: "button_prepare", rva: 0x13c43f00, len: 294, hash: 0x74e8fefa29f5b9c1, deep: 0x0, find: Find::Start("41 57 41 56 41 55 41 54 53 48 83 EC 40 49 89 CE 49 89 D4 48 89 F3 49 89 FF 0F 57 C0 0F 29 04 24") },
-    Builder { name: "button_into_any", rva: 0x145693e0, len: 143, hash: 0x7a26f85d91e7c16b, deep: 0x0, find: Find::Start("53 48 81 EC 30 06 00 00 48 89 FB 48 8D 7C 24 18") },
     Builder { name: "clickable_new", rva: 0x127873e6, len: 939, hash: 0x1267ee06b45853ce, deep: 0x0, find: Find::Start("41 57 41 56 53 48 81 EC 70 01 00 00 48 89 CB 49 89 FE C6 44 24 38 18") },
     Builder { name: "clickable_into_any", rva: 0x1502fa90, len: 143, hash: 0xdd052a2b77a911c9, deep: 0x0, find: Find::Start("53 48 81 EC 40 06 00 00 48 89 FB 48 8D BC 24 38 03 00 00 BA D8 02 00 00") },
     Builder { name: "icon_into_any", rva: 0x14516bb0, len: 165, hash: 0xdfc10df9b2157c74, deep: 0x0, find: Find::Start("53 48 81 EC A0 03 00 00 48 89 FB 0F 10 06 0F 10 4E 10 0F 10 56 20 0F 10 5E 30 0F 11 9C 24 60 03 00 00 0F 11 94 24 50 03 00 00 0F 11 8C 24 40 03 00 00 0F 11 84 24 30 03 00 00 C7 84 24 80 03 00 00 00 00 00 00 48 C7 44 24 10 02 00 00 00 0F 57 C0 0F 11 84 24 88 03 00 00 48 C7 04 24 00 00 00 00 C6 84 24 98 03 00 00 00 48 C7 84 24 90 02 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 70 03 00 00 48 C7 84 24 78 03 00 00 1B 00 00 00") },
     Builder { name: "theme_of", rva: 0x14ed4340, len: 325, hash: 0x53e25f76800a6f52, deep: 0x0, find: Find::Start("41 57 41 56 53 48 83 EC 60 48 89 FB FF 15 ?? ?? ?? ?? 48 85 C0") },
     Builder { name: "interactivity_of", rva: 0x15ad6990, len: 45, hash: 0x8826dcded7c05c75, deep: 0x0, find: Find::Start("48 8B 07 48 85 C0 74 06 80 78 10 00 74 05 48 8B 47 08") },
 ];
+
+#[cfg(not(windows))]
+mod linux_builds;
+
+/// Resolves the same builders, in the same order, for both the live page and endcord-check.
+pub fn resolve_page_builders(image: &Image<'_>, known: &[u32]) -> Result<Vec<u32>, String> {
+    let known = if known.len() == BUILDERS.len() { known } else { &[] };
+    #[cfg(not(windows))]
+    {
+        for &overrides in linux_builds::BUILDS {
+            let witness = &overrides[0];
+            if holds(image, witness, witness.rva) {
+                return resolve(image, &with_overrides(overrides), known);
+            }
+        }
+
+        // A relink can move App::notify too. Recover by its measured body, then independently verify
+        // every builder. A shared notify body doesn't choose the table by itself.
+        let mut previous: Option<Vec<Builder>> = None;
+        for &overrides in linux_builds::BUILDS {
+            let table = with_overrides(overrides);
+            if previous
+                .as_ref()
+                .is_some_and(|last| last.iter().zip(&table).all(|(left, right)| (left.len, left.hash, left.deep) == (right.len, right.hash, right.deep)))
+            {
+                continue;
+            }
+            if let Ok(builders) = resolve_relinked(image, &overrides[0], table.clone(), known) {
+                return Ok(builders);
+            }
+            previous = Some(table);
+        }
+    }
+    resolve(image, BUILDERS, known)
+}
+
+#[cfg(not(windows))]
+fn with_overrides(overrides: &[Builder]) -> Vec<Builder> {
+    BUILDERS.iter().map(|builder| overrides.iter().find(|replacement| replacement.name == builder.name).copied().unwrap_or(*builder)).collect()
+}
+
+#[cfg(not(windows))]
+fn resolve_relinked(image: &Image<'_>, witness: &Builder, mut table: Vec<Builder>, known: &[u32]) -> Result<Vec<u32>, String> {
+    let found = search(image, std::slice::from_ref(witness))?;
+    let entry = table.iter_mut().find(|builder| builder.name == witness.name).ok_or("missing builder witness")?;
+    entry.rva = found[0];
+    resolve(image, &table, known)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod relink_tests {
+    use super::*;
+    use endcord_sigscan::Layout;
+
+    #[test]
+    #[ignore = "requires a measured Linux Canary executable"]
+    fn rechecks_all_builders_after_the_notify_address_moves() {
+        let path = std::env::var_os("ENDCORD_PHOENIX_EXE").expect("set ENDCORD_PHOENIX_EXE");
+        let bytes = std::fs::read(path).unwrap();
+        let image = Image::parse(&bytes, Layout::File).unwrap();
+        let overrides = linux_builds::BUILDS.iter().find(|table| holds(&image, &table[0], table[0].rva)).expect("use a measured Canary build");
+        let mut table = with_overrides(overrides);
+        let witness = table.iter_mut().find(|builder| builder.name == "app_notify").unwrap();
+        witness.rva = 0;
+        let witness = *witness;
+
+        let relocated = resolve_relinked(&image, &witness, table, &[]).unwrap();
+        assert_eq!(relocated, resolve_page_builders(&image, &[]).unwrap());
+    }
+}
 
 /// Functions never called, whose code pins a layout the page writes into: found and checked like a builder
 #[cfg(windows)]
@@ -181,27 +242,8 @@ pub const SWITCH_CALLBACK: usize = 0x248;
 
 pub const CARD_SIZE: usize = 0x2a0;
 pub const DIVIDER_SIZE: usize = 0x290;
-#[cfg(windows)]
-pub const BUTTON_SIZE: usize = 0x288;
-#[cfg(not(windows))]
-pub const BUTTON_SIZE: usize = 0x2c8;
-/// The part of a Button `button_prepare` rewrites (its inner element)
-#[cfg(windows)]
-pub const BUTTON_INNER: usize = 0x228;
-#[cfg(not(windows))]
-pub const BUTTON_INNER: usize = 0x260;
 /// Card's render applies the theme's padding when this byte is set. Its `StyleRefinement` is the first field.
 pub const CARD_PADDED: usize = 0x299;
-/// A Button's variant byte: 0 primary, 1 secondary (the multi-step modal's "next" and "secondary" buttons)
-#[cfg(windows)]
-pub const BUTTON_VARIANT: usize = 0x222;
-#[cfg(not(windows))]
-pub const BUTTON_VARIANT: usize = 0x254;
-/// Where a Button keeps its click callback (`Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>`: pointer, vtable)
-#[cfg(windows)]
-pub const BUTTON_CALLBACK: usize = 0x270;
-#[cfg(not(windows))]
-pub const BUTTON_CALLBACK: usize = 0x2a8;
 /// Where a mana Text keeps its `StyleRefinement`
 pub const TEXT_STYLE: usize = 0x10;
 /// `Text`'s own semantic colour enum on Phoenix 2.0: 0 uses the theme's default text colour (overriding

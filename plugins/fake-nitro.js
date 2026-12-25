@@ -10,8 +10,8 @@ const MASKED = /^\[.+?\]\((https?:\/\/.+?)\)$/;
 const wordBoundary = (text, offset) => (!text[offset] || /\s/.test(text[offset]) ? "" : " ");
 
 export default definePlugin({
-    name: "FakeNitro",
-    description: "Send any emoji as a link and stream in Nitro quality without Nitro",
+    name: "Fake Nitro",
+    description: "Send emoji as links and unlock stream quality options.",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "messages",

@@ -65,8 +65,8 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
     }));
 
     let started = Instant::now();
-    let builders = native_map::search(image, native_map::BUILDERS);
-    let result = builders.as_ref().map(|found| format!("all {} unchanged", found.len())).map_err(Clone::clone);
+    let builders = native_map::resolve_page_builders(image, &[]);
+    let result = builders.as_ref().map(|found| format!("all {} verified", found.len())).map_err(Clone::clone);
     checks.push(Check { name: "page builders".into(), feature: "the settings pages", result, millis: started.elapsed().as_millis() });
     checks.push(timed("page layouts", "the settings pages", || {
         native_map::search(image, native_map::LAYOUTS).map(|found| format!("all {} unchanged", found.len()))

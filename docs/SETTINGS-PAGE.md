@@ -156,14 +156,9 @@ with 24 px between blocks. Every card has 16 px of padding set in its own style.
      - a text field: label and description over a field that shows what it holds, or a faint placeholder
      - a colour field
      - a dimmed note
-   - A search, on the page itself rather than in a card, laid out like Endcord's plugin search. The search box spans
-     the page, then drop-downs sit side by side, each an equal share, with a drop-down's list under its own field while
-     open.
-   - A grid: cards side by side in rows 12 px apart, each `flex_1().min_w_0()` so they're the same width, with a short
-     last row filled out with empty space. A plugin card is a row with its name (`body-md/semibold`), its tags, a
-     settings gear and its bare switch, then its dimmed description. A tag is a pill: `body-xs/semibold` in the tag's
-     colour on a 16% wash of it, with 4 px corners (background `{0u64, hsla}` at +0x150, corners at +0x130). The gear is
-     the Settings icon in a Clickable. A stat card is a dimmed label, a value (`heading-lg/semibold`) and a line.
+   - Search and filters share a toolbar. The filters wrap below the search on narrow pages.
+   - Plugins appear in two equal-width cards per row, popular first. Each card has a name, tags, an optional gear,
+     a switch and a description. Modal controls follow both cards in their row.
    - Actions: a card of secondary buttons that wrap.
 
 Colours are set on a Text's own style. Dimmed is opacity 0.7. Green, red and brand are Discord's `#23a55a`, `#f23f43`
@@ -254,9 +249,9 @@ A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`, and a Button
 
 | Page | Header | Blocks |
 |---|---|---|
-| Endcord | The version, a red line only when `status.json` reports a problem, and Relaunch Discord | A card when this start runs with plugins held back after starts that ended early, one for what the crash guard turned off, and one for plugins that didn't start or logged five errors or more. General: Start with Windows, Start minimized, "Position in the settings sidebar" (a drop-down of the six places above), Language (English or Türkçe; the sidebar follows at the next start), Endcord folder, Plugins folder, Install a plugin from a link (the https link to a .js file, copied first; it arrives turned off), and Update plugins from their links once any came that way (a copy asking for more permissions waits until it is installed again). Developer: Debug logging, Crash probe, Log, Reload plugins, Clear cache, Copy diagnostics (versions, hooks, plugins in trouble, the plugins slowest to start, largest and longest running, and the last sixty log lines, with the user folder shortened to ~), and a note on what this start cost. Troubleshooting: Safe mode, then the five newest settings snapshots with Restore. About: Endcord server, Source code, and whether this Discord build was tested with this Endcord |
-| Plugins | Counts: Enabled, Disabled, New (when there are any) and Total. A count picks which plugins show, and picking it again shows them all | A restart card when one is needed. A search box with two drop-downs. "Show all" also offers enabled, disabled, new, and "Show your plugins" when you have your own, and follows the counts. "Filter by tags" takes several tags at once, and a plugin needs every one. Then a card per listed plugin, two to a row, popular first and then by name, so turning one on doesn't move it. A card has the name, tags (blue POPULAR, green NEW, dimmed YOURS for your own, gold RISKY for one with a warning), a settings gear, the switch and the description. A plugin's settings list what it may reach and the plugins it doesn't combine with; turning it on turns those off. Under the cards, Profiles: saved sets of plugins with Switch and Forget, Save for the ones on now, and the Popular, Privacy and Streaming packs with Add. With nothing on, the header points at the packs |
-| Custom Profile | "Unsaved changes" in gold, "CustomProfile is off" in red, or Saved or On. The buttons: Save and Discard while something is unsaved, CustomProfile's page buttons (Share with other Endcord users, which saves first, and Join the Endcord server), and Reset, which puts the page's settings back to be saved too. There are always three or more, so they sit on their own line under the title | A switch to turn CustomProfile on while it is off. Then CustomProfile's settings marked `page: "profile"`, under their `section` titles in the plugin's `order`: on/off settings with a Discord icon (`icon`), pick-one settings as buttons (four choices or fewer), a drop-down (up to sixteen) or a drop-down with a search (more than sixteen), text fields, and colour settings. While something is unsaved, a gold card with Save ends the page |
+| Endcord | The version, a red line only when `status.json` reports a problem, and Relaunch Discord | A card when this start runs with plugins held back after starts that ended early, one for what the crash guard turned off, and one for plugins that didn't start or logged five errors or more. General: Start with Windows, Start minimized, "Position in the settings sidebar" (a drop-down of the six places above), Privacy includes telemetry, link tracking and offline mode. Files and plugins includes Endcord folder, Plugins folder, Install a plugin from a link (the https link to a .js file, copied first; it arrives turned off), and Update plugins from their links once any came that way (a copy asking for more permissions waits until it is installed again). Developer: Debug logging, Crash probe, Log, Reload plugins, Clear cache, Copy diagnostics (versions, hooks, plugins in trouble, the plugins slowest to start, largest and longest running, and the last sixty log lines, with the user folder shortened to ~), and a note on what this start cost. Troubleshooting: Safe mode, then the five newest settings snapshots with Restore. About: Endcord server, Source code, and whether this Discord build was tested with this Endcord |
+| Plugins | All, Enabled, Disabled and New when available. Picking the selected tab again shows all plugins. | Search, status and tag filters, then matching plugins in stable order. Plugins must match every selected tag. |
+| Custom Profile | "Unsaved changes" in gold, "CustomProfile is off" in red, or Saved after a successful save. The buttons: Save and Discard while something is unsaved, CustomProfile's page buttons (Share with other Endcord users, which saves first, and Join the Endcord server), and Reset, which puts the page's settings back to be saved too. There are always three or more, so they sit on their own line under the title | A switch to turn CustomProfile on while it is off. Then CustomProfile's settings marked `page: "profile"`, under their `section` titles in the plugin's `order`: on/off settings with a Discord icon (`icon`), pick-one settings as buttons (four choices or fewer), a drop-down (up to sixteen) or a drop-down with a search (more than sixteen), text fields, and colour settings. While something is unsaved, a gold card with Save ends the page |
 | Updater | `Endcord Phoenix v<version>`, the last check in its colour, "Check for updates" and "What's new". "Check for updates" runs `endcord-launch --check-update`, which asks GitHub and downloads a newer release for the next start | Settings: Update automatically, Include pre-releases, a note for a problem, a staged update or a skipped version, and "Go back to v…" after an update, which runs `endcord-launch --rollback --restart`. Safety: the release signature, the installed files against what the last update put in, and the kept version, each "waiting" until checked |
 
 The filter, the tags, the open drop-down, the open settings panel and the search are kept in the loader while Discord
@@ -264,16 +259,10 @@ runs (`page::View`). The search empties when the page closes.
 
 ### The settings panel
 
-A plugin card's gear opens a panel in the card's row, just under its title line, over the cards below. It has the
-plugin's name, a close cross, a switch per on/off setting, a row of buttons per pick-one setting, a text field per number
-or text setting, the plugin's own buttons, and a line per permission it declared ("Can connect to other websites"). A
-plugin with none of these has no gear. The cards behind it dim, and a click on the panel never flips a card under it.
-
-The panel is `position: absolute`, in a box that blocks clicks but lets the scroll wheel through (hitbox behaviour 2,
-BlockMouseExceptScroll, which Discord's own floating layers use), so a panel taller than the window scrolls with the
-page. Discord paints a div's children in the order they were added. With a panel open, the rows are added bottom row
-first into a `flex-direction: column-reverse` column, so each row paints over the rows under it and the panel over the
-cards below it. The column gets bottom padding as tall as the panel can be, so a panel opened low down isn't cut off.
+A plugin's gear opens a modal with its name, a close button and its description. A warning appears above the
+controls when present. Permissions share one section below the settings. The modal is mounted last in the page
+so it paints above the list. Its backdrop blocks clicks but passes scrolling through to the page. Extra bottom
+padding lets the user scroll to the end of long panels. The vertical position is estimated from preceding rows.
 The first version used gpui's `Deferred`, and in the live Discord the cards dimmed but the panel never showed.
 
 ### Drop-downs
@@ -408,12 +397,12 @@ Run these in order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: i
      "Position in the settings sidebar" says.
    - Log: `settings: Endcord Settings group added at … as group 1`.
 2. Layout.
-   - Click "Endcord": a header card (title, version line, Relaunch Discord), then General, Developer, Troubleshooting
+   - Click "Endcord": a header (title, version line, Relaunch Discord), then General, Developer, Troubleshooting
      and About. Every card has room inside, and no text runs out of its card.
    - If it crashes, the probe names the builder. Check it against the table above.
    - If the status line or the tags aren't coloured, the text refinement's colour is off. Nothing else depends on it.
-   - Click "Plugins": the counts in the header card, then on the page the search box and the two drop-downs, then
-     plugin cards two to a row, the same width, scrolling to the bottom.
+   - Click "Plugins": the counts in the header, then on the page the search box and the two drop-downs, then
+     two equal-width plugin cards per row, scrolling to the bottom.
    - Click "Custom Profile" with CustomProfile on: the header's buttons sit on their own line under the title.
    - Click "Account": the page closes and Account works as normal.
 3. Switches and buttons.
@@ -449,9 +438,6 @@ Run these in order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: i
 6. Starts that end early. Close Discord from Task Manager within 30 s of starting it, three times. The fourth start
    shows "Plugins are off for this start" on the Endcord page, with the plugins turned on since it last stayed up.
    Relaunch brings them back. Closing Discord normally, or with Relaunch, never counts.
-7. Language. Pick Türkçe under General: every page and the plugins' settings switch at once, plugin names and what you
-   typed stay as they are. Relaunch: the sidebar's heading and rows follow.
-
 ## Rules
 
 - Clean-room: no code from Sunbird or other Phoenix projects. Ideas from their documentation only.
