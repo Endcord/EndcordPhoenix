@@ -1,6 +1,6 @@
 # Roadmap
 
-Written 2026-11-27 against Discord Phoenix 0.1.0.2208 on Windows x86-64, updated 2026-12-05 and 2026-12-09.
+Written 2026-11-27 against Discord Phoenix 0.1.0.2208 on Windows x86-64, updated 2026-12-25.
 
 Endcord Phoenix is not a port of Endcord, and the client forces that. Phoenix has no JavaScript engine and no CSS. Of
 Endcord's 482 plugins, 267 (55%) rewrite Discord's JavaScript and 173 (36%) more look its internals up through webpack,
@@ -80,7 +80,7 @@ seconds. That was fine for the tool and hopeless for a loader at startup.
 The gateway hook is verified on the real build. [HOOKING-NOTES.md](HOOKING-NOTES.md) has how to check it on a live run
 when a new build breaks it.
 
-## Phase 3: the HTTP hook (in progress)
+## Phase 3: the HTTP hook (partly done)
 
 The request API is in: `http.onRequest`, `http.onResponse` and `ctx.discord.request` (`crates/runtime`), with the
 plugins that use it written and tested against `StandIn`. Some requests are already hooked on the live client, each at
@@ -90,11 +90,14 @@ a function found by its shape and cached per build ([ARCHITECTURE.md](ARCHITECTU
   about `POST /channels/{id}/typing` there, and skips the function when they block it. Silent Typing is that plugin.
 - The content of messages you send, your voice state, attachment names, and the profiles you open.
 
+- The profile parser, attachment serializer and message serializer are hooked on Linux and Windows. The serde hooks
+  follow the struct argument even when newer builds pass a hidden result pointer first.
+
 What's left is the general hook: locating Discord's request builder (candidates are in
 [HOOKING-NOTES.md](HOOKING-NOTES.md)), confirming its calling convention with a first-call argument dump, then the
 loader's detour and `PhoenixHost::api`, so the host can sign a call as the user without the token reaching JavaScript.
 That code lives in `crates/http`, shared with mobile and far from the UI, so it is among the least likely to move. Until
-then the outgoing plugins (No Track, No Reply Mention) aren't shipped, rather than shipped broken.
+then `discord.request` rejects and the outgoing plugins that need it aren't shipped, rather than shipped broken.
 
 ## Phase 4: settings in a separate window (retired)
 
@@ -133,18 +136,20 @@ list.
 - The updater checks every file against `SHA256SUMS` and the PE headers, keeps the version it replaced, and can go back.
 - The parsers are tested against damaged ELF, Mach-O and PE images, field by field, and must never panic.
 
-## Phase 7: other platforms (started)
+## Phase 7: other platforms (done for Linux x86-64)
 
-- Done: sigscan reads ELF and Mach-O, x86-64 and ARM64. `hook` installs x86-64 and ARM64 hooks on Linux and macOS.
-  The loader loads on Linux and macOS (preloaded), runs plugins that need no hooks and reports what it finds.
-- Next: measure a Linux or macOS Phoenix build, if Discord ships one, and turn the hooks on there.
-- Android and iOS: the scanner and the ARM64 hooks build for them and CI checks them, but there's no way in without
-  patching, re-signing or repackaging Discord's apps, which Endcord doesn't do. That part is open.
+- Done: sigscan reads ELF and Mach-O, x86-64 and ARM64, and `hook` installs x86-64 and ARM64 hooks. Linux x86-64 has
+  the full loader, native pages, Message Logger hooks and launcher on the installed Phoenix builds (PLATFORMS.md).
+- macOS builds and its code paths are tested, but the hardened runtime refuses `DYLD_INSERT_LIBRARIES`, so Endcord
+  only reports there unless Discord ships a build that allows preloading.
+- Android and iOS: the scanner and the ARM64 hooks build for them and CI checks the crates that don't need QuickJS, but
+  there is no way in without patching, re-signing or repackaging Discord's apps, which Endcord doesn't do.
 
 ## Later
 
-- Installer integration.
+- Windows installer integration. Linux has the desktop menu install in `endcord-launch --install`.
 - More of Endcord's plugins, where they are worth re-implementing.
+- A general HTTP hook for `discord.request` on the platforms where the request builder can be located safely.
 
 ## Not doing
 

@@ -4,44 +4,55 @@
 
 What the `architecture` branch adds over `main` (420c8b8).
 
-### New
+### Platforms
 
-- Starter packs under Profiles on the Plugins page: Popular, Privacy and Streaming turn on their plugins with one
-  press. A fresh install is pointed at them.
-- Turkish. Language under General translates every page and the plugins' settings; the sidebar follows after a
-  relaunch.
-- Seven plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording and
+- Linux x86-64 is a full target: the loader hooks the gateway, messages, voice state, profiles, attachments, typing,
+  Member Since, telemetry blocker and the native Message Logger hooks, draws the settings pages, and the launcher
+  handles `--install`, `--restart`, updates and rollback.
+- The scanner reads PE, ELF and Mach-O on x86-64 and AArch64; hooks install on x86-64 and AArch64. macOS is held back by
+  Discord's hardened runtime, so it builds, runs the tests and reports only. Android and iOS have scanner support only.
+- Page builders and the serde hooks are measured for Phoenix 2.0.102220. The message and attachment serializers now
+  return through a hidden pointer on that build, which the hooks detect and follow.
+- `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
+  workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
+
+### Plugins and settings
+
+- Seven more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording and
   VoiceJoinMessages.
-- Install a plugin from a copied link, and update plugins that came that way.
-- Plugin profiles, settings snapshots you can restore, and Copy diagnostics for bug reports.
-- `endcord-check` lists what works on a Discord build and what a failure turns off.
-- Linux and macOS: the loader runs in report-only mode. The scanner reads ELF and Mach-O, x86-64 and ARM64, and ARM64
-  hooks install. See [PLATFORMS.md](docs/PLATFORMS.md).
+- Native Message Logger actions and deleted-message colour on Linux, with the history kept when delivery is not
+  confirmed. Elsewhere it falls back to marking deleted messages in the text.
+- Each plugin runs in its own JavaScript runtime with its own time and memory limits, storage cap and request slots,
+  and reaches only what it declares in `permissions`. Secrets are redacted from logs and errors.
+- `minEndcord`, `platforms`, `conflicts` and `warning` in a plugin's definition; `ctx.platform`, `ctx.endcordVersion`
+  and `ctx.language` at runtime.
+- Privacy settings: block Discord telemetry, strip tracking parameters from opened links, and an offline mode that
+  stops Endcord's own network requests.
+- Plugins can be installed from a copied link and updated from it, settings snapshots can be restored, and diagnostics
+  can be copied for a bug report.
+- The plugin settings modal, filters, layout and text were reworked, and the native page code was split by concern.
 
 ### Updates
 
-- Files are downloaded one by one and installed only if each matches `SHA256SUMS` and is a whole x86-64 binary.
+- Files are downloaded one by one and installed only if each matches `SHA256SUMS` and is a whole binary of the right
+  kind.
 - Go back to the version before the last update, from the Updater page or `endcord-launch --rollback`. An update that
   keeps ending early, even with plugins held back, is undone on its own.
 - Signed updates: once release keys are set up ([RELEASING.md](docs/RELEASING.md)), nothing is installed unless
   `SHA256SUMS` is signed, and the signature covers the version.
 - A Safety section on the Updater page says what was checked, and "waiting" for what wasn't yet.
+- `--check-update` respects offline mode like every other request Endcord makes.
 
 ### When something goes wrong
 
 - A crash in one of Endcord's hooks turns that feature off on that Discord build until you turn it back on.
 - Three starts in a row that end early make the next one run with plugins off, and the Endcord page names the plugins
   turned on since Discord last stayed up.
-- A Discord build that moves the gateway handler loses gateway events only; the pages and the rest keep working.
+- A Discord build that moves one hook loses only that feature; the rest still runs.
 - One bad value in `config.json` no longer turns every plugin off.
-
-### Plugins
-
-- Each plugin runs in its own JavaScript runtime with its own time and memory limits, and reaches only what it
-  declares in `permissions`. Storage is capped, requests are rationed per plugin, and secrets are redacted from logs.
-- `minEndcord`, `platforms`, `conflicts` and `warning` in a plugin's definition; `ctx.platform`,
-  `ctx.endcordVersion` and `ctx.language` at runtime.
-- Diagnostics name the plugins slowest to start, largest and longest running.
+- The engine queue is bounded at 256 jobs. Rejected hooks pass traffic through, expired calls are skipped, and
+  Message Logger deletions keep their own reserve.
+- Storage read and write failures reach the plugin instead of looking like an empty file or a silent drop.
 
 ### Faster
 
