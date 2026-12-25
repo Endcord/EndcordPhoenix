@@ -104,7 +104,10 @@ fn hooked_sites(image: &Image<'_>, index: &LazyIndex<'_, '_>, checks: &mut Vec<C
         ("media loader", "pictures from plugins", sites.media),
     ] {
         let result = match site {
-            Some(site) => hookable(image, Function { begin: site.begin, end: site.end, guessed: false }).map(|at| format!("{at}, field at {:#x}", site.offset)),
+            Some(site) => hookable(image, Function { begin: site.begin, end: site.end, guessed: false }).map(|at| {
+                let arg = if site.arg == 1 { ", second argument" } else { "" };
+                format!("{at}, field at {:#x}{arg}", site.offset)
+            }),
             None => Err("not found".into()),
         };
         checks.push(Check { name: name.into(), feature, result, millis: 0 });
