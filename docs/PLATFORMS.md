@@ -19,7 +19,7 @@ Full on x86-64. `endcord-launch` finds Discord Phoenix in common install paths (
 `--exe <path>`, adds `libendcord.so` to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`; `--install`, `--uninstall`,
 `--restart`, `--plain`, `--reset-guard`, `--no-update`, `--check-update` and `--rollback` work as on Windows. Set
 `ENDCORD_REPORT_ONLY=1` to keep hooks off, or `ENDCORD_NATIVE_PAGE=0` to open Endcord's folder from the sidebar instead
-of drawing the in-Discord pages.
+of drawing the in-Discord pages. For official versioned installs, `--restart` only stops processes under the same channel install root.
 
 The library's constructor takes itself out of `LD_PRELOAD` so Discord's child processes start without it, resolves the
 mapped image base via `dl_iterate_phdr`, installs the `sigaction` crash guard (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`)

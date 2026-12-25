@@ -42,21 +42,34 @@ pub fn spawn(preload: &Preload) -> Result<Child, Error> {
     command.spawn().map_err(|error| Error::Start(error.to_string()))
 }
 
+/// A versioned Phoenix executable belongs to the install root above its version directory.
+fn phoenix_install_root(exe: &Path) -> Option<&Path> {
+    let bin = exe.parent()?;
+    let version = bin.parent()?;
+    if exe.file_name()? != "discord-phoenix" || bin.file_name()? != "bin" {
+        return None;
+    }
+    endcord_common::update::Version::parse(version.file_name()?.to_str()?.strip_prefix("phoenix-")?)?;
+    version.parent()
+}
+
+fn same_linux_install(wanted: &Path, link: &Path) -> bool {
+    // procfs marks an executable removed by the updater with this exact suffix.
+    let link = Path::new(std::ffi::OsStr::from_bytes(link.as_os_str().as_bytes().strip_suffix(b" (deleted)").unwrap_or(link.as_os_str().as_bytes())));
+    link == wanted || phoenix_install_root(wanted).is_some_and(|root| phoenix_install_root(link) == Some(root))
+}
+
 /// Processes running `exe`: through `/proc` on Linux, and `ps` where there is no `/proc` (macOS).
-/// When `exe` is `discord-phoenix`, also matches an older auto-updated `phoenix-2.0.*` instance.
+/// Also matches older auto-updated builds under the same Phoenix install root.
 pub fn running(exe: &Path) -> Vec<u32> {
     let Ok(wanted) = exe.canonicalize() else { return Vec::new() };
-    let match_phoenix = wanted.file_name().and_then(|n| n.to_str()) == Some("discord-phoenix");
     if let Ok(entries) = std::fs::read_dir("/proc") {
         return entries
             .flatten()
             .filter_map(|entry| {
                 let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
                 let link = std::fs::read_link(entry.path().join("exe")).ok()?;
-                let same = link == wanted
-                    || (match_phoenix
-                        && link.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "discord-phoenix" || n.starts_with("discord-phoenix ")));
-                same.then_some(pid)
+                same_linux_install(&wanted, &link).then_some(pid)
             })
             .collect();
     }
@@ -228,5 +241,47 @@ mod tests {
         let left = super::stop(&[pid], Duration::from_secs(2));
         _ = child.wait();
         assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod install_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn running_matches_only_the_target_install_including_retired_builds() {
+        let root = std::env::temp_dir().join(format!("endcord-launcher-channels-{}", std::process::id()));
+        let executable = |channel: &str, version: &str| root.join(channel).join(format!("phoenix-{version}/bin/discord-phoenix"));
+        let start = |exe: &Path| {
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            // Copy out of process so a concurrent test cannot inherit the writable executable descriptor.
+            assert!(Command::new("cp").arg("/bin/sleep").arg(exe).status().unwrap().success());
+            Command::new(exe).arg("30").spawn().unwrap()
+        };
+        let old_path = executable("discordcanary", "2.0.1");
+        let target = executable("discordcanary", "2.0.2");
+        let stable = executable("discord", "2.0.2");
+        let ptb = executable("discordptb", "2.0.2");
+        let mut children = [start(&old_path), start(&target), start(&stable), start(&ptb)];
+        fs::remove_file(old_path).unwrap();
+
+        let found = running(&target);
+        let expected = [children[0].id(), children[1].id()];
+        let unrelated = [children[2].id(), children[3].id()];
+        let test_pids: Vec<_> = found.iter().copied().filter(|pid| expected.contains(pid) || unrelated.contains(pid)).collect();
+        let remaining = crate::stop(&test_pids, Duration::from_secs(2));
+        let running_other_channels = children[2..].iter_mut().all(|child| child.try_wait().unwrap().is_none());
+        for child in &mut children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(found.len(), expected.len());
+        assert!(expected.iter().all(|pid| found.contains(pid)));
+        assert!(unrelated.iter().all(|pid| !found.contains(pid)));
+        assert!(remaining.is_empty());
+        assert!(running_other_channels);
     }
 }
