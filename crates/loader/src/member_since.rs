@@ -21,6 +21,14 @@ const WINDOWS_CALL: usize = 54;
 const WINDOWS_RARE: &str = "B0 CA A2 4A 01 00 00 48 01 C8 B9 E8 03 00 00 31 D2 48 F7 F1";
 const WINDOWS_RARE_AT: u32 = 17;
 
+/// Phoenix 2.0 Windows divides by 1000 with its reciprocal and sets up the call arguments before the two stack
+/// addresses. The call is the same `(out, cx, unix seconds)` date helper.
+const WINDOWS_2_SITE: &str = "48 8B 85 ?? ?? ?? ?? 48 8B 08 48 C1 E9 16 48 B8 00 B0 CA A2 4A 01 00 00 48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 \
+                    48 F7 E1 49 89 D0 48 8D 8D ?? ?? ?? ?? 48 8D 95 ?? ?? ?? ?? E8 ?? ?? ?? ??";
+const WINDOWS_2_CALL: usize = 57;
+const WINDOWS_2_RARE: &str = "48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 48 F7 E1 49 89 D0";
+const WINDOWS_2_RARE_AT: u32 = 24;
+
 const LINUX_SITE: &str = "48 8B 08 48 C1 E9 16 48 B8 00 B0 CA A2 4A 01 00 00 48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 48 F7 E1 \
                     48 8D BC 24 ?? ?? ?? ?? 48 8D 74 24 ?? FF 15 ?? ?? ?? ??";
 const LINUX_CALL: usize = 46;
@@ -34,19 +42,29 @@ static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 /// The date helper the Member Since call site uses, if the site is found exactly once
 pub fn derive(image: &Image<'_>) -> Result<Function, String> {
-    let (site_text, rare_text, rare_at, call_offset) = if image.format() == endcord_sigscan::Format::Pe {
-        (WINDOWS_SITE, WINDOWS_RARE, WINDOWS_RARE_AT, WINDOWS_CALL)
+    let tables: &[(&str, &str, u32, usize)] = if image.format() == endcord_sigscan::Format::Pe {
+        &[(WINDOWS_SITE, WINDOWS_RARE, WINDOWS_RARE_AT, WINDOWS_CALL), (WINDOWS_2_SITE, WINDOWS_2_RARE, WINDOWS_2_RARE_AT, WINDOWS_2_CALL)]
     } else {
-        (LINUX_SITE, LINUX_RARE, LINUX_RARE_AT, LINUX_CALL)
+        &[(LINUX_SITE, LINUX_RARE, LINUX_RARE_AT, LINUX_CALL)]
     };
-    let pattern = Pattern::parse(site_text).map_err(|error| error.to_string())?;
-    let rare = Pattern::parse(rare_text).map_err(|error| error.to_string())?;
-    let sites: Vec<u32> = image
-        .find_code(&rare)
-        .into_iter()
-        .filter_map(|at| at.checked_sub(rare_at))
-        .filter(|&site| image.read(site, pattern.len()).is_some_and(|bytes| pattern.find_in(bytes) == [0]))
-        .collect();
+    let mut sites = Vec::new();
+    let mut call_offset = 0usize;
+    for &(site_text, rare_text, rare_at, offset) in tables {
+        let pattern = Pattern::parse(site_text).map_err(|error| error.to_string())?;
+        let rare = Pattern::parse(rare_text).map_err(|error| error.to_string())?;
+        let found: Vec<u32> = image
+            .find_code(&rare)
+            .into_iter()
+            .filter_map(|at| at.checked_sub(rare_at))
+            .filter(|&site| image.read(site, pattern.len()).is_some_and(|bytes| pattern.find_in(bytes) == [0]))
+            .collect();
+        if !found.is_empty() {
+            call_offset = offset;
+            sites.extend(found);
+        }
+    }
+    sites.sort_unstable();
+    sites.dedup();
     let [site] = sites.as_slice() else { return Err(format!("the Member Since call site matched {} times, want 1", sites.len())) };
     let call = site + call_offset as u32;
     let mut target = if image.read(call, 2) == Some(&[0xff, 0x15]) {
