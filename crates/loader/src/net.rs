@@ -123,10 +123,31 @@ pub fn fetch_now(plugin: &str, request: Request, timeout: Duration) -> Answer {
 }
 
 fn run(request: &Request) -> Answer {
-    match run_bytes(request) {
+    match run_bytes(request, None) {
         Ok((status, bytes)) => Answer::Done { status, body: String::from_utf8_lossy(&bytes).into_owned() },
         Err(error) => Answer::Failed(error),
     }
+}
+
+/// A request sent as the signed-in user. `token` never comes from plugin JavaScript and never leaves this module.
+pub fn api(token: &str, method: &str, url: &str, body: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+    if is_offline() {
+        return Err("offline mode is on".into());
+    }
+    if !url.starts_with("https://discord.com/api/v10/") || !token_ok(token) {
+        return Err("discord.request: invalid API target".into());
+    }
+    let mut headers = vec![("Accept".into(), "application/json".into())];
+    if body.is_some() {
+        headers.push(("Content-Type".into(), "application/json".into()));
+    }
+    let request = Request { url: url.to_owned(), method: method.to_owned(), headers, body: body.map(str::to_owned) };
+    run_bytes(&request, Some(token))
+}
+
+/// Whether a session token is safe to put in a header. Tokens are base64url-ish, never whitespace or control bytes.
+pub fn token_ok(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 256 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+' | b'/' | b'='))
 }
 
 /// Blocking https GET, for sounds
@@ -137,7 +158,7 @@ pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err("only https:// addresses are fetched".into());
     }
-    run_bytes(&Request { url: url.to_owned(), method: "GET".into(), headers: Vec::new(), body: None })
+    run_bytes(&Request { url: url.to_owned(), method: "GET".into(), headers: Vec::new(), body: None }, None)
 }
 
 /// No credentials or cookies from plugins, and no header injection
@@ -172,7 +193,7 @@ mod winhttp {
         }
     }
 
-    pub fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
+    pub fn run_bytes(request: &Request, authorization: Option<&str>) -> Result<(u16, Vec<u8>), String> {
         let url = wide(&request.url);
         let mut host = vec![0u16; 256];
         let mut path = vec![0u16; 4096];
@@ -225,6 +246,9 @@ mod winhttp {
             if sendable(name, value) {
                 headers.push_str(&format!("{name}: {value}\r\n"));
             }
+        }
+        if let Some(token) = authorization {
+            headers.push_str(&format!("Authorization: {token}\r\n"));
         }
         let headers = wide(&headers);
         let body = request.body.as_deref().unwrap_or_default().as_bytes();
@@ -280,15 +304,53 @@ mod winhttp {
 
 #[cfg(not(windows))]
 mod curl {
+    use std::fs::OpenOptions;
     use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{MOST, Request, TIMEOUT, sendable};
 
     /// curl's exit code when the answer passes `--max-filesize`
     const TOO_BIG: i32 = 63;
+    static NEXT_CONFIG: AtomicU64 = AtomicU64::new(1);
 
-    pub fn run_bytes(request: &Request) -> Result<(u16, Vec<u8>), String> {
+    /// A curl config file removed when it drops
+    struct ConfigFile(std::path::PathBuf);
+
+    impl ConfigFile {
+        fn with_header(token: &str) -> Result<Self, String> {
+            let folder = std::env::temp_dir();
+            for _ in 0..10 {
+                let number = NEXT_CONFIG.fetch_add(1, Ordering::Relaxed);
+                let path = folder.join(format!("endcord-api-{}-{number}.cfg", std::process::id()));
+                match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+                    Ok(mut file) => {
+                        // Token characters were checked before the call, so no quotes or newlines reach the config
+                        let config = format!("header = \"Authorization: {token}\"\n");
+                        if let Err(error) = file.write_all(config.as_bytes()) {
+                            drop(file);
+                            let _ = std::fs::remove_file(&path);
+                            return Err(format!("couldn't write the request config: {error}"));
+                        }
+                        return Ok(Self(path));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(format!("couldn't make the request config: {error}")),
+                }
+            }
+            Err("couldn't make the request config".into())
+        }
+    }
+
+    impl Drop for ConfigFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    pub fn run_bytes(request: &Request, authorization: Option<&str>) -> Result<(u16, Vec<u8>), String> {
         let method = request.method.to_ascii_uppercase();
         let body = request.body.clone().unwrap_or_default().into_bytes();
         let mut command = Command::new("curl");
@@ -317,6 +379,17 @@ mod curl {
                 command.arg("--header").arg(format!("{name}: {value}"));
             }
         }
+        let _config = match authorization {
+            Some(token) => {
+                if !super::token_ok(token) {
+                    return Err("discord.request: invalid token".into());
+                }
+                let config = ConfigFile::with_header(token)?;
+                command.arg("--config").arg(&config.0);
+                Some(config)
+            }
+            None => None,
+        };
         let upload = method != "HEAD" && !body.is_empty();
         if method == "HEAD" {
             command.args(["--head", "--output", "/dev/null"]);
@@ -406,6 +479,14 @@ mod tests {
         let request = Request { url: "https://example.invalid/".into(), method: "DELETE".into(), headers: Vec::new(), body: None };
         fetch("test", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
         assert!(receiver.recv().unwrap(), "only GET, POST and HEAD");
+    }
+
+    #[test]
+    fn session_tokens_must_be_header_safe() {
+        assert!(token_ok("MTM5MDYw.G69Pwa.abc-def_123"));
+        assert!(!token_ok(""));
+        assert!(!token_ok("token\r\nX: y"));
+        assert!(!token_ok("has space"));
     }
 
     #[test]

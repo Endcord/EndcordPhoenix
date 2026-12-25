@@ -88,7 +88,19 @@ impl Host for PhoenixHost {
     }
 
     fn api(&self, _plugin: &str, _request: &ApiRequest) -> Result<ApiResponse, String> {
-        Err("discord.request isn't available yet: this build of Endcord Phoenix doesn't hook Discord's HTTP client".into())
+        Err("discord.request: couldn't start the request worker".into())
+    }
+
+    fn api_async(&self, plugin: &str, request: u32, data: &ApiRequest) -> bool {
+        let plugin = plugin.to_owned();
+        let data = data.clone();
+        std::thread::Builder::new()
+            .name("endcord-api".into())
+            .spawn(move || {
+                let answer = crate::api::call(&data);
+                crate::running::api_answered(plugin, request, answer);
+            })
+            .is_ok()
     }
 
     fn me(&self) -> Option<String> {

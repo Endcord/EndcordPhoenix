@@ -4,6 +4,7 @@
 //! leaves Discord alone.
 //! On Linux and macOS it is preloaded instead, and only reports and runs plugins: see `unix.rs`.
 
+mod api;
 pub mod check;
 pub mod gateway;
 pub mod guard;

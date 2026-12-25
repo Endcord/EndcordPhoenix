@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use endcord_common::{Config, Paths, Status};
-use endcord_runtime::{EngineThread, Options, Outcome};
+use endcord_runtime::{ApiResponse, EngineThread, Options, Outcome};
 
 use crate::gateway::{Plugins, Stats};
 use crate::host::PhoenixHost;
@@ -216,10 +216,36 @@ pub(crate) fn fetched(plugin: String, request: u32, answer: Answer) {
     });
 }
 
+/// Async `discord.request` answers that arrive during startup
+type ApiAnswer = Result<ApiResponse, String>;
+static EARLY_API_ANSWERS: Mutex<Vec<(String, u32, ApiAnswer)>> = Mutex::new(Vec::new());
+
+/// Hands a `discord.request` answer back to the plugin that asked
+pub(crate) fn api_answered(plugin: String, request: u32, answer: ApiAnswer) {
+    let Some(loader) = LOADER.get() else {
+        EARLY_API_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((plugin, request, answer));
+        if LOADER.get().is_some() {
+            hand_over_early_answers();
+        }
+        return;
+    };
+    loader.engine.post(move |engine| match answer {
+        Ok(response) => {
+            let body = serde_json::to_string(&response.body).unwrap_or_else(|_| "null".into());
+            engine.api_answered(&plugin, request, response.status, &body, "");
+        }
+        Err(error) => engine.api_answered(&plugin, request, 0, "", &error),
+    });
+}
+
 fn hand_over_early_answers() {
     let early = std::mem::take(&mut *EARLY_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     for (plugin, request, answer) in early {
         fetched(plugin, request, answer);
+    }
+    let early = std::mem::take(&mut *EARLY_API_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    for (plugin, request, answer) in early {
+        api_answered(plugin, request, answer);
     }
 }
 
