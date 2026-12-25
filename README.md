@@ -10,10 +10,9 @@ you open, users' fields and the pictures Phoenix loads. A general HTTP hook is t
 
 | Platform | State |
 |---|---|
-| Windows | Works: hooks, plugins and the settings pages |
-| Linux | x86-64 loader, plugins and native settings on compatible Phoenix builds |
-| macOS | Same as Linux where the build allows a preloaded library; Phoenix's hardened runtime doesn't, and Endcord doesn't re-sign Discord |
-| Android, iOS | The scanner reads their binaries (ELF, Mach-O, ARM64). Endcord doesn't patch or re-sign Discord's apps, so there's no installer |
+| Windows | x86-64: hooks, plugins and the settings pages |
+| Linux | x86-64: hooks, plugins and the settings pages |
+| macOS, Android, iOS | Set aside for now. Not built or supported in this release. |
 
 [PLATFORMS.md](docs/PLATFORMS.md) has the details.
 
@@ -27,7 +26,7 @@ time, and Endcord keeps running on the web client.
 |---|---|
 | `crates/runtime` | The plugin engine: a QuickJS runtime per plugin with its own time and memory limits, the permissions it declares, the `endcord` API, and `StandIn`, a fake client for tests |
 | `crates/sigscan` | Finds code in a client build (PE, ELF or Mach-O; x86-64 or ARM64) by the strings it uses and the calls it makes, never by fixed offsets. `cargo run --release --example anchors -- <exe> <text>...` reports what a locator would match |
-| `crates/hook` | Inline hooks, x86-64 and ARM64, on Windows, Linux and macOS. A function's first instructions move to a trampoline and a jump to the detour takes their place |
+| `crates/hook` | Inline hooks for x86-64 on Windows and Linux. A function's first instructions move to a trampoline and a jump to the detour takes their place |
 | `crates/loader` | `endcord.dll`, loaded into Discord. Finds its code, hooks the gateway, runs the engine and draws Endcord's settings pages |
 | `crates/launcher` | Installs updates, then starts Discord with the loader. `endcord-launch` is the CLI |
 | `crates/common` | What the loader and the launcher share: config, status, updates, the built-in plugins, and the content of Endcord's pages |
@@ -38,7 +37,7 @@ time, and Endcord keeps running on the web client.
 Docs:
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together
-- [PLATFORMS.md](docs/PLATFORMS.md): what works on Windows, Linux and macOS
+- [PLATFORMS.md](docs/PLATFORMS.md): what works on Windows and Linux, and what is set aside
 - [PLUGINS.md](docs/PLUGINS.md): every built-in plugin and how it differs from Endcord's
 - [SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md): how the pages are drawn inside Discord, and a live-test checklist
 - [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
@@ -69,7 +68,7 @@ Discord's cookies or credentials. A plugin gets only the permissions it declares
 
 ## Build and run
 
-You need Rust 1.88 or newer and, on Windows, the MSVC build tools (QuickJS is C).
+You need Rust 1.88 or newer and a C compiler for QuickJS: the MSVC build tools on Windows, gcc or clang on Linux.
 
 ```
 cargo test --workspace
@@ -87,7 +86,7 @@ the update check once, and `--dry-run` checks a build in a Discord that never ru
 `endcord-check` (or `endcord-check <Discord.exe>`) runs every lookup against the build and lists what still works and
 what a failure turns off.
 
-To build and launch on Linux x86-64, use a C compiler for QuickJS. See [PLATFORMS.md](docs/PLATFORMS.md) for macOS limitations:
+To build and launch on Linux x86-64, use a C compiler for QuickJS:
 
 ```
 cargo build --release -p endcord-launcher -p endcord-loader

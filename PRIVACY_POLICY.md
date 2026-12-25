@@ -22,6 +22,6 @@ Plugins you turn on can contact the services they name:
 
 `ctx.discord.request` is not available on Phoenix yet. Plugins cannot read your Discord token, email or phone number.
 
-Everything Endcord stores stays in its data folder: `%APPDATA%\EndcordPhoenix` on Windows,
-`~/.local/share/EndcordPhoenix` on Linux, and `~/Library/Application Support/EndcordPhoenix` on macOS. Removing that
-folder removes all of it. Logs stay there too, and secrets marked in plugin settings are redacted.
+Everything Endcord stores stays in its data folder: `%APPDATA%\EndcordPhoenix` on Windows or
+`~/.local/share/EndcordPhoenix` on Linux. Removing that folder removes all of it. Logs stay there too, and secrets
+marked in plugin settings are redacted.

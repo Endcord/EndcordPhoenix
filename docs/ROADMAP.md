@@ -136,14 +136,13 @@ list.
 - The updater checks every file against `SHA256SUMS` and the PE headers, keeps the version it replaced, and can go back.
 - The parsers are tested against damaged ELF, Mach-O and PE images, field by field, and must never panic.
 
-## Phase 7: other platforms (done for Linux x86-64)
+## Phase 7: Linux, with other platforms set aside
 
-- Done: sigscan reads ELF and Mach-O, x86-64 and ARM64, and `hook` installs x86-64 and ARM64 hooks. Linux x86-64 has
-  the full loader, native pages, Message Logger hooks and launcher on the installed Phoenix builds (PLATFORMS.md).
-- macOS builds and its code paths are tested, but the hardened runtime refuses `DYLD_INSERT_LIBRARIES`, so Endcord
-  only reports there unless Discord ships a build that allows preloading.
-- Android and iOS: the scanner and the ARM64 hooks build for them and CI checks the crates that don't need QuickJS, but
-  there is no way in without patching, re-signing or repackaging Discord's apps, which Endcord doesn't do.
+- Windows x86-64 and Linux x86-64 are the release targets. Linux has the full loader, native pages, Message Logger
+  hooks and launcher on installed Phoenix builds.
+- macOS, Android and iOS are set aside for now. The scanner/hook groundwork stays in the tree, but those targets aren't
+  built, tested or released. `docs/PLATFORMS.md` says what would be needed later.
+- Windows on ARM, 32-bit and big-endian images aren't supported.
 
 ## Later
 

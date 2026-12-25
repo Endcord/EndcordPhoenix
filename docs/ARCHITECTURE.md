@@ -9,8 +9,8 @@ or with other Phoenix projects.
 | Crate | Role | Needs the client |
 |---|---|---|
 | `runtime` | QuickJS plugin engine, a runtime per plugin with its own limits and permissions, and the `endcord` API. Talks to the client only through the `Host` trait | no |
-| `sigscan` | Finds code in a client build (PE, ELF or Mach-O, x86-64 or AArch64) by strings, call shape and panic paths, never by fixed offsets. A one-pass `XrefIndex`, locators as a JSON manifest, and a `report` tool that checks a build | no |
-| `hook` | Inline hooks: x86-64 on Windows, Linux and macOS, AArch64 on Linux and macOS. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. The planners are pure and tested anywhere | no |
+| `sigscan` | Finds code in a client build (PE or ELF, x86-64 in release) by strings, call shape and panic paths, never by fixed offsets. A one-pass `XrefIndex`, locators as a JSON manifest, and a `report` tool that checks a build | no |
+| `hook` | Inline hooks for x86-64 on Windows and Linux. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. The planners are pure and tested anywhere | no |
 | `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, updates, and the content of Endcord's pages (`page`) | no |
 | `loader` | `endcord.dll` or `libendcord.so`, loaded into Discord. Finds the manifest's main functions in the live image, hooks what it finds (and stays out only if nothing can be hooked), runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
 | `launcher` | Installs a newer release if there is one, starts Discord with the loader (suspended injection on Windows, `LD_PRELOAD` on Linux), and ships the `endcord-launch` CLI | barely |
@@ -27,7 +27,7 @@ is tested without Discord.
 
 ### Files
 
-Everything lives under `%APPDATA%\EndcordPhoenix` on Windows, `$XDG_DATA_HOME/EndcordPhoenix` (or `~/.local/share/EndcordPhoenix`) on Linux, and `~/Library/Application Support/EndcordPhoenix` on macOS:
+Everything lives under `%APPDATA%\EndcordPhoenix` on Windows or `$XDG_DATA_HOME/EndcordPhoenix` (or `~/.local/share/EndcordPhoenix`) on Linux:
 
 | Path | What |
 |---|---|
@@ -167,8 +167,7 @@ history intact. This confirms delivery to the handler. The UI test independently
 
 The launcher starts Discord suspended on Windows and runs `endcord_init` in a remote thread before Discord's main
 thread has run an instruction, so the gateway hook is in place before the first frame. On Linux the loader is
-preloaded and its constructor installs the hooks before `main`, with the same rule. On macOS the hardened runtime
-keeps that from working, so the loader only reports.
+preloaded and its constructor installs the hooks before `main`, with the same rule.
 
 Nothing in the loader may take Discord down. `endcord_init` and the frame detour are each wrapped so any failure ends in
 running the original unchanged, and the watcher thread catches its own panics. A locator in the manifest that doesn't
@@ -204,7 +203,7 @@ plain data (JSON, text, numbers) run outside the scope, so a crash of Discord's 
 
 The crash guard only sees faults it can pin on a feature. `common/src/boot.rs` catches the rest: an abort, a hang that
 gets killed, a crash somewhere else. The loader writes `starting.json` at init and removes it after 30 seconds up, at a
-normal exit (`DllMain` on Windows, `atexit` on Linux and macOS), or when the launcher closes Discord itself. If
+normal exit (`DllMain` on Windows, `atexit` on Linux), or when the launcher closes Discord itself. If
 it's still there at the next start, that start ended early. After three in a row, one start runs with every plugin
 that's on kept off, and the Endcord page names the plugins turned on since Discord last stayed up
 (`last-good.json`). A plugin turned on during that start runs as usual. The next start is normal again.

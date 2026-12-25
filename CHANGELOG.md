@@ -9,8 +9,8 @@ What the `architecture` branch adds over `main` (420c8b8).
 - Linux x86-64 is a full target: the loader hooks the gateway, messages, voice state, profiles, attachments, typing,
   Member Since, telemetry blocker and the native Message Logger hooks, draws the settings pages, and the launcher
   handles `--install`, `--restart`, updates and rollback.
-- The scanner reads PE, ELF and Mach-O on x86-64 and AArch64; hooks install on x86-64 and AArch64. macOS is held back by
-  Discord's hardened runtime, so it builds, runs the tests and reports only. Android and iOS have scanner support only.
+- Windows x86-64 and Linux x86-64 are the release targets. macOS, Android and iOS are set aside for now and aren't built,
+  tested or released.
 - Page builders and the serde hooks are measured for Phoenix 2.0.102220. The message and attachment serializers now
   return through a hidden pointer on that build, which the hooks detect and follow.
 - `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A

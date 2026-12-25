@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux (x86-64) and macOS (arm64) build the loader and launcher too, in report-only mode
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Release targets only. macOS, Android and iOS are set aside for now.
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,28 +34,3 @@ jobs:
         if: runner.os == 'Linux'
         # Since Node 21, --test doesn't search a folder, so name the file
         run: node --test tools/profiles-mirror/mirror.test.mjs
-
-  mobile:
-    name: check (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-linux-android
-            os: ubuntu-latest
-          - target: aarch64-apple-ios
-            os: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      # The runtime, loader and launcher aren't checked here: rquickjs ships no QuickJS bindings for Android or iOS, and
-      # generating them needs its bindgen feature, which adds dependencies
-      - name: Clippy the crates that are plain Rust
-        run: cargo clippy --locked --target ${{ matrix.target }} -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets

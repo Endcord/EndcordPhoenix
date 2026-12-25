@@ -108,7 +108,7 @@ Besides `name`, `description`, `authors` and `permissions`, a plugin may declare
 
 - `minEndcord: "0.2.0"`: the oldest Endcord it runs on. An older one lists it and says why it won't start.
 - `platforms: ["windows"]`: where it runs. Left out, it runs everywhere. Most plugins need Discord's hooks, which
-  Windows and Linux have today; macOS depends on the build.
+  Windows and Linux have today.
 - `conflicts: ["other-id"]`: plugins that change the same thing in a way that doesn't combine. Turning this one on
   turns those off, and the Plugins page says so.
 - `warning: "..."`: shown on its card and page when it can surprise someone.

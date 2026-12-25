@@ -151,23 +151,3 @@ jobs:
           generate_release_notes: true
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-
-  # macOS builds are blocked by Discord's hardened runtime (docs/PLATFORMS.md) and stay as workflow preview artifacts.
-  preview:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --release -p endcord-loader -p endcord-launcher
-      - name: Package
-        run: |
-          out="endcord-phoenix-macos-arm64-preview"
-          mkdir -p "$out"
-          cp target/release/libendcord.dylib target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
-          tar -czf "$out.tar.gz" "$out"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: endcord-phoenix-macos-arm64-preview
-          path: endcord-phoenix-macos-arm64-preview.tar.gz
