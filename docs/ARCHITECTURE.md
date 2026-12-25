@@ -13,7 +13,7 @@ or with other Phoenix projects.
 | `hook` | Inline hooks for x86-64 on Windows and Linux. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. The planners are pure and tested anywhere | no |
 | `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, updates, and the content of Endcord's pages (`page`) | no |
 | `loader` | `endcord.dll` or `libendcord.so`, loaded into Discord. Finds the manifest's main functions in the live image, hooks what it finds (and stays out only if nothing can be hooked), runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
-| `launcher` | Installs a newer release if there is one, starts Discord with the loader (suspended injection on Windows, `LD_PRELOAD` on Linux), and ships the `endcord-launch` CLI | barely |
+| `launcher` | Installs a newer release if there is one, installs the app (desktop entry on Linux, Start menu shortcut and Apps & Features entry on Windows), starts Discord with the loader (suspended injection on Windows, `LD_PRELOAD` on Linux), and ships the `endcord-launch` CLI | barely |
 
 `runtime` ships `StandIn`, a fake client, so plugins, the API and the tests run without Discord. The built-in plugins
 (`plugins/*.js`) are tested against it with the payloads Discord sends.

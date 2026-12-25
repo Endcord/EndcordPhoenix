@@ -144,7 +144,8 @@ list.
 
 ## Later
 
-- Windows installer integration. Linux has the desktop menu install in `endcord-launch --install`.
+- More of Endcord's native Windows views. Windows shares the settings pages, message hooks, installer and launcher with
+  Linux; the message context menu and native deleted-message colour are still Linux-only.
 - More of Endcord's plugins, where they are worth re-implementing.
 - `http.onRequest` and `http.onResponse` for more Discord request sites, where the client can be hooked safely.
 

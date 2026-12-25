@@ -5,9 +5,14 @@ feature availability still depends on the build; run `endcord-check --full` agai
 
 ## Windows
 
-Full. `endcord-launch` starts Discord Phoenix suspended, injects `endcord.dll` and calls `endcord_init` before
-Discord's main thread runs. The loader resolves the manifest, hooks what it found, runs the plugin engine and the
-in-Discord pages, and writes `status.json`. Home: `%APPDATA%\EndcordPhoenix`.
+Full on x86-64. `endcord-launch` starts Discord Phoenix suspended, injects `endcord.dll` and calls `endcord_init`
+before Discord's main thread runs. The loader resolves the manifest, hooks what it found, runs the plugin engine and
+the in-Discord pages, and writes `status.json`. Run `endcord-launch --install` from the release zip to copy it to
+`%LOCALAPPDATA%\Programs\EndcordPhoenix`, add a Start menu shortcut and register it under Apps & Features;
+`endcord-launch --uninstall` removes them. `--restart`, `--plain`, `--no-update`, `--check-update`, `--rollback`,
+`--reset-guard`, `--minimized`, `--exe`, `--dll` and `--home` work as on Linux. Start with Windows uses `endcord-start.exe`
+at sign-in (the toggle is kept in `config.json`). Home: `%APPDATA%\EndcordPhoenix`; installed programs:
+`%LOCALAPPDATA%\Programs\EndcordPhoenix`.
 
 ## Linux
 
@@ -27,8 +32,9 @@ desktop notifications (`notify-send`), clipboard (`wl-copy`/`wl-paste`, `xclip`,
 sounds (`pw-play`, `paplay`, `ffplay`, `mpv`), and auto-updates from GitHub releases. Home:
 `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
 
-Run `endcord-check --full <path>` with the checker built for the target platform. The release workflow checks official
-Stable and PTB packages. Canary has a separate early-warning workflow.
+Run `endcord-check --full <path>` with the checker built for the target platform. It reads both ELF and PE images, so a
+Linux build can also check a Windows `Discord.exe`. The release workflow checks official Windows and Linux Stable and PTB
+packages. Canary has a separate early-warning workflow.
 
 ## Later
 

@@ -8,7 +8,9 @@ What the `architecture` branch adds over `main` (420c8b8).
 
 - Linux x86-64 is a full target: the loader hooks the gateway, messages, voice state, profiles, attachments, typing,
   Member Since, telemetry blocker and the native Message Logger hooks, draws the settings pages, and the launcher
-  handles `--install`, `--restart`, updates and rollback.
+  handles `--install`, `--restart`, updates and rollback. Plugins can hold F1 to F12 back on Linux too.
+- Windows x86-64 gets `endcord-launch --install` and `--uninstall` with a Start menu shortcut and Apps & Features entry.
+  The checker uses the platform's own measured tables when reading PE or ELF images.
 - Windows x86-64 and Linux x86-64 are the release targets. macOS, Android and iOS are set aside for now and aren't built,
   tested or released.
 - Page builders and the serde hooks are measured for Phoenix 2.0.102220. The message and attachment serializers now
