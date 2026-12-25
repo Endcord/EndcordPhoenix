@@ -1,6 +1,6 @@
 # Plugins
 
-The 70 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 70 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in the loader (`endcord.dll` or `libendcord.so`). Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
