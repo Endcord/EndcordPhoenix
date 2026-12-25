@@ -391,6 +391,11 @@ fn watch(chores: Chores) {
                 }
             }
             let mut status = loader.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            static REPORTED_REJECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let rejected = loader.engine.rejected_jobs();
+            if REPORTED_REJECTIONS.swap(rejected, std::sync::atomic::Ordering::Relaxed) != rejected {
+                loader.log.warn(&format!("plugin engine: {rejected} jobs rejected by the bounded queue"));
+            }
             let counters = loader.stats.snapshot();
             let counters_changed = counters != status.counters;
             let mut statuses = statuses;
