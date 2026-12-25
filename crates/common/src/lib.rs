@@ -624,6 +624,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "clap-text",
     "clear-urls",
     "client-side-block",
+    "copy-ids",
     "color-text",
     "custom-commands",
     "custom-profile",

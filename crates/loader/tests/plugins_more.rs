@@ -546,3 +546,17 @@ fn your_own_share_deleted_is_no_longer_counted_as_shared() {
     assert_eq!(host.toasts().last().unwrap().1, "Saved.", "reset and taken back: nothing more to do");
     no_errors(&host);
 }
+
+#[test]
+fn copy_ids_adds_message_menu_rows_and_copies_them() {
+    let (mut engine, host) = with(&["copy-ids"]);
+    let items = host.menu_items();
+    assert_eq!(items.len(), 2);
+    let key_of = |label: &str| items.iter().find(|(_, _, text)| text == label).unwrap().1.clone();
+    engine.action_data("copy-ids", &key_of("Copy Message ID"), r#"{"id":"42","channelId":"7"}"#);
+    engine.action_data("copy-ids", &key_of("Copy Channel ID"), r#"{"id":"42","channelId":"7"}"#);
+    assert_eq!(host.copied(), ["42", "7"]);
+    engine.stop("copy-ids").unwrap();
+    assert!(host.menu_items().is_empty(), "stopping the plugin takes the rows away");
+    no_errors(&host);
+}

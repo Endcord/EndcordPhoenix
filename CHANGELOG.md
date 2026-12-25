@@ -19,7 +19,9 @@ What the `architecture` branch adds over `main` (420c8b8).
 ### Plugins and settings
 
 - Ten more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording,
-  VoiceJoinMessages, Client-Side Block, Sticker Blocker and Silent Message.
+  VoiceJoinMessages, Client-Side Block, Sticker Blocker and Silent Message, plus Copy IDs.
+- Plugins can add rows to Phoenix's native message context menu on Linux (`ui.messageMenu`), and Copy IDs uses it for
+  Copy Message ID and Copy Channel ID.
 - Native Message Logger actions and deleted-message colour on Linux, with the history kept when delivery is not
   confirmed. Elsewhere it falls back to marking deleted messages in the text.
 - Each plugin runs in its own JavaScript runtime with its own time and memory limits, storage cap and request slots,
