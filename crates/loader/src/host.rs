@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::fs;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
 use endcord_common::{Paths, write_atomic};
@@ -201,7 +203,9 @@ impl Host for PhoenixHost {
     fn block_key(&self, _plugin: &str, key: &str, on: bool) -> bool {
         #[cfg(windows)]
         return crate::window::hold_key(key, on);
-        #[cfg(not(windows))]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        return hold_key(key, on);
+        #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
         {
             let _ = (key, on);
             false
@@ -270,6 +274,37 @@ impl Host for PhoenixHost {
         #[cfg(not(windows))]
         let _ = pet;
     }
+}
+
+/// F-keys a plugin asked to hold back on Linux, index n for F(n+1)
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+static HELD_KEYS: [AtomicU32; 12] = [const { AtomicU32::new(0) }; 12];
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn function_key(name: &str) -> Option<usize> {
+    let number: usize = name.strip_prefix('F')?.parse().ok()?;
+    (1..=12).contains(&number).then(|| number - 1)
+}
+
+/// Counts one plugin holding an F-key back; false for any other key
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn hold_key(name: &str, on: bool) -> bool {
+    let Some(index) = function_key(name) else { return false };
+    if on {
+        HELD_KEYS[index].fetch_add(1, Ordering::Relaxed);
+    } else {
+        _ = HELD_KEYS[index].try_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_sub(1));
+    }
+    true
+}
+
+/// Whether a GPUI keystroke name (`f1` .. `f12`) is held back by a plugin
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn key_held(name: &str) -> bool {
+    name.strip_prefix('f')
+        .and_then(|number| number.parse::<usize>().ok())
+        .filter(|number| (1..=12).contains(number))
+        .is_some_and(|number| HELD_KEYS[number - 1].load(Ordering::Relaxed) > 0)
 }
 
 #[cfg(windows)]

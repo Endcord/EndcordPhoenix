@@ -232,6 +232,9 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
                     }
                     return true;
                 }
+                if crate::host::key_held(&key) {
+                    return true;
+                }
                 if key == "escape" && !control && !alt && !shift && !platform && dismiss_open_overlays() {
                     return true;
                 }
