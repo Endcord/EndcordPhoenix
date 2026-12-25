@@ -1,0 +1,93 @@
+name: Phoenix compatibility
+
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [architecture]
+    paths:
+      - '.github/workflows/phoenix-compat.yml'
+      - 'tools/phoenix-compat/**'
+      - 'crates/**'
+      - 'Cargo.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phoenix-canary-x64
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            suffix: ''
+          - os: windows-latest
+            platform: win
+            suffix: .exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PHOENIX_PLATFORM: ${{ matrix.platform }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: architecture
+          persist-credentials: false
+      - name: Discover the newest Canary
+        id: phoenix
+        run: |
+          tools/phoenix-compat/check.sh manifest > phoenix-manifest.json
+          digest=$(jq -er '.full.package_sha256 | select(test("^[a-f0-9]{64}$"))' phoenix-manifest.json)
+          echo "key=phoenix-canary-${{ matrix.platform }}-x64-v1-$digest-$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: report
+        with:
+          path: phoenix-compat.json
+          key: ${{ steps.phoenix.outputs.key }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.report.outputs.cache-hit != 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.report.outputs.cache-hit != 'true'
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows' && steps.report.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Scan the official Phoenix binary
+        env:
+          ENDCORD_VERIFY_RELOCATION: "1"
+        if: steps.report.outputs.cache-hit != 'true'
+        run: |
+          if [[ "$PHOENIX_PLATFORM" == win ]]; then
+            python -m pip install brotli==1.2.0
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends brotli
+          fi
+          cargo build --locked --release -p endcord-loader --bin endcord-check
+          status=0
+          tools/phoenix-compat/check.sh scan target/release/endcord-check${{ matrix.suffix }} phoenix-manifest.json phoenix-compat.json || status=$?
+          if (( status > 1 )); then exit "$status"; fi
+      - uses: actions/cache/save@v4
+        if: steps.report.outputs.cache-hit != 'true'
+        with:
+          path: phoenix-compat.json
+          key: ${{ steps.phoenix.outputs.key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-canary-${{ matrix.platform }}-x64
+          path: phoenix-compat.json
+          if-no-files-found: error
+      - name: Report compatibility
+        run: |
+          jq -r -f tools/phoenix-compat/summary.jq phoenix-compat.json | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e 'all(.checks[]; .result | has("Ok"))' phoenix-compat.json >/dev/null

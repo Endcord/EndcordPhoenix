@@ -1,17 +1,27 @@
 # Releasing
 
-1. Set the workspace version in `Cargo.toml`, commit, and push a tag `vX.Y.Z` that matches it. The Release workflow
-   tests, builds and publishes the files, the zip and `SHA256SUMS`.
-2. Sign `SHA256SUMS` and upload the signature, once the signing keys below exist:
+1. Run **Release** manually on the candidate commit. The workflow builds the Windows and Linux x64 archives, tests an extracted archive with a signed test update and rollback, and runs its checker against official Stable and PTB Phoenix packages. Review all four compatibility reports.
+2. On each release platform, install the candidate archive into a clean test directory. Launch Stable and PTB with separate Endcord homes. Confirm Discord reaches its main window, then open Endcord and Plugins, open and dismiss a dropdown and plugin modal, and check a locally customized profile. On Linux, test both Message Logger actions with disposable data and verify the deleted-text color changes and the row disappears after removal. Keep another channel running while testing restart. Record the OS, Phoenix channel and version, Endcord commit, and outcomes in the draft notes.
+3. Set the workspace version, commit, and push a matching `vX.Y.Z` tag. The workflow repeats the automated checks and creates a draft release.
+4. Sign and upload the draft's `SHA256SUMS` from the offline signing machine. Verify the signed package and exercise an update from the last published release and rollback on each platform before publishing the draft.
 
-   ```
+   ```sh
    gh release download vX.Y.Z --pattern SHA256SUMS
    openssl dgst -sha256 -sign endcord-release.pem -out SHA256SUMS.sig SHA256SUMS
    gh release upload vX.Y.Z SHA256SUMS.sig
+   gh release edit vX.Y.Z --draft=false
    ```
 
-   Until the signature is up, the Updater page says the release "isn't signed yet" and installs nothing. The next check,
-   ten minutes later or from the button, picks it up.
+To rehearse with the actual prior binaries, verify and unpack the previous published archive and the candidate archive.
+Run this from the source checkout with OpenSSL available:
+
+```sh
+ENDCORD_PREVIOUS_PACKAGE_DIR=/path/to/unpacked-previous \
+ENDCORD_PACKAGE_DIR=/path/to/unpacked-candidate \
+cargo test --locked --release -p endcord-common --test packaged_update -- --ignored
+```
+
+This runs against a temporary install and a disposable signing key. The rollback comparison checks the prior files byte for byte.
 
 ## Signed updates
 

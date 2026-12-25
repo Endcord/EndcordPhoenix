@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, architecture]
   pull_request:
 
 env:
@@ -27,9 +27,9 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Test
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --locked --workspace --all-targets
       - name: Test the profiles mirror (Linux)
         if: runner.os == 'Linux'
         # Since Node 21, --test doesn't search a folder, so name the file
@@ -58,4 +58,4 @@ jobs:
       # The runtime, loader and launcher aren't checked here: rquickjs ships no QuickJS bindings for Android or iOS, and
       # generating them needs its bindgen feature, which adds dependencies
       - name: Clippy the crates that are plain Rust
-        run: cargo clippy --target ${{ matrix.target }} -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets
+        run: cargo clippy --locked --target ${{ matrix.target }} -p endcord-sigscan -p endcord-common -p endcord-hook --all-targets

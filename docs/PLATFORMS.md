@@ -29,7 +29,7 @@ desktop notifications (`notify-send`), clipboard (`wl-copy`/`wl-paste`, `xclip`,
 sounds (`pw-play`, `paplay`, `ffplay`, `mpv`), and auto-updates from GitHub releases. Home:
 `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
 
-`endcord-check <path>` runs the same lookups against a build on disk, from any OS.
+Run `endcord-check --full <path>` with the checker built for the target platform. The release workflow checks official Stable and PTB packages. Canary has a separate early-warning workflow.
 
 ### macOS
 

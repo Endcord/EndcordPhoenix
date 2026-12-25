@@ -1,15 +1,16 @@
 name: Release
 
-# A tag like v0.2.0 builds and publishes a release. The launcher's updater downloads endcord.dll and the .exe files
+# A tag like v0.2.0 builds a draft release. The launcher's updater downloads endcord.dll and the .exe files
 # one by one and checks each against SHA256SUMS. The zip holds the same files for a manual install.
 # SHA256SUMS.sig is signed and uploaded by hand afterwards (docs/RELEASING.md), never here.
 
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,9 +23,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check the tag matches the workspace version
+        if: github.ref_type == 'tag'
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $tag = $env:RELEASE_TAG.TrimStart("v")
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($tag -ne $version) { throw "tag $tag doesn't match the workspace version $version" }
       - name: Test
@@ -42,6 +46,28 @@ jobs:
           Copy-Item README.md, LICENSE $out
           Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
           Copy-Item "$out/endcord.dll", "$out/endcord-launch.exe", "$out/endcord-start.exe", "$out/endcord-check.exe" .
+      - name: Smoke-test Windows archive and signed update
+        shell: pwsh
+        run: |
+          Expand-Archive endcord-phoenix-windows-x64.zip -DestinationPath package-smoke
+          $env:ENDCORD_PACKAGE_DIR = "$PWD/package-smoke"
+          if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) {
+            $env:PATH = "$env:ProgramFiles/Git/usr/bin;$env:PATH"
+          }
+          cargo test --locked --release -p endcord-common --test packaged_update -- --ignored
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Brotli decoder
+        run: python -m pip install brotli==1.2.0
+      - name: Verify candidate binaries against Stable and PTB
+        shell: bash
+        run: tools/phoenix-compat/release-gate.sh ./endcord-phoenix-windows-x64/endcord-check.exe win
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compatibility-windows-x64
+          path: phoenix-win-*.json
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -69,6 +95,22 @@ jobs:
           cp target/release/libendcord.so target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
           tar -czf "$out.tar.gz" "$out"
           cp "$out/libendcord.so" "$out/endcord-launch" "$out/endcord-check" .
+      - name: Smoke-test Linux archive and signed update
+        run: |
+          mkdir package-smoke
+          tar -xzf endcord-phoenix-linux-x64.tar.gz -C package-smoke
+          ENDCORD_PACKAGE_DIR="$PWD/package-smoke/endcord-phoenix-linux-x64" cargo test --locked --release -p endcord-common --test packaged_update -- --ignored
+      - name: Install Brotli decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends brotli
+      - name: Verify candidate binaries against Stable and PTB
+        env:
+          ENDCORD_VERIFY_RELOCATION: "1"
+        run: tools/phoenix-compat/release-gate.sh ./endcord-phoenix-linux-x64/endcord-check linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compatibility-linux-x64
+          path: phoenix-linux-*.json
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64
@@ -79,6 +121,9 @@ jobs:
             endcord-check
 
   publish:
+    permissions:
+      contents: write
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
@@ -91,17 +136,20 @@ jobs:
           name: linux-x64
           path: release-files
       - name: Checksums
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cd release-files
           sha256sum endcord.dll endcord-launch.exe endcord-start.exe endcord-check.exe endcord-phoenix-windows-x64.zip \
             libendcord.so endcord-launch endcord-check endcord-phoenix-linux-x64.tar.gz > SHA256SUMS
           # Signed with the hashes, so an old signed release can't be published again under a newer tag
-          echo "version ${{ github.ref_name }}" >> SHA256SUMS
-      - name: Publish
+          echo "version $RELEASE_TAG" >> SHA256SUMS
+      - name: Create release draft
         uses: softprops/action-gh-release@v2
         with:
           files: release-files/*
           generate_release_notes: true
+          draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 
   # macOS builds are blocked by Discord's hardened runtime (docs/PLATFORMS.md) and stay as workflow preview artifacts.
