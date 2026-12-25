@@ -429,11 +429,16 @@ fn installed_copy(install: &std::path::Path) -> bool {
     !built
 }
 
-/// Asks GitHub now, ignoring the config and the last check, and stages a newer release
+/// Checks immediately, even when automatic updates are off. Offline mode still applies.
 #[cfg(any(windows, unix))]
 fn check_now(paths: &endcord_common::Paths) {
     use endcord_common::update;
     use endcord_launcher::updater;
+
+    if endcord_common::Config::load(paths).offline_mode {
+        println!("update check: offline mode is on");
+        return;
+    }
 
     let check = updater::check(paths);
     if let Some(problem) = &check.problem {
