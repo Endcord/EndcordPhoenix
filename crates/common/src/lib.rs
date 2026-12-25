@@ -179,7 +179,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     }
     let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = path.with_extension(format!("{}.{write}.tmp", std::process::id()));
-    fs::write(&temporary, contents)?;
+    fs::write(&temporary, contents).inspect_err(|_| _ = fs::remove_file(&temporary))?;
     restrict_file(&temporary);
     fs::rename(&temporary, path).inspect_err(|_| _ = fs::remove_file(&temporary))
 }
