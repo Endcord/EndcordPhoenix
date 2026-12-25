@@ -130,8 +130,9 @@ didn't declare throws an error naming the permission, and its settings on the Pl
 | `clipboard` | Can put text on your clipboard | `ui.copy` |
 | `open` | Can open links in your browser | `ui.open` |
 
-The rest needs none: settings, storage, the log, toasts, timers, commands, pets, buttons, the window title, held-back
-F-keys, `discord.me` and `discord.currentChannel`. A command's text needs none, since you typed the command. Rewriting a
+The rest needs none: settings, storage, the log, toasts, timers, commands, pets, buttons, message menu items
+(`ui.messageMenu`, where the native menu is available), the window title, held-back F-keys, `discord.me` and
+`discord.currentChannel`. A command's text needs none, since you typed the command. Rewriting a
 message you send goes through `http.onRequest`, so it is `requests`.
 
 ## Changes from Endcord's versions
