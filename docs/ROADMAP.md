@@ -80,24 +80,22 @@ seconds. That was fine for the tool and hopeless for a loader at startup.
 The gateway hook is verified on the real build. [HOOKING-NOTES.md](HOOKING-NOTES.md) has how to check it on a live run
 when a new build breaks it.
 
-## Phase 3: the HTTP hook (partly done)
+## Phase 3: the request API (partly done)
 
-The request API is in: `http.onRequest`, `http.onResponse` and `ctx.discord.request` (`crates/runtime`), with the
-plugins that use it written and tested against `StandIn`. Some requests are already hooked on the live client, each at
-a function found by its shape and cached per build ([ARCHITECTURE.md](ARCHITECTURE.md#requests) lists them):
+The request API is in: `http.onRequest`, `http.onResponse` and `ctx.discord.request` (`crates/runtime`). On Windows and
+Linux, `ctx.discord.request` is answered asynchronously by the host: the loader finds the signed-in session token in
+Discord's memory, signs the HTTPS request outside JavaScript and returns status and JSON to the plugin. CustomProfile
+uses it to read #profiles' history. Some requests are hooked on the live client, each at a function found by its shape
+and cached per build ([ARCHITECTURE.md](ARCHITECTURE.md#requests) lists them):
 
 - Typing. Phoenix's `typing` command calls one function in `client/src\ops\typing.rs`. The loader asks the plugins
   about `POST /channels/{id}/typing` there, and skips the function when they block it. Silent Typing is that plugin.
 - The content of messages you send, your voice state, attachment names, and the profiles you open.
-
 - The profile parser, attachment serializer and message serializer are hooked on Linux and Windows. The serde hooks
   follow the struct argument even when newer builds pass a hidden result pointer first.
 
-What's left is the general hook: locating Discord's request builder (candidates are in
-[HOOKING-NOTES.md](HOOKING-NOTES.md)), confirming its calling convention with a first-call argument dump, then the
-loader's detour and `PhoenixHost::api`, so the host can sign a call as the user without the token reaching JavaScript.
-That code lives in `crates/http`, shared with mobile and far from the UI, so it is among the least likely to move. Until
-then `discord.request` rejects and the outgoing plugins that need it aren't shipped, rather than shipped broken.
+What's left is broader interception: `http.onResponse` only reaches the hooked profile parser, and outgoing hooks only
+cover these sites. Arbitrary request and response interception still waits for a stable hook on Discord's HTTP client.
 
 ## Phase 4: settings in a separate window (retired)
 
@@ -148,7 +146,7 @@ list.
 
 - Windows installer integration. Linux has the desktop menu install in `endcord-launch --install`.
 - More of Endcord's plugins, where they are worth re-implementing.
-- A general HTTP hook for `discord.request` on the platforms where the request builder can be located safely.
+- `http.onRequest` and `http.onResponse` for more Discord request sites, where the client can be hooked safely.
 
 ## Not doing
 

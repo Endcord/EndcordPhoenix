@@ -7,8 +7,9 @@ Endcord itself contacts:
 
 - GitHub releases, to check for and download updates. This can be turned off in the Updater settings, and offline mode
   stops it along with everything else below.
-- Your profile mirror URL, when CustomProfile is on. It points at the repository's `profiles-mirror` branch by
-  default and can be cleared in the plugin's settings.
+- #profiles on the Endcord server, as your signed-in account, to show other users' shared profiles. If that read
+  fails, CustomProfile may read your profile mirror URL instead (the repository's `profiles-mirror` branch by default;
+  it can be cleared in the plugin's settings).
 - The Endcord server link only when you click it.
 
 Plugins you turn on can contact the services they name:
@@ -19,8 +20,9 @@ Plugins you turn on can contact the services they name:
   are in their settings.
 - CustomProfile reads profile pictures and banners from the addresses in shared profiles.
 - Any plugin using `net` can reach an HTTPS address it names. Those requests never carry Discord's cookies or token.
-
-`ctx.discord.request` is not available on Phoenix yet. Plugins cannot read your Discord token, email or phone number.
+- Any plugin with the `requests` permission can send Discord API requests as your signed-in account through
+  `ctx.discord.request`. The host adds Discord's session token outside the plugin; plugins cannot read your Discord
+  token, email or phone number.
 
 Everything Endcord stores stays in its data folder: `%APPDATA%\EndcordPhoenix` on Windows or
 `~/.local/share/EndcordPhoenix` on Linux. Removing that folder removes all of it. Logs stay there too, and secrets

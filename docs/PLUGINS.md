@@ -167,13 +167,14 @@ Phoenix and the Electron build.
   Discord's CDN, as Endcord shares them.
 - Presets and other accounts' profiles aren't available on Phoenix.
 - Sharing uses Endcord's own format, `ecp1 ` followed by the profile as JSON, which every Endcord version reads.
-  Endcord posts it to the profiles channel itself and reads the channel's history. Phoenix gives plugins neither (no
-  request as your account, no history), so you send it yourself: "Share with other Endcord users" saves and copies the
-  message, or type `/shareprofile` in #profiles. A save tells you whether your profile changed since you last shared
-  it, and you're warned once, as in Endcord, when you aren't in the Endcord server.
-- Other people's profiles come from the [profiles mirror](PROFILES-MIRROR.md), a copy of #profiles that a GitHub Action
-  keeps with a bot, read every ten minutes, and from the channel's messages as Discord delivers them. They are kept
-  between starts.
+  "Share with other Endcord users" saves and copies the message for you to paste in #profiles, or type `/shareprofile`
+  there. A save tells you whether your profile changed since you last shared it, and you're warned once, as in
+  Endcord, when you aren't in the Endcord server.
+- Other people's profiles are read from #profiles as your signed-in account, 15 s after Discord connects and every ten
+  minutes after that, plus the messages Discord delivers live. The whole channel is read in pages, old deleted
+  profiles drop out and new ones show without restarting. "Refresh shared profiles" on the profile page starts a full
+  read. If the channel can't be read, the [profiles mirror](PROFILES-MIRROR.md) is tried as a fallback. Profiles are
+  kept between starts.
 
 ### The others
 
@@ -260,9 +261,8 @@ Phoenix and the Electron build.
 
 - FakeDM puts made-up messages into a DM. On Phoenix that means injecting gateway events Discord never sent. That
   research was stopped, so FakeDM isn't included.
-- ValidUser looks unknown mentioned users up through Discord's API as your account. `discord.request` isn't available
-  on Phoenix (Endcord doesn't reach Phoenix's HTTP client), `net.fetch` never carries your credentials, and Phoenix
-  can't be asked to look a user up.
+- ValidUser looks unknown mentioned users up through Discord's API as your account. It hasn't been ported yet;
+  `ctx.discord.request` can now make that lookup on Windows and Linux.
 - TypingIndicator draws a typing mark next to channels and DMs in the sidebar, which Phoenix draws itself. There is no
   place to put it.
 - PlatformIndicators, ViewIcons and SmoothType draw into Discord's own views (names, avatars, menus, the text box).

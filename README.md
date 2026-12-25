@@ -6,7 +6,8 @@ it, and keep your fork open.
 
 The loader, the gateway hook, the settings pages and 71 built-in plugins work against the real Phoenix build. Plugins
 reach gateway events, the messages you send, your typing, your voice state, the names of files you send, the profiles
-you open, users' fields and the pictures Phoenix loads. A general HTTP hook is the main piece still missing.
+you open, users' fields and the pictures Phoenix loads, and can send Discord requests as the signed-in user through
+`ctx.discord.request`. The request interceptors still only cover the hooks named in the docs.
 
 | Platform | State |
 |---|---|

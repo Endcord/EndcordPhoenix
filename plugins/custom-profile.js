@@ -1,8 +1,8 @@
 // Port of Endcord's CustomProfile. Profiles are shared as "ecp1 <json>" messages in #profiles on the Endcord
 // server, the format the Electron build reads, so the two clients see each other's profiles.
 //
-// Phoenix gives plugins no way to post or read channel history, so you paste your own share message, and other
-// people's profiles come from the GitHub mirror of #profiles plus whatever messages Discord delivers.
+// Profiles are read from #profiles as the signed-in user, plus whatever messages Discord delivers live. Sharing still
+// copies the message for you to paste, since Phoenix plugins can't post messages.
 
 const PROFILES_GUILD_ID = "1543323763695820942";
 const PROFILES_CHANNEL_ID = "1575191153672986694";
@@ -15,6 +15,10 @@ const MIRROR_EVERY = 10 * 60 * 1000;
 const MIRROR_BATCH = 100;
 // let Discord get through its own startup first
 const MIRROR_FIRST = 15_000;
+const FULL_SYNC_EVERY = 12 * 60 * 60 * 1000;
+const PAGE_SIZE = 100;
+const PAGE_DELAY = 500;
+const MOST_PAGES = 200;
 const MAX_CONTENT = 2000;
 // for changes made outside the page's Save button
 const REMIND_AFTER = 10_000;
@@ -1571,20 +1575,35 @@ export default definePlugin({
     actions: {
         open: { label: "Open Custom Profile", description: "Edit your profile and badges", opens: "profile", page: "profile", alsoInSettings: true, order: 0 },
         share: { label: "Copy profile to share", description: "Copy a message to paste in #profiles", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
-        join: { label: "Join Endcord server", description: "Profiles are shared in #profiles on the Endcord server", page: "profile", order: 2 }
+        refresh: { label: "Refresh shared profiles", description: "Read #profiles again for new and changed profiles", page: "profile", order: 2 },
+        join: { label: "Join Endcord server", description: "Profiles are shared in #profiles on the Endcord server", page: "profile", order: 3 }
     },
     start(ctx) {
         // user id -> { m: message id, d: data }. Sanitized again on load since the file can be edited by hand
-        const saved = ctx.storage.get("shared");
-        const cache = { channel: PROFILES_CHANNEL_ID, newest: null, profiles: {} };
+        let savedRaw = ctx.storage.get("shared");
+        let saved = null;
+        if (typeof savedRaw === "string") {
+            try {
+                saved = JSON.parse(savedRaw);
+            } catch {}
+        } else if (savedRaw && typeof savedRaw === "object") {
+            saved = savedRaw;
+        }
+        const migrateStorage = typeof savedRaw === "object" && savedRaw !== null;
+        const cache = { channel: PROFILES_CHANNEL_ID, newest: null, fullAt: 0, profiles: {} };
         if (saved?.profiles && saved.channel === PROFILES_CHANNEL_ID) {
             cache.newest = typeof saved.newest === "string" && SNOWFLAKE.test(saved.newest) ? saved.newest : null;
+            cache.fullAt = Number.isFinite(saved.fullAt) ? saved.fullAt : 0;
             for (const [id, entry] of Object.entries(saved.profiles)) {
                 const data = sanitizeShared(entry?.d);
                 if (data && SNOWFLAKE.test(id) && typeof entry.m === "string" && SNOWFLAKE.test(entry.m)) cache.profiles[id] = { m: entry.m, d: data };
             }
         }
-        const save = () => ctx.storage.set("shared", cache);
+        savedRaw = null;
+        saved = null;
+        // Kept as one JSON string: the storage bridge would otherwise keep a second parsed copy of thousands of profiles
+        const save = () => ctx.storage.set("shared", JSON.stringify(cache));
+        if (migrateStorage) save();
         const applied = new Map();
         const guilds = new Set();
         let me = ctx.discord.me()?.id ?? null;
@@ -1629,26 +1648,70 @@ export default definePlugin({
             return fields;
         };
 
-        // Only re-applies users whose fields changed. Redoing hundreds of profiles on every change hit the plugin time limit.
-        const sync = () => {
-            const wanted = new Map();
-            const own = mine();
-            if (own) wanted.set("@me", userFields(own, true));
-            if (ctx.settings.showOthers) {
-                for (const [userId, entry] of Object.entries(cache.profiles)) if (!isMe(userId)) wanted.set(userId, userFields(entry.d, false));
-            }
-            for (const [userId, laid] of [...applied]) {
-                const fields = wanted.get(userId);
-                if (fields && Object.keys(fields).length && JSON.stringify(fields) === laid.json) continue;
+        // Profiles are applied a batch at a time: thousands of them must not hit the 50 ms timer budget at once.
+        const pending = new Set();
+        let applyTimer = null;
+        let applyAll = true;
+        let ownPending = true;
+        const applyFields = (userId, fields) => {
+            const empty = !fields || Object.keys(fields).length === 0;
+            const json = empty ? "" : JSON.stringify(fields);
+            const laid = applied.get(userId);
+            if (laid && laid.json === json) return;
+            if (laid) {
                 laid.dispose();
                 applied.delete(userId);
             }
-            for (const [userId, fields] of wanted) {
-                if (applied.has(userId) || !Object.keys(fields).length) continue;
-                applied.set(userId, { json: JSON.stringify(fields), dispose: ctx.ui.overrideUser(userId, fields) });
-            }
+            if (!empty) applied.set(userId, { json, dispose: ctx.ui.overrideUser(userId, fields) });
         };
-        sync();
+        const applyOwn = () => {
+            ownPending = false;
+            const own = mine();
+            applyFields("@me", own ? userFields(own, true) : null);
+        };
+        const applyUser = userId => {
+            if (isMe(userId)) return;
+            const entry = ctx.settings.showOthers ? cache.profiles[userId] : null;
+            applyFields(userId, entry ? userFields(entry.d, false) : null);
+        };
+        const scheduleApply = () => {
+            if (applyTimer === null) applyTimer = setTimeout(runApply, 0);
+        };
+        const runApply = () => {
+            applyTimer = null;
+            if (ownPending) applyOwn();
+            if (applyAll) {
+                applyAll = false;
+                if (ctx.settings.showOthers) {
+                    for (const userId of Object.keys(cache.profiles)) if (!isMe(userId)) pending.add(userId);
+                } else {
+                    for (const userId of applied.keys()) if (userId !== "@me") pending.add(userId);
+                }
+            }
+            let done = 0;
+            for (const userId of pending) {
+                pending.delete(userId);
+                applyUser(userId);
+                if (++done >= MIRROR_BATCH) break;
+            }
+            if (pending.size || applyAll || ownPending) scheduleApply();
+        };
+        const queueApply = all => {
+            if (all) applyAll = true;
+            if (applyAll) {
+                const count = ctx.settings.showOthers ? Object.keys(cache.profiles).length : applied.size;
+                if (count > 2 * MIRROR_BATCH) {
+                    if (ownPending) applyOwn();
+                    scheduleApply();
+                    return;
+                }
+            } else if (pending.size > MIRROR_BATCH) {
+                scheduleApply();
+                return;
+            }
+            runApply();
+        };
+        queueApply(true);
 
         ctx.http.onResponse({ method: "GET", path: "/users/:id/profile" }, response => {
             const body = response.body;
@@ -1684,18 +1747,25 @@ export default definePlugin({
         });
 
         const newer = (a, b) => (a.length !== b.length ? a.length > b.length : a > b);
-        // The same message id is read again on purpose: it may be an edit, or carry fresh attachment URLs
+        const acceptData = (author, id, data) => {
+            const current = cache.profiles[author];
+            if (current && newer(current.m, id)) return false;
+            // The same message id is read again on purpose: it may be an edit, or carry fresh attachment URLs
+            if (current && current.m === id && JSON.stringify(current.d) === JSON.stringify(data)) return false;
+            cache.profiles[author] = { m: id, d: data };
+            if (isMe(author)) {
+                ctx.storage.set("published", { f: fingerprint(data), m: id });
+            } else {
+                pending.add(author);
+            }
+            return true;
+        };
         const accept = (author, id, content, attachments) => {
             const current = cache.profiles[author];
             if (current && newer(current.m, id)) return false;
             const data = readProfileMessage(content, attachments);
             if (!data) return false;
-            if (current && current.m === id && JSON.stringify(current.d) === JSON.stringify(data)) return false;
-            cache.profiles[author] = { m: id, d: data };
-            if (isMe(author)) {
-                ctx.storage.set("published", { f: fingerprint(data), m: id });
-            }
-            return true;
+            return acceptData(author, id, data);
         };
         const take = message => {
             if (message?.channel_id !== PROFILES_CHANNEL_ID || !message.author?.id || typeof message.content !== "string") return false;
@@ -1706,7 +1776,7 @@ export default definePlugin({
         const onMessage = message => {
             if (take(message)) {
                 save();
-                sync();
+                queueApply();
             }
         };
         ctx.gateway.on("MESSAGE_CREATE", onMessage);
@@ -1714,6 +1784,7 @@ export default definePlugin({
         const forget = author => {
             delete cache.profiles[author];
             if (isMe(author)) ctx.storage.set("published", { f: fingerprint(null) });
+            else pending.add(author);
         };
         const dropMessages = (channel, ids) => {
             if (channel !== PROFILES_CHANNEL_ID) return;
@@ -1726,7 +1797,7 @@ export default definePlugin({
             }
             if (changed) {
                 save();
-                sync();
+                queueApply();
             }
         };
         // Intercepts, not listeners: MessageLogger turns deletes into edits before listeners would see them
@@ -1736,6 +1807,115 @@ export default definePlugin({
         ctx.gateway.intercept("MESSAGE_DELETE_BULK", bulk => {
             dropMessages(bulk?.channel_id, Array.isArray(bulk?.ids) ? bulk.ids : []);
         });
+
+        // Reads the whole channel through Discord as the signed-in user, so profiles shared before this computer
+        // started show too. Anything missing from a complete read was deleted. Applied in batches to stay under the
+        // plugin time limit.
+        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const fetchPage = async query => {
+            const answer = await ctx.discord.request({ method: "GET", path: `/channels/${PROFILES_CHANNEL_ID}/messages?limit=${PAGE_SIZE}${query}` });
+            if (answer.status < 200 || answer.status >= 300) throw new Error(`HTTP ${answer.status}`);
+            if (!Array.isArray(answer.body)) throw new Error("the channel answered without messages");
+            return answer.body;
+        };
+        const fullChannelSync = async () => {
+            // Latest profile message from each author in this scan, for pruning after a complete read
+            const listed = new Map();
+            let latest = null;
+            let complete = false;
+            let before = "";
+            for (let count = 0; count < MOST_PAGES; count++) {
+                const page = await fetchPage(before);
+                let changed = false;
+                for (const message of page) {
+                    const id = String(message?.id ?? "");
+                    const author = String(message?.author?.id ?? "");
+                    if (!SNOWFLAKE.test(id)) continue;
+                    if (latest === null || newer(id, latest)) latest = id;
+                    if (!author || typeof message.content !== "string") continue;
+                    const current = listed.get(author);
+                    if (current && !newer(id, current)) continue;
+                    const data = readProfileMessage(message.content, message.attachments);
+                    if (!data) continue;
+                    listed.set(author, id);
+                    if (acceptData(author, id, data)) changed = true;
+                }
+                if (changed) queueApply();
+                if (page.length < PAGE_SIZE) {
+                    complete = true;
+                    break;
+                }
+                const oldest = page.reduce((min, message) => {
+                    const id = String(message?.id ?? "");
+                    if (!SNOWFLAKE.test(id)) return min;
+                    return !min || newer(min, id) ? id : min;
+                }, "");
+                if (!oldest || oldest === before) break;
+                before = `&before=${oldest}`;
+                await sleep(PAGE_DELAY);
+            }
+            if (latest) {
+                if (complete) {
+                    for (const [author, entry] of Object.entries(cache.profiles)) {
+                        if (!listed.has(author) && !newer(entry.m, latest)) forget(author);
+                    }
+                }
+                cache.fullAt = Date.now();
+                if (cache.newest == null || newer(latest, cache.newest)) cache.newest = latest;
+            }
+            save();
+            queueApply();
+        };
+        const incrementalChannelSync = async () => {
+            let after = cache.newest;
+            for (let count = 0; count < MOST_PAGES; count++) {
+                const page = await fetchPage(`&after=${after}`);
+                let next = after;
+                let changed = false;
+                for (const message of page) {
+                    const id = String(message?.id ?? "");
+                    if (SNOWFLAKE.test(id) && newer(id, next)) next = id;
+                    if (take(message)) changed = true;
+                }
+                if (changed) {
+                    save();
+                    queueApply();
+                }
+                if (page.length < PAGE_SIZE || next === after) break;
+                after = next;
+                await sleep(PAGE_DELAY);
+            }
+        };
+        let syncing = false;
+        let syncAgain = false;
+        let channelFailed = false;
+        const readChannel = async force => {
+            if (!ctx.settings.showOthers) return;
+            if (syncing) {
+                syncAgain = true;
+                return;
+            }
+            syncing = true;
+            try {
+                const full = force || !cache.newest || !cache.fullAt || Date.now() - cache.fullAt > FULL_SYNC_EVERY || cache.channel !== PROFILES_CHANNEL_ID;
+                if (full) await fullChannelSync();
+                else await incrementalChannelSync();
+                channelFailed = false;
+            } finally {
+                syncing = false;
+                if (syncAgain) {
+                    syncAgain = false;
+                    setTimeout(() => readChannel(false), 0);
+                }
+            }
+        };
+        const syncChannel = force => {
+            readChannel(force).catch(error => {
+                if (!channelFailed) ctx.log.warn(`Couldn't read #profiles: ${error.message}`);
+                channelFailed = true;
+                readMirror();
+            });
+        };
 
         // The mirror has each author's newest profile message. Anything we hold that is older than the mirror and
         // not in it was deleted. Applied in batches to stay under the plugin time limit.
@@ -1789,7 +1969,7 @@ export default definePlugin({
                 }
                 if (changed) {
                     save();
-                    sync();
+                    queueApply();
                 }
             };
             step(0);
@@ -1812,16 +1992,17 @@ export default definePlugin({
                     mirrorFailed = true;
                 });
         };
-        setInterval(readMirror, MIRROR_EVERY);
+        setInterval(() => syncChannel(false), MIRROR_EVERY);
 
         const member = () => guilds.has(PROFILES_GUILD_ID);
         ctx.gateway.on("READY", ready => {
             me = ready.user?.id ?? me;
             guilds.clear();
             for (const guild of ready.guilds ?? []) if (guild?.id) guilds.add(guild.id);
-            sync();
+            ownPending = true;
+            queueApply(false);
             setTimeout(() => remind(false), FIRST_CHECK);
-            setTimeout(readMirror, MIRROR_FIRST);
+            setTimeout(() => syncChannel(false), MIRROR_FIRST);
         });
         ctx.gateway.on("GUILD_CREATE", guild => guild?.id && guilds.add(guild.id));
         ctx.gateway.on("GUILD_DELETE", guild => {
@@ -1869,8 +2050,11 @@ export default definePlugin({
             remindTimer = null;
         };
         ctx.onSettingsChange(key => {
-            sync();
-            if (key === "mirror" || key === "showOthers") readMirror();
+            ownPending = true;
+            if (key === "showOthers") queueApply(true);
+            else queueApply(false);
+            if (key === "mirror") readMirror();
+            if (key === "showOthers" && ctx.settings.showOthers) syncChannel(false);
             quiet();
             remindTimer = setTimeout(() => {
                 remindTimer = null;
@@ -1911,6 +2095,7 @@ export default definePlugin({
             ctx.ui.toast("Copied. Paste it in #profiles on the Endcord server and send it.");
         });
         ctx.ui.onAction("join", () => ctx.ui.open(PROFILES_INVITE));
+        ctx.ui.onAction("refresh", () => syncChannel(true));
         ctx.ui.onAction("open", () => {});
         ctx.commands.register({
             name: "shareprofile",

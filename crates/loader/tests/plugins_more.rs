@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use endcord_common::BUILTIN;
-use endcord_runtime::{Engine, Level, Options, Outcome, StandIn};
+use endcord_runtime::{ApiResponse, Engine, Level, Options, Outcome, StandIn};
 use serde_json::{Value, json};
 
 fn with(ids: &[&str]) -> (Engine, Arc<StandIn>) {
@@ -530,6 +530,98 @@ fn the_profiles_mirror_follows_deletions_edits_and_size() {
     }
     assert_eq!(laid_over(&host, "1449").unwrap()["username"], "user449", "the last batch arrived");
     assert!(laid_over(&host, "7").is_none(), "no longer in the copy, and older than it: deleted");
+    no_errors(&host);
+}
+
+#[test]
+fn custom_profile_reads_the_profiles_channel_as_the_user() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    let channel = "1575191153672986694";
+    let page = json!([
+        profile_post("600", "2", "just chatting"),
+        profile_post("550", "7", r#"ecp1 {"username":"channel_seven"}"#),
+        profile_post("520", "8", r#"ecp1 {"username":"newer_eight"}"#),
+        profile_post("510", "9", r#"ecp1 {"username":"to be deleted later"}"#),
+        profile_post("500", "8", r#"ecp1 {"username":"older_eight"}"#)
+    ]);
+    host.answer("GET", &format!("/channels/{channel}/messages?limit=100"), ApiResponse { status: 200, body: page });
+    engine.action("custom-profile", "refresh");
+    for _ in 0..8 {
+        engine.run_jobs();
+        engine.run_timers();
+    }
+    let calls = host.api_calls();
+    assert_eq!(calls.last().unwrap().1.method, "GET");
+    assert_eq!(calls.last().unwrap().1.path, format!("/channels/{channel}/messages?limit=100"));
+    assert_eq!(laid_over(&host, "7").unwrap()["username"], "channel_seven");
+    assert_eq!(laid_over(&host, "8").unwrap()["username"], "newer_eight", "the newest message from an author wins");
+    assert_eq!(laid_over(&host, "9").unwrap()["username"], "to be deleted later");
+
+    // A complete read without author 9 and with a newer channel message means their profile went away
+    host.answer(
+        "GET",
+        &format!("/channels/{channel}/messages?limit=100"),
+        ApiResponse {
+            status: 200,
+            body: json!([
+                profile_post("700", "2", "newer chatter"),
+                profile_post("550", "7", r#"ecp1 {"username":"channel_seven"}"#),
+                profile_post("520", "8", r#"ecp1 {"username":"newer_eight"}"#)
+            ]),
+        },
+    );
+    engine.action("custom-profile", "refresh");
+    for _ in 0..8 {
+        engine.run_jobs();
+        engine.run_timers();
+    }
+    assert!(laid_over(&host, "9").is_none(), "gone from the channel");
+    assert_eq!(laid_over(&host, "7").unwrap()["username"], "channel_seven");
+    no_errors(&host);
+}
+
+#[test]
+fn custom_profile_pages_through_the_profiles_channel() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    let channel = "1575191153672986694";
+    let mut first: Vec<Value> = (0..100).map(|index| profile_post(&(2000 - index).to_string(), "2", &format!("chatter {index}"))).collect();
+    first[1]["author"]["id"] = json!("7");
+    first[1]["content"] = json!(r#"ecp1 {"username":"first_page"}"#);
+    let second = json!([profile_post("1000", "2", "older chatter"), profile_post("900", "8", r#"ecp1 {"username":"second_page"}"#)]);
+    host.answer("GET", &format!("/channels/{channel}/messages?limit=100"), ApiResponse { status: 200, body: Value::Array(first) });
+    host.answer("GET", &format!("/channels/{channel}/messages?limit=100&before=1901"), ApiResponse { status: 200, body: second });
+    engine.action("custom-profile", "refresh");
+    std::thread::sleep(std::time::Duration::from_millis(650));
+    for _ in 0..12 {
+        engine.run_jobs();
+        engine.run_timers();
+    }
+    let paths: Vec<String> = host.api_calls().into_iter().map(|(_, request)| request.path).collect();
+    assert_eq!(paths, vec![format!("/channels/{channel}/messages?limit=100"), format!("/channels/{channel}/messages?limit=100&before=1901")]);
+    assert_eq!(laid_over(&host, "7").unwrap()["username"], "first_page");
+    assert_eq!(laid_over(&host, "8").unwrap()["username"], "second_page");
+    no_errors(&host);
+}
+
+#[test]
+fn custom_profile_falls_back_to_the_mirror_when_the_channel_cannot_be_read() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    engine.action("custom-profile", "refresh");
+    for _ in 0..8 {
+        engine.run_jobs();
+        engine.run_timers();
+    }
+    let (_, _, url) = host.fetches().last().expect("the mirror is tried when the channel read fails").clone();
+    assert!(url.contains("profiles-mirror/profiles.json"), "{url}");
+    mirror(
+        &mut engine,
+        &host,
+        json!({
+            "version": 1, "channel": "1575191153672986694", "newest": "100",
+            "profiles": [{ "author": "7", "message": "90", "content": r#"ecp1 {"username":"from_mirror"}"# }]
+        }),
+    );
+    assert_eq!(laid_over(&host, "7").unwrap()["username"], "from_mirror");
     no_errors(&host);
 }
 

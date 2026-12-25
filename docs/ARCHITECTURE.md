@@ -34,7 +34,7 @@ Everything lives under `%APPDATA%\EndcordPhoenix` on Windows or `$XDG_DATA_HOME/
 | `config.json` | Which plugins are on, update options, Endcord's own options |
 | `plugins/` | Your own plugins, as `.js` files |
 | `settings/<id>.json` | Each plugin's options |
-| `storage/` | Data plugins keep, at most 4 MB each |
+| `storage/` | Data plugins keep, at most 16 MB each |
 | `snapshots/` | Copies of `config.json` and every plugin's settings: one a day, and one before a profile switch, a pack or a restore; fourteen at most, seven of them daily. The Endcord page restores them |
 | `status.json` | What the loader found, hooked and runs |
 | `starting.json`, `last-good.json` | Starts that ended early, and the plugins of the last one that stayed up |
@@ -67,15 +67,16 @@ section back before Discord's load path runs.
 ## Rules
 
 - Plugins never see the token. Requests reach plugins as `{ method, path, query, body }` without headers.
-  `ctx.discord.request` would be signed by the host, outside JavaScript, but Phoenix does not have a general HTTP hook
-  yet, so it rejects. `ctx.discord.me()` leaves out your email and phone.
+  `ctx.discord.request` is sent by the host on Windows and Linux: it finds Discord's signed-in session token in the
+  client's own memory, adds the Authorization header outside JavaScript, and answers asynchronously. The token never
+  reaches JavaScript, logs or process arguments. `ctx.discord.me()` leaves out your email and phone.
 - One QuickJS runtime per plugin, made when it starts and freed when it stops. Each plugin has its own global scope,
   memory limit (64 MB by default), interrupt deadline and promise job queue, so it can't read, change, starve or break
   another. The engine's entry points (`__endcord`) can't be overwritten from plugin code.
 - Each call has a time budget, 50 ms by default and a second for `start()`. A plugin over budget is interrupted (it can't catch that) and the event
   passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
   plugin per turn. A plugin whose jobs fill every turn for ten seconds is stopped and says so in a toast.
-- A plugin's storage and settings files hold at most 4 MB each, and it has at most 6 of the 16 web requests that can
+- A plugin's storage and settings files hold at most 16 MB each, and it has at most 6 of the 16 web requests that can
   be in flight at once. A secret setting's value is cut out of its log lines.
 - Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
   timers and commands: `gateway`, `requests`, `net`, `users`, `clipboard` and `open`
@@ -114,8 +115,9 @@ allocator are never touched.
 ### Requests
 
 Requests go through `http.onRequest` the same way (`false` or `null` blocks one), and answers through
-`http.onResponse`. Paths have no `/api/vN` prefix: `/channels/123/messages`. There is no general HTTP hook yet (see the
-[roadmap](ROADMAP.md)). These sites are hooked, each found by its shape and cached per build:
+`http.onResponse`. Paths have no `/api/vN` prefix: `/channels/123/messages`. `ctx.discord.request` is separate from
+these hooks: the host sends that request as the signed-in user through its own HTTPS client. These sites are hooked,
+each found by its shape and cached per build:
 
 - `POST /channels/:id/typing`, asked from the function Phoenix's `typing` command calls (`typing.rs`).
 - `POST /channels/:id/messages`, the content only. The create-message body's `Serialize` impl is lent the plugins' text

@@ -1,12 +1,14 @@
 # The profiles mirror
 
-CustomProfile shares profiles through #profiles on the Endcord server, one message per Endcord user. Endcord's Electron
-version reads that channel's whole history with the signed-in account. Phoenix gives plugins no way to read a channel's
-history, so without the mirror a profile only shows on Phoenix once Discord happens to send its message live.
+CustomProfile shares profiles through #profiles on the Endcord server, one message per Endcord user. On Windows and
+Linux, CustomProfile reads that channel's whole history with your signed-in account through `ctx.discord.request`, like
+Endcord's Electron version does.
 
-A GitHub Action reads #profiles with a bot every ten minutes and publishes what it found as `profiles.json` on this
-repository's `profiles-mirror` branch. CustomProfile reads that file 15 s after Discord connects and every ten minutes
-after that. It checks each profile with Endcord's own rules, exactly as it checks a message Discord sends it.
+The mirror is the fallback for when that channel read fails (for example, when you aren't in the Endcord server, or a
+build has no request support). A GitHub Action reads #profiles with a bot every ten minutes and publishes what it found
+as `profiles.json` on this repository's `profiles-mirror` branch. CustomProfile reads that file only after a failed
+channel read or a mirror setting change. It checks each profile with Endcord's own rules, exactly as it checks a
+message Discord sends it.
 
 ## What the file holds
 
@@ -50,9 +52,9 @@ node --test tools/profiles-mirror/mirror.test.mjs
 
 ## Limits
 
-- GitHub may start a scheduled run some minutes late, and raw.githubusercontent.com caches the file for a few minutes,
-  so a new profile can take up to about 20 minutes to reach Phoenix users. A message Discord sends live still shows at
-  once.
+- The direct channel read is used first; the mirror only matters while it fails. GitHub may start a scheduled run some
+  minutes late, and raw.githubusercontent.com caches the file for a few minutes, so a new profile can take up to about
+  20 minutes to reach users relying on the mirror. A message Discord sends live still shows at once.
 - A profile picture uploaded with a message has a Discord address that expires after about a day. Every run writes the
   current address, so a picture only goes missing while the mirror isn't running.
 - If the bot can't read the channel (a missing permission), reads it without the messages' text (the Message Content

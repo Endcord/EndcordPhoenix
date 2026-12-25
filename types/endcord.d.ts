@@ -282,7 +282,7 @@ export interface DiscordApi {
     me(): User | null;
     /** The channel you last typed in, Endcord's best guess at the one you're looking at */
     currentChannel(): string | null;
-    /** Needs `requests`. Sent as the signed-in user. Not available on Phoenix yet, so the promise rejects */
+    /** Needs `requests`. Sent as the signed-in user; the host adds the token outside JavaScript */
     request(request: { method?: string; path: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
 }
 
