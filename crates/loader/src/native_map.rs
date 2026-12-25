@@ -600,7 +600,7 @@ pub fn hitbox_site(image: &Image<'_>, accessor: u32, known: Option<u32>) -> Resu
 }
 
 /// How many calls down copies must match to count as the same function
-const COPY_DEPTH: u32 = 3;
+const COPY_DEPTH: u32 = 4;
 
 /// The function a match points at: the match itself, or the direct / GOT-indirect call in it
 fn target(image: &Image<'_>, find: Find, site: u32) -> Option<u32> {

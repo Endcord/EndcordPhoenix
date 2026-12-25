@@ -150,5 +150,35 @@ const PTB_102199: &[Builder] = &[
     Builder { rva: 0x155adf90, ..STABLE_101989[4] },
 ];
 
-pub(super) const BUILDS: &[&[Builder]] =
-    &[CANARY_102219, CANARY_102203, CANARY_102202, CANARY_102169, CANARY_102161, CANARY_102113, PTB_102199, PTB_102154, STABLE_101989, CANARY_101917];
+#[rustfmt::skip]
+#[rustfmt::skip]
+const CANARY_102220: &[Builder] = &[
+    Builder { name: "app_notify", rva: 0x17590c10, len: 1867, hash: 0xe60910bffc28ebb9, deep: 0x0, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D5 41 89 F7") },
+    Builder { name: "div", rva: 0x17622670, len: 364, hash: 0x5cda74ccc4bf9999, deep: 0x0, find: Find::Start("41 56 53 48 81 EC 18 05 00 00 48 89 FB 66 66 66 64 48 8B 04 25 00 00 00 00") },
+    Builder { name: "div_into_any", rva: 0x1738e400, len: 451, hash: 0x39d77680c97e58cc, deep: 0x0, find: Find::CallIn("48 8D 74 24 50 31 ED 4C 89 FF FF 15 ?? ?? ?? ??", 10) },
+    Builder { name: "switch_new", rva: 0x1336409d, len: 395, hash: 0x0a82b837fa8bf5c1, deep: 0x0, find: Find::Start("55 41 56 53 48 81 EC 10 04 00 00 89 CD 48 89 FB") },
+    Builder { name: "text_into_any", rva: 0x16538370, len: 143, hash: 0x11a5bd9426343165, deep: 0x0, find: Find::Start("53 48 81 EC A0 06 00 00 48 89 FB 48 8D 7C 24 18 BA 28 03 00 00 FF 15 ?? ?? ?? ?? C7 84 24 80 06 00 00 00 00 00 00 48 C7 84 24 40 03 00 00 02 00 00 00 0F 57 C0 0F 11 84 24 88 06 00 00 48 C7 44 24 08 00 00 00 00 C6 84 24 98 06 00 00 00 48 C7 84 24 C0 05 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 70 06 00 00 48 C7 84 24 78 06 00 00 21 00 00 00") },
+    Builder { name: "switch_into_any", rva: 0x15f32440, len: 140, hash: 0xff42a3a629214d73, deep: 0x0, find: Find::Start("53 48 81 EC D0 05 00 00 48 89 FB 48 8D 7C 24 10") },
+    Builder { name: "card_into_any", rva: 0x15fc7240, len: 140, hash: 0xd70312a2a556b9c0, deep: 0x0, find: Find::Start("53 48 81 EC 10 06 00 00 48 89 FB 48 8D 7C 24 10") },
+    Builder { name: "divider_into_any", rva: 0x15fc8140, len: 140, hash: 0xd11a3ba7b909d244, deep: 0x0, find: Find::Start("53 48 81 EC 00 06 00 00 48 89 FB 48 8D 7C 24 10 BA 90 02 00 00 FF 15 ?? ?? ?? ?? C7 84 24 E0 05 00 00 00 00 00 00 48 C7 84 24 A0 02 00 00 02 00 00 00 0F 57 C0 0F 11 84 24 E8 05 00 00 48 C7 04 24 00 00 00 00 C6 84 24 F8 05 00 00 00 48 C7 84 24 20 05 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 D0 05 00 00 48 C7 84 24 D8 05 00 00 21 00 00 00") },
+    Builder { name: "clickable_new", rva: 0x13999095, len: 457, hash: 0x43a8217fd7e089a2, deep: 0x0, find: Find::Start("41 56 53 48 81 EC 68 01 00 00 48 89 CB 49 89 FE C6 44 24 10 18") },
+    Builder { name: "clickable_into_any", rva: 0x16520320, len: 143, hash: 0x8afbd3f23788bd29, deep: 0x0, find: Find::Start("53 48 81 EC 50 06 00 00 48 89 FB 48 8D BC 24 48 03 00 00") },
+    Builder { name: "icon_into_any", rva: 0x15f1d2c0, len: 165, hash: 0x69cdd60e0d67b804, deep: 0x0, find: Find::Start("53 48 81 EC B0 03 00 00 48 89 FB 0F 10 06 0F 10 4E 10 0F 10 56 20 0F 10 5E 30 0F 11 9C 24 70 03 00 00 0F 11 94 24 60 03 00 00 0F 11 8C 24 50 03 00 00 0F 11 84 24 40 03 00 00 C7 84 24 90 03 00 00 00 00 00 00 48 C7 44 24 10 02 00 00 00 0F 57 C0 0F 11 84 24 98 03 00 00 48 C7 04 24 00 00 00 00 C6 84 24 A8 03 00 00 00 48 C7 84 24 90 02 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 80 03 00 00 48 C7 84 24 88 03 00 00 1B 00 00 00") },
+    Builder { name: "theme_of", rva: 0x163b2660, len: 324, hash: 0xa3a6c40f305f76eb, deep: 0x0, find: Find::Start("41 57 41 56 53 48 83 EC 60 48 89 FB FF 15 ?? ?? ?? ?? 48 85 C0") },
+    Builder { name: "switch_description", rva: 0x13323b61, len: 213, hash: 0x7a613de3a952129f, deep: 0x0, find: Find::CallIn("41 FF D6 4C 89 FF 4C 89 EE 48 89 DA FF 15 ?? ?? ?? ??", 12) },
+    Builder { rva: 0x133adabb, ..CANARY_CARD_PUSH }, // card_push
+];
+
+pub(super) const BUILDS: &[&[Builder]] = &[
+    CANARY_102220,
+    CANARY_102219,
+    CANARY_102203,
+    CANARY_102202,
+    CANARY_102169,
+    CANARY_102161,
+    CANARY_102113,
+    PTB_102199,
+    PTB_102154,
+    STABLE_101989,
+    CANARY_101917,
+];
