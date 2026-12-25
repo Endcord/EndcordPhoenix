@@ -19,6 +19,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only, mut minimized) = (false, false, false, false, false, false);
     let (mut reset_guard, mut roll_back) = (false, false);
+    let (mut install_menu, mut uninstall_menu) = (false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -28,8 +29,11 @@ fn main() -> ExitCode {
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
             "--minimized" => minimized = true,
+            "--quiet" => {}
             "--reset-guard" => reset_guard = true,
             "--rollback" => roll_back = true,
+            "--install" => install_menu = true,
+            "--uninstall" => uninstall_menu = true,
             // Absolute, since Discord runs from its own folder
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
@@ -44,6 +48,18 @@ fn main() -> ExitCode {
     if check_only {
         check_now(&paths);
         return ExitCode::SUCCESS;
+    }
+    if install_menu || uninstall_menu {
+        return match endcord_launcher::install_windows(&paths, install_menu) {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(1)
+            }
+        };
     }
     if reset_guard {
         return match endcord_common::guard::turn_back_on(&paths, None) {
@@ -224,7 +240,7 @@ fn main() -> ExitCode {
             "--plain" => plain = true,
             "--no-update" => no_update = true,
             "--check-update" => check_only = true,
-            "--minimized" => {}
+            "--minimized" | "--quiet" => {}
             "--reset-guard" => reset_guard = true,
             "--rollback" => roll_back = true,
             "--install" => install_menu = true,

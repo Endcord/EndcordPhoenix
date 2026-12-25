@@ -17,7 +17,7 @@ mod windows;
 #[cfg(unix)]
 pub use unix::{HARDENED_RUNTIME, Preload, phoenix_exe, running, spawn, stop, wait_for_status};
 #[cfg(windows)]
-pub use windows::{launch, minimize_when_shown, running, stop};
+pub use windows::{install_windows, launch, minimize_when_shown, running, stop};
 
 /// Where the Phoenix installer puts Discord
 #[cfg(windows)]

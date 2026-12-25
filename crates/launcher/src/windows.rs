@@ -344,3 +344,157 @@ pub fn minimize_when_shown(pid: u32, timeout: Duration) -> bool {
     }
     false
 }
+
+/// Per-user install folder for the release zip and `endcord-launch --install`
+fn install_folder() -> Result<PathBuf, String> {
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA isn't set")?;
+    Ok(PathBuf::from(local).join("Programs").join("EndcordPhoenix"))
+}
+
+fn start_menu_shortcut() -> Result<PathBuf, String> {
+    let appdata = std::env::var_os("APPDATA").ok_or("APPDATA isn't set")?;
+    Ok(PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Endcord Phoenix.lnk"))
+}
+
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\EndcordPhoenix";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Endcord Phoenix";
+
+fn wide_string(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+fn ps_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+fn powershell(command: &str) -> Result<(), String> {
+    let status = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .status()
+        .map_err(|error| format!("couldn't run PowerShell: {error}"))?;
+    if !status.success() {
+        return Err(format!("PowerShell failed ({status})"));
+    }
+    Ok(())
+}
+
+fn write_uninstall_entries(folder: &Path, launcher: &Path) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW};
+    let key = wide_string(UNINSTALL_KEY);
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated, and `handle` is the sole output written by the call. No security attributes.
+    let result =
+        unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut handle, std::ptr::null_mut()) };
+    if result != 0 {
+        return Err(format!("couldn't create the uninstall registry key (error {result})"));
+    }
+    let set = |name: &str, value: &str| -> Result<(), String> {
+        let data = wide_string(value);
+        let name = wide_string(name);
+        // SAFETY: `handle` is open, both strings end in a zero, and `data` stays valid for the call.
+        let result = unsafe { RegSetValueExW(handle, name.as_ptr(), 0, REG_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32) };
+        if result != 0 { Err(format!("couldn't write uninstall entry {name:?} (error {result})")) } else { Ok(()) }
+    };
+    let set_dword = |name: &str, value: u32| -> Result<(), String> {
+        let name = wide_string(name);
+        // SAFETY: `handle` is open, `name` ends in a zero, and `value` is one DWORD.
+        let result = unsafe { RegSetValueExW(handle, name.as_ptr(), 0, REG_DWORD, &value as *const u32 as *const u8, 4) };
+        if result != 0 { Err(format!("couldn't write uninstall entry {name:?} (error {result})")) } else { Ok(()) }
+    };
+    let result = (|| {
+        set("DisplayName", "Endcord Phoenix")?;
+        set("Publisher", "Endcord")?;
+        set("DisplayVersion", env!("CARGO_PKG_VERSION"))?;
+        set("InstallLocation", &folder.display().to_string())?;
+        set("DisplayIcon", &launcher.display().to_string())?;
+        set("UninstallString", &format!("\"{}\" --uninstall", launcher.display()))?;
+        set("QuietUninstallString", &format!("\"{}\" --uninstall --quiet", launcher.display()))?;
+        set_dword("NoModify", 1)?;
+        set_dword("NoRepair", 1)
+    })();
+    // SAFETY: `handle` came from RegCreateKeyExW and is closed once.
+    unsafe { RegCloseKey(handle) };
+    result
+}
+
+fn remove_uninstall_entries() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyValueW, RegDeleteTreeW};
+    let key = wide_string(UNINSTALL_KEY);
+    // SAFETY: the subkey name is NUL-terminated. Missing keys are ignored.
+    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+    let run = wide_string(RUN_KEY);
+    let value = wide_string(RUN_VALUE);
+    // SAFETY: both strings are NUL-terminated.
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run.as_ptr(), value.as_ptr()) };
+}
+
+/// `endcord-launch --install` and `--uninstall` on Windows. Installs next to the user's other programs and adds a Start
+/// menu shortcut and Apps & Features entry. `endcord-launch --uninstall` removes them again.
+pub fn install_windows(paths: &endcord_common::Paths, install: bool) -> Result<String, String> {
+    let folder = install_folder()?;
+    let shortcut = start_menu_shortcut()?;
+    if !install {
+        let shortcut_gone = match std::fs::remove_file(&shortcut) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("couldn't remove {}: {error}", shortcut.display())),
+        };
+        remove_uninstall_entries();
+        let current = std::env::current_exe().ok();
+        let inside = current.as_ref().is_some_and(|exe| exe.starts_with(&folder));
+        if inside {
+            // The running launcher can't delete itself: let a short-lived shell remove the folder after it exits
+            let command = format!("timeout /t 2 /nobreak >nul & rmdir /S /Q \"{}\"", folder.display());
+            let _ =
+                std::process::Command::new("cmd.exe").args(["/C", &command]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            return Ok(format!(
+                "removed the Start menu shortcut{}; the installed files will be removed in a moment",
+                if shortcut_gone { "" } else { " (there wasn't one)" }
+            ));
+        }
+        if folder.is_dir() {
+            std::fs::remove_dir_all(&folder).map_err(|error| format!("couldn't remove {}: {error}", folder.display()))?;
+        }
+        return Ok(format!("uninstalled Endcord from {}", folder.display()));
+    }
+    let self_exe = std::env::current_exe().map_err(|error| format!("couldn't locate endcord-launch: {error}"))?;
+    let source = self_exe.parent().ok_or("couldn't locate endcord-launch's folder")?;
+    std::fs::create_dir_all(&folder).map_err(|error| format!("couldn't create {}: {error}", folder.display()))?;
+    for name in ["endcord-launch.exe", "endcord-start.exe", "endcord-check.exe", endcord_common::LOADER_FILE] {
+        let src = source.join(name);
+        if !src.is_file() {
+            if name == "endcord-check.exe" {
+                continue;
+            }
+            return Err(format!("missing {}", src.display()));
+        }
+        let dst = folder.join(name);
+        if src.canonicalize().ok() == dst.canonicalize().ok() {
+            continue;
+        }
+        if dst.exists() {
+            // A running Discord keeps endcord.dll open, so a failure here tells the user to close it first
+            std::fs::remove_file(&dst).map_err(|error| format!("couldn't replace {} (close Discord and try again): {error}", dst.display()))?;
+        }
+        std::fs::copy(&src, &dst).map_err(|error| format!("couldn't copy {} to {}: {error}", src.display(), dst.display()))?;
+    }
+    let starter = folder.join("endcord-start.exe");
+    let _ = std::fs::create_dir_all(shortcut.parent().unwrap_or(&folder));
+    let mut arguments = format!("--restart --home \"{}\"", paths.root.display());
+    if let Some(discord) = crate::phoenix_exe() {
+        arguments.push_str(&format!(" --exe \"{}\"", discord.display()));
+    }
+    let icon = crate::phoenix_exe().unwrap_or_else(|| starter.clone());
+    let script = format!(
+        "$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut({}); $s.TargetPath = {}; $s.Arguments = {}; $s.WorkingDirectory = {}; $s.IconLocation = {}; $s.Description = 'Discord Phoenix with Endcord'; $s.Save()",
+        ps_quote(&shortcut.display().to_string()),
+        ps_quote(&starter.display().to_string()),
+        ps_quote(&arguments),
+        ps_quote(&folder.display().to_string()),
+        ps_quote(&format!("{},0", icon.display())),
+    );
+    powershell(&script).map_err(|error| format!("couldn't create the Start menu shortcut: {error}"))?;
+    write_uninstall_entries(&folder, &folder.join("endcord-launch.exe"))?;
+    Ok(format!("installed Endcord to {} and wrote {}", folder.display(), shortcut.display()))
+}
