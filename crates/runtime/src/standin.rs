@@ -35,6 +35,9 @@ struct State {
     fetches: Vec<(String, u32, String)>,
     sounds: Vec<String>,
     current_channel: Option<String>,
+    deleted_marks: Option<Vec<String>>,
+    local_message_changes: Vec<(bool, String)>,
+    defer_local_messages: bool,
     fail_reads: bool,
     fail_writes: bool,
     /// Pictures registered: (plugin, url, stand-in)
@@ -63,12 +66,29 @@ impl StandIn {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Simulates a client that can color deleted messages.
+    pub fn enable_deleted_marks(&self) {
+        self.state().deleted_marks = Some(Vec::new());
+    }
+
+    pub fn deleted_marks(&self) -> Vec<String> {
+        self.state().deleted_marks.clone().unwrap_or_default()
+    }
+
     pub fn fail_reads(&self, fail: bool) {
         self.state().fail_reads = fail;
     }
 
     pub fn fail_writes(&self, fail: bool) {
         self.state().fail_writes = fail;
+    }
+
+    pub fn defer_local_messages(&self) {
+        self.state().defer_local_messages = true;
+    }
+
+    pub fn local_message_changes(&self) -> Vec<(bool, String)> {
+        self.state().local_message_changes.clone()
     }
 
     pub fn logs(&self) -> Vec<LogLine> {
@@ -280,6 +300,23 @@ impl Host for StandIn {
 
     fn unimage(&self, plugin: &str) {
         self.state().images.retain(|(owner, ..)| owner != plugin);
+    }
+
+    fn mark_deleted(&self, id: &str, on: bool) -> bool {
+        let mut state = self.state();
+        let Some(marks) = &mut state.deleted_marks else { return false };
+        if !on {
+            marks.retain(|mark| mark != id);
+        } else if !marks.iter().any(|mark| mark == id) {
+            marks.push(id.to_owned());
+        }
+        true
+    }
+
+    fn change_logged_message(&self, delete: bool, message: &str) -> Option<String> {
+        let mut state = self.state();
+        state.local_message_changes.push((delete, message.to_owned()));
+        Some(if state.defer_local_messages { state.local_message_changes.len().to_string() } else { "applied".into() })
     }
 
     fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {

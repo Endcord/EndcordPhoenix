@@ -268,6 +268,13 @@ impl<'a> Image<'a> {
         self.functions.len()
     }
 
+    /// Unwind-table entries with the requested size. Leaf guesses and padding are excluded.
+    pub fn functions_of_size(&self, size: usize) -> impl Iterator<Item = Function> + '_ {
+        self.functions.iter().filter_map(move |entry| {
+            (entry.end.checked_sub(entry.begin)? as usize == size).then_some(Function { begin: entry.begin, end: entry.end, guessed: false })
+        })
+    }
+
     /// The function `rva` is in. A split-off chunk (cold path, funclet) resolves to the function it belongs to.
     pub fn function_containing(&self, rva: u32) -> Option<Function> {
         let next = self.functions.partition_point(|entry| entry.begin <= rva);

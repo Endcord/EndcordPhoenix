@@ -293,6 +293,20 @@
                     };
                 },
                 copy: text => native.copy(String(text)),
+                ...(native.markDeleted && {
+                    markDeleted: (id, on = true) => {
+                        running("ui.markDeleted");
+                        return native.markDeleted(String(id), Boolean(on));
+                    },
+                    historyState: (id, channel, gone, edited) => {
+                        running("ui.historyState");
+                        native.historyState(String(id), String(channel), Boolean(gone), Boolean(edited));
+                    },
+                    changeLoggedMessage: (deleteMessage, message) => {
+                        running("ui.changeLoggedMessage");
+                        return native.changeLoggedMessage(Boolean(deleteMessage), JSON.stringify(message));
+                    }
+                }),
                 image: url => {
                     const hooked = running("ui.image");
                     const key = native.image(String(url));
@@ -423,10 +437,11 @@
             }
             return undefined;
         },
-        action(key) {
+        action(key, target) {
             const handler = hooks?.actions.get(key);
             if (!handler) return undefined;
             try {
+                if (target !== undefined) return JSON.stringify(handler(JSON.parse(target)));
                 handler();
             } catch (error) {
                 report(`ui.onAction(${key})`, error);

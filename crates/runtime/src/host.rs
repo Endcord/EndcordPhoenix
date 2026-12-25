@@ -116,6 +116,19 @@ pub trait Host: Send + Sync + 'static {
     fn block_key(&self, _plugin: &str, _key: &str, _on: bool) -> bool {
         false
     }
+    /// Marks a deleted message for the built-in Message Logger. False when the client cannot tint it.
+    fn mark_deleted(&self, _id: &str, _on: bool) -> bool {
+        false
+    }
+    /// Publish Message Logger's menu state without waiting for the engine on the UI thread.
+    fn history_state(&self, _id: &str, _channel: &str, _gone: bool, _edited: bool) {}
+    fn clear_history_state(&self) {}
+
+    /// None rejects the action. An accepted action returns its delivery ticket.
+    /// A synchronous host returns "applied" after handling the update.
+    fn change_logged_message(&self, _delete: bool, _message: &str) -> Option<String> {
+        None
+    }
     /// Lays `fields` (JSON) over every user object with id `user` (or `@me`) the client receives (`ui.overrideUser`).
     /// Returns a handle, 0 when the host can't.
     fn override_user(&self, _plugin: &str, _user: &str, _fields: &str) -> u32 {

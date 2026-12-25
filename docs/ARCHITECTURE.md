@@ -148,13 +148,16 @@ is a Windows notification (`notify.rs`). `ctx.ui.pet` draws a pet in a see-throu
 
 ## Threading
 
-`Engine` is single-threaded, as QuickJS is. `EngineThread` owns one on a dedicated thread. Client threads send calls and
-wait with a timeout, or post a call without waiting (Endcord's own events), and between calls the thread runs due timers
-and gives each plugin a turn at its waiting promise jobs. A call that doesn't answer in time counts as "unchanged", so a
-plugin can never hang the client.
+One engine thread runs plugin jobs, timers and promise callbacks. The queue holds at most 256 jobs.
+Submissions never wait for capacity. A rejected synchronous hook passes the event through, and rejected
+asynchronous notifications are counted and logged. A call whose deadline expires before it starts is
+skipped. A callback already executing remains subject to its own plugin budget.
 
-The `Wants` set is the one thing shared across threads outside the engine. It is read on every frame and updated only
-when a plugin subscribes, stops or unloads.
+The `Wants` set tracks active subscriptions. On Linux, Message Logger publishes a bounded per-channel
+menu index as it observes edits and deletions. The UI reads it without a round trip to QuickJS. Stopping
+the plugin clears the index and tint marks. Local updates carry a delivery ticket. The engine receives
+confirmation only after the native frame handler returns. A missing, expired or stale ticket leaves the
+history intact. This confirms delivery to the handler. The UI test independently checks the rendered row.
 
 ## Startup and failure
 

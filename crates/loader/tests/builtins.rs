@@ -379,7 +379,7 @@ fn message_logger_keeps_deleted_messages_marked() {
     gateway(&mut engine, "MESSAGE_CREATE", message("10", "2", "hello there"));
     let (event, kept) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "10", "channel_id": "100", "guild_id": "200" })));
     assert_eq!(event, "MESSAGE_UPDATE");
-    assert_eq!(kept["content"], "```ansi\n\u{1b}[0;31mhello there\n```\n-# (deleted)", "red, as Endcord's Red text");
+    assert_eq!(kept["content"], "hello there\n-# (deleted)", "the fake client falls back to a label");
     assert_eq!(kept["author"]["id"], "2", "the whole message goes back, not just the text");
 
     let log: Value = serde_json::from_str(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
@@ -388,10 +388,7 @@ fn message_logger_keeps_deleted_messages_marked() {
 
     gateway(&mut engine, "MESSAGE_CREATE", message("16", "2", "a ```fence``` inside\nline two"));
     let (_, fenced) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "16", "channel_id": "100" })));
-    assert_eq!(
-        fenced["content"], "```ansi\n\u{1b}[0;31ma `\u{200b}`\u{200b}`fence`\u{200b}`\u{200b}` inside\n\u{1b}[0;31mline two\n```\n-# (deleted)",
-        "every line red, and a fence inside can't end the block"
-    );
+    assert_eq!(fenced["content"], "a ```fence``` inside\nline two\n-# (deleted)", "fallback preserves the original markdown");
 
     set(&mut engine, "message-logger", "deleteStyle", json!("label"));
     gateway(&mut engine, "MESSAGE_CREATE", message("17", "2", "plain"));
@@ -408,6 +405,66 @@ fn message_logger_keeps_deleted_messages_marked() {
 }
 
 #[test]
+fn message_logger_marks_native_rows_without_rewriting_their_markdown() {
+    let (mut engine, host) = engine_with("message-logger");
+    host.enable_deleted_marks();
+    let original = "**bold** and [a link](https://example.com)";
+    gateway(&mut engine, "MESSAGE_CREATE", message("40", "2", original));
+    let (_, kept) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "40", "channel_id": "100" })));
+    assert_eq!(kept["content"], original);
+
+    gateway(&mut engine, "MESSAGE_CREATE", message("41", "2", "one"));
+    gateway(&mut engine, "MESSAGE_CREATE", message("42", "2", "two"));
+    let event = gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["41", "99", "42"], "channel_id": "100" }));
+    let (_, rest) = json_of(event);
+    assert_eq!(rest["ids"], json!(["99"]));
+    assert_eq!(host.deleted_marks(), ["40", "41", "42"]);
+}
+
+#[test]
+fn message_history_actions_change_only_the_selected_message() {
+    let (mut engine, host) = engine_with("message-logger");
+    host.enable_deleted_marks();
+    let action = |engine: &mut Engine, action: &str, id: &str, channel_id: &str| {
+        let target = json!({ "action": action, "id": id, "channelId": channel_id }).to_string();
+        engine.action_data("message-logger", "messageHistory", &target)
+    };
+
+    for id in ["50", "51"] {
+        gateway(&mut engine, "MESSAGE_CREATE", message(id, "2", "**kept**"));
+        gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": id, "channel_id": "100" }));
+    }
+    assert_eq!(action(&mut engine, "menu", "50", "999"), None);
+    assert_eq!(action(&mut engine, "menu", "50", "100").as_deref(), Some(r#"{"gone":true,"edited":false}"#));
+    action(&mut engine, "toggle", "50", "100");
+    assert_eq!(host.deleted_marks(), ["51"]);
+    action(&mut engine, "toggle", "50", "100");
+    assert_eq!(host.deleted_marks(), ["51", "50"]);
+
+    action(&mut engine, "remove", "50", "100");
+    assert_eq!(action(&mut engine, "menu", "50", "100"), None);
+    let logged: Value = serde_json::from_str(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
+    assert_eq!(logged["deleted"].as_array().unwrap().len(), 1);
+    assert_eq!(logged["deleted"][0]["id"], "51");
+
+    gateway(&mut engine, "MESSAGE_CREATE", message("60", "2", "before"));
+    gateway(&mut engine, "MESSAGE_UPDATE", message("60", "2", "now"));
+    assert_eq!(action(&mut engine, "menu", "60", "100").as_deref(), Some(r#"{"gone":false,"edited":true}"#));
+    action(&mut engine, "remove", "60", "100");
+    assert_eq!(action(&mut engine, "menu", "60", "100").as_deref(), Some(r#"{"gone":false,"edited":false}"#));
+    let changes: Vec<(bool, Value)> = host.local_message_changes().into_iter().map(|(delete, json)| (delete, serde_json::from_str(&json).unwrap())).collect();
+    assert_eq!(
+        changes,
+        [
+            (false, json!({ "id": "50", "channel_id": "100", "content": "**kept**" })),
+            (false, json!({ "id": "50", "channel_id": "100", "content": "**kept**" })),
+            (true, json!({ "id": "50", "channel_id": "100" })),
+            (false, json!({ "id": "60", "channel_id": "100", "content": "now" })),
+        ]
+    );
+}
+
+#[test]
 fn message_logger_leaves_what_it_is_told_to_alone() {
     let (mut engine, host) = engine_with("message-logger");
     host.sign_in(r#"{"id":"1","username":"me"}"#);
@@ -417,7 +474,7 @@ fn message_logger_leaves_what_it_is_told_to_alone() {
     gateway(&mut engine, "MESSAGE_CREATE", message("11", "1", "mine"));
     let (event, mine) = json_of(gateway(&mut engine, "MESSAGE_DELETE", delete("11")));
     assert_eq!(event, "MESSAGE_CREATE", "your own come back as a message: Phoenix took it off the screen already");
-    assert_eq!(mine["content"], "```ansi\n\u{1b}[0;31mmine\n```\n-# (deleted)");
+    assert_eq!(mine["content"], "mine\n-# (deleted)");
     assert!(mine.get("nonce").is_none(), "without the nonce that would tie it to a message being sent");
     set(&mut engine, "message-logger", "ignoreSelf", json!(true));
     gateway(&mut engine, "MESSAGE_CREATE", message("14", "1", "mine too"));
@@ -452,7 +509,7 @@ fn message_logger_shows_earlier_versions_of_edits() {
     assert_eq!(embed["content"], again["content"], "an update carrying the same text keeps the earlier versions showing");
     assert_eq!(gateway(&mut engine, "MESSAGE_UPDATE", json!({ "id": "20", "channel_id": "100", "embeds": [] })), Outcome::Pass);
     let (_, deleted) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "20", "channel_id": "100" })));
-    assert_eq!(deleted["content"], "-# first (edited)\n-# second (edited)\n```ansi\n\u{1b}[0;31mthird\n```\n-# (deleted)");
+    assert_eq!(deleted["content"], "-# first (edited)\n-# second (edited)\nthird\n-# (deleted)");
 
     // Your own: the text stays as you wrote it (Discord puts it in the edit box), what it said before goes in a card
     gateway(&mut engine, "MESSAGE_CREATE", message("21", "1", "my typo"));
@@ -466,7 +523,7 @@ fn message_logger_shows_earlier_versions_of_edits() {
     assert_eq!(twice["embeds"][0]["description"], "my typo (edited)\nmy fix (edited)");
     let (event, gone) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "21", "channel_id": "100" })));
     assert_eq!(event, "MESSAGE_CREATE");
-    assert_eq!(gone["content"], "-# my typo (edited)\n-# my fix (edited)\n```ansi\n\u{1b}[0;31mmy final\n```\n-# (deleted)");
+    assert_eq!(gone["content"], "-# my typo (edited)\n-# my fix (edited)\nmy final\n-# (deleted)");
     assert_eq!(gone["embeds"], json!([]), "the card goes: the text has it all");
     set(&mut engine, "message-logger", "logEdits", json!(false));
     gateway(&mut engine, "MESSAGE_CREATE", message("22", "2", "a"));
@@ -481,7 +538,7 @@ fn message_logger_keeps_what_it_knows_from_a_bulk_delete() {
     assert_eq!(rest["ids"], json!(["31"]));
     gateway(&mut engine, "MESSAGE_CREATE", message("32", "2", "b"));
     let (event, lone) = json_of(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["32"], "channel_id": "100" })));
-    assert_eq!((event.as_str(), lone["content"].as_str()), ("MESSAGE_UPDATE", Some("```ansi\n\u{1b}[0;31mb\n```\n-# (deleted)")), "a lone message is marked");
+    assert_eq!((event.as_str(), lone["content"].as_str()), ("MESSAGE_UPDATE", Some("b\n-# (deleted)")), "a lone message is marked");
     gateway(&mut engine, "MESSAGE_CREATE", message("33", "2", "c"));
     gateway(&mut engine, "MESSAGE_CREATE", message("34", "2", "d"));
     assert_eq!(gateway(&mut engine, "MESSAGE_DELETE_BULK", json!({ "ids": ["33", "34"], "channel_id": "100" })), Outcome::Drop);
@@ -895,4 +952,68 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     }
     assert!(host.overrides().iter().all(|(user, _)| user != "@me"), "{:?}", host.overrides());
     assert!(host.logs().iter().all(|line| line.level != Level::Error), "{:?}", host.logs());
+}
+
+#[test]
+fn message_history_waits_for_the_matching_delivery_before_committing() {
+    let (mut engine, host) = engine_with("message-logger");
+    host.enable_deleted_marks();
+    host.defer_local_messages();
+    let action = |engine: &mut Engine, action: &str| {
+        engine.action_data("message-logger", "messageHistory", &json!({"action":action,"id":"90","channelId":"100"}).to_string())
+    };
+    let acknowledge =
+        |engine: &mut Engine, ticket: &str| engine.action_data("message-logger", "messageHistory", &json!({"action":"delivered","ticket":ticket}).to_string());
+    gateway(&mut engine, "MESSAGE_CREATE", message("90", "2", "retained"));
+    gateway(&mut engine, "MESSAGE_DELETE", json!({"id":"90","channel_id":"100"}));
+    let before = host.stored("message-logger", Area::Data).unwrap();
+    action(&mut engine, "toggle");
+    assert_eq!(host.deleted_marks(), ["90"]);
+    acknowledge(&mut engine, "1");
+    assert!(host.deleted_marks().is_empty());
+    action(&mut engine, "remove");
+    action(&mut engine, "remove");
+    assert_eq!(host.local_message_changes().len(), 2);
+    acknowledge(&mut engine, "1");
+    acknowledge(&mut engine, "unknown");
+    assert_eq!(host.stored("message-logger", Area::Data).unwrap(), before);
+    assert!(action(&mut engine, "menu").is_some());
+    acknowledge(&mut engine, "2");
+    assert!(action(&mut engine, "menu").is_none());
+    let saved: Value = serde_json::from_str(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
+    assert_eq!(saved["deleted"], json!([]));
+    acknowledge(&mut engine, "2");
+    assert_eq!(host.local_message_changes().len(), 2);
+}
+
+#[test]
+fn a_late_history_acknowledgement_cannot_erase_a_newer_message() {
+    let (mut engine, host) = engine_with("message-logger");
+    host.defer_local_messages();
+    gateway(&mut engine, "MESSAGE_CREATE", message("91", "2", "old"));
+    gateway(&mut engine, "MESSAGE_DELETE", json!({"id":"91","channel_id":"100"}));
+    engine.action_data("message-logger", "messageHistory", r#"{"action":"remove","id":"91","channelId":"100"}"#);
+    gateway(&mut engine, "MESSAGE_CREATE", message("91", "2", "new"));
+    let before = host.stored("message-logger", Area::Data).unwrap();
+    engine.action_data("message-logger", "messageHistory", r#"{"action":"delivered","ticket":"1"}"#);
+    assert_eq!(host.stored("message-logger", Area::Data).unwrap(), before);
+}
+
+#[test]
+fn failed_history_removal_can_be_retried_after_disk_recovery() {
+    let (mut engine, host) = engine_with("message-logger");
+    host.enable_deleted_marks();
+    gateway(&mut engine, "MESSAGE_CREATE", message("92", "2", "test"));
+    gateway(&mut engine, "MESSAGE_DELETE", json!({"id":"92","channel_id":"100"}));
+    let before = host.stored("message-logger", Area::Data).unwrap();
+    let action = r#"{"action":"remove","id":"92","channelId":"100"}"#;
+    host.fail_writes(true);
+    engine.action_data("message-logger", "messageHistory", action);
+    assert_eq!(host.stored("message-logger", Area::Data).unwrap(), before);
+    assert_eq!(host.deleted_marks(), ["92"]);
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("could not be erased")));
+    host.fail_writes(false);
+    engine.action_data("message-logger", "messageHistory", action);
+    assert!(host.deleted_marks().is_empty());
+    assert_eq!(host.stored("message-logger", Area::Data).as_deref(), Some(r#"{"deleted":[]}"#));
 }

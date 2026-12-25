@@ -474,6 +474,15 @@ impl Engine {
         }
     }
 
+    /// Calls an action with a target and reads its optional JSON reply.
+    pub fn action_data(&mut self, id: &str, key: &str, target: &str) -> Option<String> {
+        let index = self.index(id).ok()?;
+        match self.dispatch(index, "action", (key, target))? {
+            Reply::Text(json) => Some(json),
+            _ => None,
+        }
+    }
+
     /// Hands one plugin an event only its own listeners see: READY again for a plugin started after it came
     pub fn replay(&mut self, id: &str, event: &str, payload: &str) {
         if let Ok(index) = self.index(id)
@@ -588,6 +597,9 @@ impl Engine {
             self.log_error(id, &format!("what it registered couldn't all be released: {message}"));
         }
         drop(vm);
+        if id == "message-logger" {
+            self.host.clear_history_state();
+        }
         *self.plugins[index].subscriptions.borrow_mut() = Subscriptions::default();
         self.timers.borrow_mut().retain(|timer| timer.plugin != id);
         self.refresh_wants();
@@ -1026,6 +1038,25 @@ impl Engine {
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| if live { host.block_key(&plugin, &key, on) } else { false })?)?;
+
+        if id == "message-logger" {
+            let host = self.host.clone();
+            native.set(
+                "historyState",
+                Function::new(ctx.clone(), move |id: String, channel: String, gone: bool, edited: bool| {
+                    if live {
+                        host.history_state(&id, &channel, gone, edited);
+                    }
+                })?,
+            )?;
+            let host = self.host.clone();
+            native.set("markDeleted", Function::new(ctx.clone(), move |id: String, on: bool| live && host.mark_deleted(&id, on))?)?;
+            let host = self.host.clone();
+            native.set(
+                "changeLoggedMessage",
+                Function::new(ctx.clone(), move |delete: bool, json: String| live.then(|| host.change_logged_message(delete, &json)).flatten())?,
+            )?;
+        }
 
         let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(

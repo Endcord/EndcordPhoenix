@@ -21,6 +21,7 @@ pub mod shape;
 // The gate is optional: `mod gate` only exists when its `src/gate` folder is present, which `build.rs` turns into
 // `cfg(gate)`. Delete the folder and the loader builds and runs without the gate.
 #[cfg(all(windows, gate))]
+#[rustfmt::skip]
 mod gate;
 
 #[cfg(any(windows, unix))]
@@ -28,6 +29,16 @@ pub mod actions;
 #[cfg(any(windows, unix))]
 pub mod cached;
 pub mod gif;
+#[cfg(any(windows, unix))]
+pub mod images;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod local_messages;
+#[cfg(any(windows, unix))]
+pub mod member_since;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod message_history;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod message_tint;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod native_page;
 #[cfg(windows)]
@@ -37,15 +48,11 @@ mod pets;
 #[cfg(any(windows, unix))]
 pub mod serde_hooks;
 #[cfg(any(windows, unix))]
-pub mod images;
-#[cfg(any(windows, unix))]
-pub mod member_since;
-#[cfg(any(windows, unix))]
-pub mod telemetry;
-#[cfg(any(windows, unix))]
 mod settings;
 #[cfg(windows)]
 mod sound;
+#[cfg(any(windows, unix))]
+pub mod telemetry;
 #[cfg(any(windows, unix))]
 pub mod typing;
 #[cfg(windows)]

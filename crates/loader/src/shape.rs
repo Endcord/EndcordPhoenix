@@ -117,6 +117,21 @@ fn hash_of(image: &Image<'_>, function: Function) -> Option<u64> {
     body(image, function).map(|masked| hash(&masked))
 }
 
+/// Find measured bodies after a relink. Keep every candidate so callers can reject ambiguity.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn matching_bodies<'a>(image: &'a Image<'_>, len: usize, expected: u64) -> impl Iterator<Item = u32> + 'a {
+    image.functions_of_size(len).filter_map(move |function| {
+        let bytes = body(image, function)?;
+        (hash(&bytes) == expected).then_some(function.begin)
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn callees(image: &Image<'_>, rva: u32, len: usize) -> Option<Vec<u32>> {
+    let code = image.read(rva, len)?;
+    Some(targets(image, code, rva).into_iter().filter_map(|(branch, target)| branch.then_some(target)).collect())
+}
+
 /// What the code's masked parts point at, in order: (is a branch target, rva). Follows GOT-indirect calls and jumps
 /// (`call/jmp [rip+disp32]`) to their resolved targets when the image holds a pointer there.
 fn targets(image: &Image<'_>, code: &[u8], rva: u32) -> Vec<(bool, u32)> {

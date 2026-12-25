@@ -258,6 +258,7 @@ fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint:
     };
     let mut hooks: Vec<Hook> = Vec::new();
     let mut any_hook = false;
+    let mut gateway_active = false;
     if let Some(gateway_fn) = gateway_fn
         && !guard::held_back(Feature::Gateway, "gateway.frame", &mut status.hooks)
     {
@@ -276,6 +277,7 @@ fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint:
                     status.hooks.push(HookStatus { name: "gateway.frame".into(), active: true, problem: None });
                     hooks.push(hook);
                     any_hook = true;
+                    gateway_active = true;
                 }
                 Err(error) => {
                     log.error(&format!("gateway.frame hook failed: {error}"));
@@ -298,6 +300,10 @@ fn install_linux_hooks(paths: &Paths, log: &Arc<Log>, bytes: &[u8], fingerprint:
             crate::actions::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::typing::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
             crate::member_since::install_at(&image, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
+            crate::message_tint::install(&image, base, log, &mut hooks, &mut status.hooks);
+            if gateway_active {
+                crate::message_history::install(&image, base, log, &mut hooks, &mut status.hooks);
+            }
             crate::telemetry::install_at(&index, fingerprint, paths, log, Some(base), &mut hooks, &mut status.hooks);
         }
     }
@@ -472,6 +478,7 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     {
         log.info(&format!("gateway detour entered {entered} time(s), loader set: {}", running::loader().is_some()));
     }
+    let mut delivery = None;
     let replacement = catch_unwind(AssertUnwindSafe(|| {
         let loader = running::loader()?;
         // SAFETY: the slice is only used inside this call before passing on to `original`.
@@ -484,6 +491,10 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
             loader.log.info(&format!("first gateway frame intercepted on Linux: {shape}; data={:#x}", data as usize));
         }
         let bytes = bytes?;
+        if let Some((event, ticket)) = crate::local_messages::take(bytes) {
+            delivery = Some(ticket);
+            return Some(event);
+        }
         let ready = matches!(gateway::peek(bytes), gateway::Peek::Event("READY"));
         if ready && let Some(user) = gateway::ready_user(bytes) {
             if let Some(id) = serde_json::from_str::<serde_json::Value>(&user).ok().and_then(|user| user["id"].as_str().map(str::to_owned)) {
@@ -507,6 +518,10 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
             let view = FrameBytes { first: bytes.as_ptr() as usize, second: bytes.len() };
             // SAFETY: `view` points to `bytes`, both kept alive until `original` returns.
             let result = guard::discord(|| unsafe { original(out, session, &view, a4, a5, a6) });
+            // The original receiver returned normally. The queue alone is never an acknowledgement.
+            if let Some(ticket) = delivery {
+                crate::message_history::delivered(ticket);
+            }
             drop(bytes);
             result
         }

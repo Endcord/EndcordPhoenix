@@ -124,15 +124,36 @@ fn hooked_sites(image: &Image<'_>, index: &LazyIndex<'_, '_>, checks: &mut Vec<C
     }));
 }
 
+/// Additional capabilities that ship separately from the original core checks.
+pub fn extra(image: &Image<'_>) -> Vec<Check> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if image.format() == endcord_sigscan::Format::Elf && image.arch() == endcord_sigscan::Arch::X86_64 {
+        return vec![timed("message history actions", "Message Logger's native context actions and deleted color", || {
+            let menu = crate::message_history::check(image);
+            let tint = crate::message_tint::check(image);
+            match (menu, tint) {
+                (Ok(menu), Ok(())) => Ok(format!("{menu}; deleted color verified")),
+                (Err(menu), Err(tint)) => Err(format!("menu: {menu}; deleted color: {tint}")),
+                (Err(menu), _) => Err(format!("menu: {menu}")),
+                (_, Err(tint)) => Err(format!("deleted color: {tint}")),
+            }
+        })];
+    }
+    let _ = image;
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "needs the installed Phoenix Discord.exe"]
+    #[ignore = "needs an installed Phoenix executable"]
     fn everything_checks_out_on_the_installed_build() {
-        let local = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is set");
-        let path = std::path::PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe");
+        let path = std::env::var_os("ENDCORD_PHOENIX_EXE")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|local| std::path::PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe")))
+            .expect("set ENDCORD_PHOENIX_EXE to the Phoenix executable");
         let bytes = std::fs::read(&path).unwrap();
         let image = Image::parse(&bytes, endcord_sigscan::Layout::File).unwrap();
         let checks = run(&image);

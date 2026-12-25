@@ -196,6 +196,27 @@ impl Host for PhoenixHost {
         }
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn mark_deleted(&self, id: &str, on: bool) -> bool {
+        crate::message_tint::mark(id, on)
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn history_state(&self, id: &str, channel: &str, gone: bool, edited: bool) {
+        crate::message_history::publish(id, channel, gone, edited);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn clear_history_state(&self) {
+        crate::message_history::clear();
+        crate::message_tint::clear();
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn change_logged_message(&self, delete: bool, message: &str) -> Option<String> {
+        crate::local_messages::queue(delete, message).map(|ticket| ticket.to_string())
+    }
+
     fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {
         crate::overrides::add(plugin, user, fields)
     }

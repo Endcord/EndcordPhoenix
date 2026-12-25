@@ -1,5 +1,4 @@
-// The marks are written into the message text, since Phoenix draws messages itself. Only messages that arrived while
-// Discord was open are known. Phoenix removes your own deleted messages before the event comes, so those are sent back
+// Only messages that arrived while Discord was open are known. Phoenix removes your own deleted messages before the event comes, so those are sent back
 // as new messages, and your own edit history goes in a card so it stays out of the edit box.
 
 const REMEMBER = 5000;
@@ -10,9 +9,9 @@ const EPHEMERAL = 64;
 
 export default definePlugin({
     name: "Message Logger",
-    description: "Keeps deleted messages on screen and shows what edited messages said before",
+    description: "Keep deleted messages and view edit history.",
     authors: [{ name: "Endcord" }],
-    version: "2.0.0",
+    version: "2.1.0",
     category: "messages",
     tags: ["popular", "Chat", "Utility"],
     permissions: ["gateway"],
@@ -21,36 +20,46 @@ export default definePlugin({
         deleteStyle: {
             type: "select",
             default: "text",
-            description: "How deleted messages look",
+            description: "Deleted message style",
             options: [
                 { label: "Red text", value: "text" },
                 { label: "Marked", value: "label" },
                 { label: "Crossed out", value: "strike" }
             ]
         },
-        logEdits: { type: "boolean", default: true, description: "Show what edited messages said before" },
+        logEdits: { type: "boolean", default: true, description: "Show edit history" },
         ignoreBots: { type: "boolean", default: false, description: "Ignore bots" },
         ignoreSelf: { type: "boolean", default: false, description: "Ignore your own messages" },
-        ignoreUsers: { type: "string", default: "", description: "Comma-separated list of user IDs to ignore" },
-        ignoreChannels: { type: "string", default: "", description: "Comma-separated list of channel IDs to ignore" },
-        ignoreGuilds: { type: "string", default: "", description: "Comma-separated list of server IDs to ignore" }
+        ignoreUsers: { type: "string", default: "", description: "Ignored user IDs", placeholder: "Separate IDs with commas" },
+        ignoreChannels: { type: "string", default: "", description: "Ignored channel IDs", placeholder: "Separate IDs with commas" },
+        ignoreGuilds: { type: "string", default: "", description: "Ignored server IDs", placeholder: "Separate IDs with commas" }
     },
     start(ctx) {
         // id -> message as Discord last sent it, without our marks
         const messages = new Map();
         // id -> earlier texts, oldest first
         const versions = new Map();
+        const deletedHighlights = new Map();
+        const nativeTint = new Set();
+        const pending = new Map();
         // thread id -> parent channel, so ignoring a channel covers its threads
         const parents = new Map();
         let me = null;
 
+        const publish = message => ctx.ui.historyState?.(
+            message.id, message.channel_id, deletedHighlights.has(message.id), versions.has(message.id)
+        );
         const remember = message => {
             messages.delete(message.id);
             messages.set(message.id, message);
             while (messages.size > REMEMBER) {
                 const oldest = messages.keys().next().value;
+                const evicted = messages.get(oldest);
                 messages.delete(oldest);
                 versions.delete(oldest);
+                deletedHighlights.delete(oldest);
+                nativeTint.delete(oldest);
+                publish(evicted);
             }
         };
         const mine = message => {
@@ -79,19 +88,16 @@ export default definePlugin({
         };
         // a message with a code block is left alone, the marks would break it
         const crossed = text => (text.includes("```") ? text : text.split("\n").map(line => (line.trim() ? `~~${line}~~` : line)).join("\n"));
-        // "Red text" is an ansi code block. A fence inside would end the block, so it gets zero-width spaces.
-        const RED = "\u001b[0;31m";
-        const red = text => {
-            const lines = text.replace(/```/g, "`\u200b`\u200b`").replace(/\u001b/g, "").split("\n");
-            return ["```ansi", ...lines.map(line => `${RED}${line}`), "```"].join("\n");
+        const deleted = (message, highlight = true, preview = false) => {
+            const style = ctx.settings.deleteStyle;
+            const content = message.content ?? "";
+            const red = Boolean(highlight && style === "text" && content);
+            const native = preview ? nativeTint.has(message.id) : ctx.ui.markDeleted?.(message.id, red);
+            if (!preview && red && native) nativeTint.add(message.id);
+            const text = highlight && style === "strike" ? crossed(content) : content;
+            const label = highlight && !(red && native) ? "-# (deleted)" : "";
+            return { ...message, content: [withVersions(message.id, text), label].filter(Boolean).join("\n") };
         };
-        const styled = text => {
-            if (!text) return text;
-            if (ctx.settings.deleteStyle === "strike") return crossed(text);
-            if (ctx.settings.deleteStyle === "label") return text;
-            return red(text);
-        };
-        const deleted = message => ({ ...message, content: [withVersions(message.id, styled(message.content)), "-# (deleted)"].filter(Boolean).join("\n") });
         // your own history goes in a card, since Discord puts your message's text in the edit box
         const historyCard = id => ({
             type: "rich",
@@ -102,29 +108,103 @@ export default definePlugin({
         const withHistoryCard = (id, embeds) => [...(embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger"), historyCard(id)];
         // one storage write per event, however many messages it deleted
         const log = gone => {
-            const kept = ctx.storage.get("deleted") ?? [];
-            for (const message of gone) {
-                kept.push({
-                    id: message.id,
-                    channelId: message.channel_id,
-                    guildId: message.guild_id ?? null,
-                    author: { id: message.author.id, username: message.author.username },
-                    content: message.content,
-                    versions: versions.get(message.id) ?? [],
-                    deletedAt: new Date().toISOString()
-                });
+            try {
+                const kept = [...(ctx.storage.get("deleted") ?? [])];
+                for (const message of gone) {
+                    kept.push({
+                        id: message.id,
+                        channelId: message.channel_id,
+                        guildId: message.guild_id ?? null,
+                        author: { id: message.author.id, username: message.author.username },
+                        content: message.content,
+                        versions: versions.get(message.id) ?? [],
+                        deletedAt: new Date().toISOString()
+                    });
+                }
+                ctx.storage.set("deleted", kept.slice(-LOGGED));
+            } catch (error) {
+                ctx.log.error("Could not save deleted messages: " + error.message);
+                ctx.ui.toast("Deleted messages could not be saved to disk.");
             }
-            ctx.storage.set("deleted", kept.slice(-LOGGED));
         };
         // Phoenix already removed your own, so it comes back as a new message, without the nonce that would tie it to a
         // pending send
         const comeBack = message => {
+            const highlight = deletedHighlights.get(message.id);
             if (mine(message)) {
-                const { nonce: _nonce, ...kept } = deleted(message);
+                const { nonce: _nonce, ...kept } = deleted(message, highlight);
                 return ctx.gateway.retype("MESSAGE_CREATE", { ...kept, embeds: (message.embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger") });
             }
-            return ctx.gateway.retype("MESSAGE_UPDATE", deleted(message));
+            return ctx.gateway.retype("MESSAGE_UPDATE", deleted(message, highlight));
         };
+
+        // A queued frame can expire or be discarded on reconnect. Keep the original
+        // history until the native receiver has returned for this exact ticket.
+        const commit = ({ action, message, gone, highlight }) => {
+            const id = message.id;
+            if (messages.get(id) !== message) return;
+            if (action === "toggle") {
+                deletedHighlights.set(id, highlight);
+                deleted(message, highlight);
+                return;
+            }
+            if (gone) {
+                try {
+                    const saved = ctx.storage.get("deleted") ?? [];
+                    ctx.storage.set("deleted", saved.filter(entry => entry.id !== id || entry.channelId !== message.channel_id));
+                } catch (error) {
+                    ctx.log.error("Could not remove saved history: " + error.message);
+                    ctx.ui.toast("The message was removed from view, but its saved history could not be erased.");
+                    return;
+                }
+                deletedHighlights.delete(id);
+                nativeTint.delete(id);
+                messages.delete(id);
+                ctx.ui.markDeleted?.(id, false);
+            }
+            versions.delete(id);
+            publish(message);
+        };
+
+        ctx.ui.onAction("messageHistory", ({ action, id, channelId, ticket }) => {
+            if (action === "delivered") {
+                const operation = pending.get(ticket);
+                if (!operation) return;
+                pending.delete(ticket);
+                clearTimeout(operation.timer);
+                commit(operation);
+                return;
+            }
+            const message = messages.get(id);
+            if (!message || message.channel_id !== channelId) return;
+            const gone = deletedHighlights.has(id);
+            const edited = versions.has(id);
+            if (action === "menu") return { gone, edited };
+            if (Array.from(pending.values()).some(operation => operation.message.id === id)) return;
+            const operation = { action, message, gone, highlight: !deletedHighlights.get(id) };
+            const change = { id, channel_id: channelId };
+            if (action === "toggle" && gone) {
+                change.content = deleted(message, operation.highlight, true).content;
+            } else if (action === "remove" && (gone || edited)) {
+                if (!gone) {
+                    change.content = message.content ?? "";
+                    if (mine(message)) change.embeds = (message.embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger");
+                }
+            } else return;
+            const receipt = ctx.ui.changeLoggedMessage?.(action === "remove" && gone, change);
+            if (!receipt) {
+                ctx.ui.toast("Could not update message history.");
+                return;
+            }
+            if (receipt === "applied") {
+                commit(operation);
+                return;
+            }
+            operation.timer = setTimeout(() => {
+                if (pending.delete(receipt)) ctx.ui.toast("Message history was kept because delivery was not confirmed.");
+            }, 6000);
+            pending.set(receipt, operation);
+        });
 
         // Cached in an intercept, the same stage edits are compared at, so later plugins' changes don't look like edits
         ctx.gateway.intercept("MESSAGE_CREATE", message => {
@@ -150,6 +230,7 @@ export default definePlugin({
                 versions.set(update.id, [...(versions.get(update.id) ?? []), before.content].slice(-VERSIONS));
             }
             if (!versions.has(update.id)) return;
+            publish(messages.get(update.id));
             if (mine(before)) {
                 // an update without embeds keeps the old ones, so the card goes with those
                 return { ...update, embeds: withHistoryCard(update.id, update.embeds ?? before.embeds) };
@@ -164,6 +245,8 @@ export default definePlugin({
             const message = messages.get(deletion.id);
             if (!message || ignored(message)) return;
             log([message]);
+            if (!deletedHighlights.has(message.id)) deletedHighlights.set(message.id, true);
+            publish(message);
             return comeBack(message);
         });
 
@@ -172,9 +255,16 @@ export default definePlugin({
             const kept = (Array.isArray(bulk.ids) ? bulk.ids : []).filter(id => messages.has(id) && !ignored(messages.get(id)));
             if (!kept.length) return;
             log(kept.map(id => messages.get(id)));
+            for (const id of kept) {
+                if (!deletedHighlights.has(id)) deletedHighlights.set(id, true);
+                publish(messages.get(id));
+            }
             const rest = bulk.ids.filter(id => !kept.includes(id));
-            // One event in gives one event out, so only a lone message can be marked. Several are just kept.
+            // A lone deletion can replace the whole event. The rest keep their existing content.
             if (!rest.length && kept.length === 1) return comeBack(messages.get(kept[0]));
+            if (ctx.settings.deleteStyle === "text") {
+                for (const id of kept) ctx.ui.markDeleted?.(id, deletedHighlights.get(id));
+            }
             return rest.length ? { ...bulk, ids: rest } : null;
         });
     }

@@ -16,6 +16,23 @@ dividers, buttons and the plugin grid have been seen working. Newer pieces wait 
 
 None of this touches Discord's access checks.
 
+## Checking a new build
+
+Run `endcord-check --full /path/to/discord-phoenix` against the exact executable you intend to launch.
+`--full` also verifies the native Message Logger menu, its local event receivers and deleted-text color on Linux x86-64.
+Add `--json` for machine-readable results. A failed check exits with status 1.
+
+Measured Linux Stable, PTB and Canary builds are listed in `native_map/linux_builds.rs`. Both the offline checker and loader verify
+the measured builder bodies before use. After a successful scan, open Endcord and Plugins in a live
+client and exercise a switch, a dropdown and the plugin settings modal.
+
+For repeatable UI checks, see the [live test instructions](../tools/phoenix-compat/live/README.md).
+The native page module delegates the GPUI ABI and buffers to `native_page/builders.rs`, modal and
+dropdown rendering to `native_page/overlays.rs`, style writes to `native_page/paint.rs`, input to `native_page/input.rs` and rendering to `native_page/render.rs`.
+Linux compatibility checks also run the Message Logger resolver without its recorded addresses.
+A relocated menu must match the measured body, its helper call targets and both receivers.
+Ambiguous candidates keep the affected feature disabled.
+
 ## The sidebar rows
 
 The sidebar reads its sections from a table of groups, each 0x40 bytes:

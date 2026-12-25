@@ -18,12 +18,14 @@ fn installed() -> Option<PathBuf> {
 fn main() {
     let mut json = false;
     let mut path = None;
+    let mut full = false;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
+            Some("--full") => full = true,
             Some("--json") => json = true,
             Some("-h" | "--help") => {
                 println!(
-                    "endcord-check [executable] [--json]\nChecks what Endcord finds in a Discord Phoenix build. Without a path, the installed one on Windows."
+                    "endcord-check [executable] [--json] [--full]\nChecks what Endcord finds in a Discord Phoenix build. Without a path, the installed one on Windows."
                 );
                 return;
             }
@@ -57,7 +59,10 @@ fn main() {
         (Format::MachO, Arch::Aarch64) => "macOS or iOS ARM64",
     };
     let fingerprint = endcord::scan::file_fingerprint(&bytes);
-    let checks = endcord::check::run(&image);
+    let mut checks = endcord::check::run(&image);
+    if full {
+        checks.extend(endcord::check::extra(&image));
+    }
     let failed = checks.iter().filter(|check| !check.ok()).count();
 
     if json {

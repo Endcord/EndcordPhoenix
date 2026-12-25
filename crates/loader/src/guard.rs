@@ -40,10 +40,14 @@ pub enum Feature {
     Pets,
     /// `telemetry::send_request_detour`
     Telemetry,
+    /// Message Logger's body color override
+    MessageTint,
+    /// Message Logger context actions and their local event receiver
+    MessageHistory,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 13] = [
+    pub const ALL: [Feature; 15] = [
         Feature::Gateway,
         Feature::SettingsRows,
         Feature::SettingsPage,
@@ -57,6 +61,8 @@ impl Feature {
         Feature::Actions,
         Feature::Pets,
         Feature::Telemetry,
+        Feature::MessageTint,
+        Feature::MessageHistory,
     ];
 
     /// `guard.json` keeps strikes by it, so it never changes
@@ -75,6 +81,8 @@ impl Feature {
             Feature::Actions => "actions",
             Feature::Pets => "pets",
             Feature::Telemetry => "telemetry",
+            Feature::MessageTint => "message-tint",
+            Feature::MessageHistory => "message-history",
         }
     }
 
@@ -94,6 +102,8 @@ impl Feature {
             Feature::Actions => "Action notices",
             Feature::Pets => "Pets",
             Feature::Telemetry => "Telemetry blocker",
+            Feature::MessageTint => "Deleted message color",
+            Feature::MessageHistory => "Message Logger actions",
         }
     }
 
@@ -795,13 +805,20 @@ mod tests {
 
     fn sources() -> Vec<(String, String)> {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut found: Vec<(String, String)> = std::fs::read_dir(folder)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "rs") && path.file_name().is_some_and(|name| name != "guard.rs"))
-            .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()))
-            .collect();
+        let mut found = Vec::new();
+        let mut folders = vec![folder.clone()];
+        while let Some(dir) = folders.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() && path != folder.join("bin") {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") && path != folder.join("guard.rs") {
+                    let name = path.strip_prefix(&folder).unwrap().display().to_string();
+                    found.push((name, std::fs::read_to_string(path).unwrap()));
+                }
+            }
+        }
         found.sort();
         found
     }
