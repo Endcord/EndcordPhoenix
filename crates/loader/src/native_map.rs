@@ -112,19 +112,27 @@ pub fn layouts_for(image: &Image<'_>) -> &'static [Builder] {
 
 #[cfg(not(windows))]
 mod linux_builds;
+mod windows_builds;
 
 /// Resolves the same builders, in the same order, for both the live page and endcord-check.
 pub fn resolve_page_builders(image: &Image<'_>, known: &[u32]) -> Result<Vec<u32>, String> {
     let pe = image.format() == endcord_sigscan::Format::Pe;
-    let _ = pe;
     let table = builders_for(image);
     let known = if known.len() == table.len() { known } else { &[] };
+    if pe {
+        for &overrides in windows_builds::BUILDS {
+            let witness = &overrides[0];
+            if holds(image, witness, witness.rva) {
+                return resolve(image, &with_overrides(WINDOWS_BUILDERS, overrides), known);
+            }
+        }
+    }
     #[cfg(not(windows))]
     if !pe {
         for &overrides in linux_builds::BUILDS {
             let witness = &overrides[0];
             if holds(image, witness, witness.rva) {
-                return resolve(image, &with_overrides(overrides), known);
+                return resolve(image, &with_overrides(LINUX_BUILDERS, overrides), known);
             }
         }
 
@@ -132,7 +140,7 @@ pub fn resolve_page_builders(image: &Image<'_>, known: &[u32]) -> Result<Vec<u32
         // every builder. A shared notify body doesn't choose the table by itself.
         let mut previous: Option<Vec<Builder>> = None;
         for &overrides in linux_builds::BUILDS {
-            let table = with_overrides(overrides);
+            let table = with_overrides(LINUX_BUILDERS, overrides);
             if previous
                 .as_ref()
                 .is_some_and(|last| last.iter().zip(&table).all(|(left, right)| (left.len, left.hash, left.deep) == (right.len, right.hash, right.deep)))
@@ -148,9 +156,8 @@ pub fn resolve_page_builders(image: &Image<'_>, known: &[u32]) -> Result<Vec<u32
     resolve(image, table, known)
 }
 
-#[cfg(not(windows))]
-fn with_overrides(overrides: &[Builder]) -> Vec<Builder> {
-    LINUX_BUILDERS.iter().map(|builder| overrides.iter().find(|replacement| replacement.name == builder.name).copied().unwrap_or(*builder)).collect()
+fn with_overrides(base: &[Builder], overrides: &[Builder]) -> Vec<Builder> {
+    base.iter().map(|builder| overrides.iter().find(|replacement| replacement.name == builder.name).copied().unwrap_or(*builder)).collect()
 }
 
 #[cfg(not(windows))]
@@ -173,7 +180,7 @@ mod relink_tests {
         let bytes = std::fs::read(path).unwrap();
         let image = Image::parse(&bytes, Layout::File).unwrap();
         let overrides = linux_builds::BUILDS.iter().find(|table| holds(&image, &table[0], table[0].rva)).expect("use a measured Canary build");
-        let mut table = with_overrides(overrides);
+        let mut table = with_overrides(LINUX_BUILDERS, overrides);
         let witness = table.iter_mut().find(|builder| builder.name == "app_notify").unwrap();
         witness.rva = 0;
         let witness = *witness;
