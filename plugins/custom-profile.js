@@ -10,7 +10,7 @@ const PROFILES_INVITE = "https://discord.gg/endcord";
 const PREFIX = "ecp1 ";
 // ecp2 (data in a spoiler line) is still read, never written
 const DATA_LINE = /\n-# \|\|ecp2 (\{[^\n]*\})\|\|$/;
-const MIRROR_URL = "https://raw.githubusercontent.com/Endcord/EndcordPhoenix/profiles-mirror/profiles.json";
+const MIRROR_URL = "https://raw.githubusercontent.com/Endcord/Endcord/profiles-mirror/profiles.json";
 const MIRROR_EVERY = 10 * 60 * 1000;
 const MIRROR_BATCH = 100;
 // let Discord get through its own startup first

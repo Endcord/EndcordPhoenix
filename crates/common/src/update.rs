@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Config, Paths, pe, sha256, write_atomic};
 
 /// `owner/name` on GitHub, matching the workspace manifest
-pub const DEFAULT_REPOSITORY: &str = "Endcord/EndcordPhoenix";
-/// The name before the rename. A config still naming it gets the default.
-const OLD_REPOSITORY: &str = "Endcord/EndcordNative";
+pub const DEFAULT_REPOSITORY: &str = "Endcord/Endcord";
+/// Names from before the move. A config still naming one gets the default.
+const OLD_REPOSITORIES: &[&str] = &["Endcord/EndcordNative", "Endcord/EndcordPhoenix", "rootpoii/EndcordPhoenix", "rootpoii/Endcord"];
 
 /// `owner/name`, each part letters, digits, dots, dashes or underscores
 pub fn valid_repository(repository: &str) -> bool {
@@ -34,7 +34,7 @@ pub fn repository(config: &Config) -> String {
     config
         .update_repository
         .clone()
-        .filter(|repository| valid_repository(repository) && !repository.eq_ignore_ascii_case(OLD_REPOSITORY))
+        .filter(|repository| valid_repository(repository) && !OLD_REPOSITORIES.iter().any(|old| repository.eq_ignore_ascii_case(old)))
         .unwrap_or_else(|| DEFAULT_REPOSITORY.to_owned())
 }
 
@@ -825,6 +825,7 @@ mod tests {
 
     #[test]
     fn repositories_are_owner_slash_name() {
+        assert!(valid_repository("Endcord/Endcord"));
         assert!(valid_repository("Endcord/EndcordPhoenix"));
         assert!(valid_repository("a-b/c.d_e"));
         assert!(!valid_repository("Endcord"));
@@ -843,8 +844,10 @@ mod tests {
         assert_eq!(repository(&config), "me/fork");
         config.update_repository = Some("not valid".into());
         assert_eq!(repository(&config), DEFAULT_REPOSITORY);
-        config.update_repository = Some(OLD_REPOSITORY.into());
-        assert_eq!(repository(&config), "Endcord/EndcordPhoenix", "the name from before the rename means the default");
+        for old in OLD_REPOSITORIES {
+            config.update_repository = Some((*old).into());
+            assert_eq!(repository(&config), DEFAULT_REPOSITORY, "{old} means the default");
+        }
     }
 
     #[test]

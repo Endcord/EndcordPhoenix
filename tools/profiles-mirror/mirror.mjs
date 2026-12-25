@@ -77,7 +77,7 @@ function botPages(token, channel) {
         if (before) query.set("before", before);
         for (let attempt = 0; attempt < 5; attempt++) {
             const response = await fetch(`${API}/channels/${channel}/messages?${query}`, {
-                headers: { Authorization: `Bot ${token}`, "User-Agent": "DiscordBot (https://github.com/Endcord/EndcordPhoenix, 1.0) profiles-mirror" }
+                headers: { Authorization: `Bot ${token}`, "User-Agent": "DiscordBot (https://github.com/Endcord/Endcord, 1.0) profiles-mirror" }
             });
             if (response.status === 429) {
                 const body = await response.json().catch(() => ({}));

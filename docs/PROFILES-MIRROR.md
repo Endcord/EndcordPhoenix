@@ -35,7 +35,7 @@ on GitHub too. Say so in #profiles, so people sharing a profile know.
    `profiles.json`, and the schedule takes over from there.
 
 The plugin's default address is
-`https://raw.githubusercontent.com/Endcord/EndcordPhoenix/profiles-mirror/profiles.json`. If the repository is somewhere
+`https://raw.githubusercontent.com/Endcord/Endcord/profiles-mirror/profiles.json`. If the repository is somewhere
 else, or private (raw.githubusercontent.com can't serve a private file to the plugin), put the right address in
 CustomProfile's "Profiles mirror" setting. Leave the setting empty to turn the mirror off.
 

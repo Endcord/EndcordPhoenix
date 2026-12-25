@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/Endcord/EndcordPhoenix"
+repository = "https://github.com/Endcord/Endcord"
 
 # QuickJS is C. Unoptimised it runs plugins several times slower, and EncryptedMessage's start nears its budget.
 [profile.dev.package.rquickjs-sys]
