@@ -1091,6 +1091,7 @@ mod profile_adapter_tests {
         let image = Image::parse(&bytes, Layout::File).unwrap();
         assert!(measured_profile_adapter(&image).is_some());
         let visitor_rva = match measured_profile_adapter(&image).unwrap().begin {
+            0x1a2325ca => 0x1a025eb7,
             0x19f62812 => 0x1b799878,
             0x199aea52 => 0x1b1b7ee5,
             0x19d787c2 => 0x1b5aad18,
