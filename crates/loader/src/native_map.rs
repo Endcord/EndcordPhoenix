@@ -37,9 +37,8 @@ pub struct Builder {
     pub find: Find,
 }
 
-#[cfg(windows)]
 #[rustfmt::skip]
-pub const BUILDERS: &[Builder] = &[
+pub const WINDOWS_BUILDERS: &[Builder] = &[
     // gpui Div: `div(out[0x88], &Location)`, `flex`/`flex_col(out, self)`, `gap(out, self, f32 px)`
     Builder { name: "div", rva: 0x078c_c990, len: 370, hash: 0x8605cbf5889b4793, deep: 0, find: Find::Start("55 56 57 48 81 EC 40 05 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B8 04 00 00 FE FF FF FF 48 89 CE 31 C9") },
     Builder { name: "flex", rva: 0x078d_3b90, len: 109, hash: 0x26dd5835d14523a4, deep: 0, find: Find::Start("55 56 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 48 89 CE 48 8B 02 48 85 C0 74 06 80 78 10 00 74 2A 48 8B 42 08 48 8B 80 10 04 00 00 C6 80 77 02 00 00 01") },
@@ -88,9 +87,8 @@ pub const BUILDERS: &[Builder] = &[
     Builder { name: "deferred_into_any", rva: 0x051c_a910, len: 53, hash: 0xee28a9a0d6772305, deep: 0, find: Find::CallIn("4C 89 72 20 C6 85 87 04 00 00 00 E8 ?? ?? ?? ??", 11) },
 ];
 
-#[cfg(not(windows))]
 #[rustfmt::skip]
-pub const BUILDERS: &[Builder] = &[
+pub const LINUX_BUILDERS: &[Builder] = &[
     Builder { name: "div", rva: 0x1602fcb0, len: 364, hash: 0x70ecb110dc4307be, deep: 0x0, find: Find::Start("41 56 53 48 81 EC 18 05 00 00 48 89 FB 66 66 66 64 48 8B 04 25 00 00 00 00") },
     Builder { name: "flex", rva: 0x15af46c0, len: 122, hash: 0x5525a8307a686d59, deep: 0x0, find: Find::Start("41 56 53 50 48 89 F3 49 89 FE 48 8B 06 48 85 C0 74 06 80 78 10 00 74 2E 48 8B 43 08 48 8B 80 48 04 00 00 C6 80 77 02 00 00 01") },
     Builder { name: "flex_col", rva: 0x15af49e0, len: 122, hash: 0xee92ee483ccb230e, deep: 0x0, find: Find::Start("41 56 53 50 48 89 F3 49 89 FE 48 8B 06 48 85 C0 74 06 80 78 10 00 74 2E 48 8B 43 08 48 8B 80 48 04 00 00 C6 80 78 02 00 00 01") },
@@ -118,14 +116,32 @@ pub const BUILDERS: &[Builder] = &[
     Builder { name: "interactivity_of", rva: 0x15ad6990, len: 45, hash: 0x8826dcded7c05c75, deep: 0x0, find: Find::Start("48 8B 07 48 85 C0 74 06 80 78 10 00 74 05 48 8B 47 08") },
 ];
 
+#[cfg(windows)]
+pub const BUILDERS: &[Builder] = WINDOWS_BUILDERS;
+#[cfg(not(windows))]
+pub const BUILDERS: &[Builder] = LINUX_BUILDERS;
+
+/// The builder table measured on this image's platform
+pub fn builders_for(image: &Image<'_>) -> &'static [Builder] {
+    if image.format() == endcord_sigscan::Format::Pe { WINDOWS_BUILDERS } else { LINUX_BUILDERS }
+}
+
+/// The layout table measured on this image's platform
+pub fn layouts_for(image: &Image<'_>) -> &'static [Builder] {
+    if image.format() == endcord_sigscan::Format::Pe { WINDOWS_LAYOUTS } else { LINUX_LAYOUTS }
+}
+
 #[cfg(not(windows))]
 mod linux_builds;
 
 /// Resolves the same builders, in the same order, for both the live page and endcord-check.
 pub fn resolve_page_builders(image: &Image<'_>, known: &[u32]) -> Result<Vec<u32>, String> {
-    let known = if known.len() == BUILDERS.len() { known } else { &[] };
+    let pe = image.format() == endcord_sigscan::Format::Pe;
+    let _ = pe;
+    let table = builders_for(image);
+    let known = if known.len() == table.len() { known } else { &[] };
     #[cfg(not(windows))]
-    {
+    if !pe {
         for &overrides in linux_builds::BUILDS {
             let witness = &overrides[0];
             if holds(image, witness, witness.rva) {
@@ -150,12 +166,12 @@ pub fn resolve_page_builders(image: &Image<'_>, known: &[u32]) -> Result<Vec<u32
             previous = Some(table);
         }
     }
-    resolve(image, BUILDERS, known)
+    resolve(image, table, known)
 }
 
 #[cfg(not(windows))]
 fn with_overrides(overrides: &[Builder]) -> Vec<Builder> {
-    BUILDERS.iter().map(|builder| overrides.iter().find(|replacement| replacement.name == builder.name).copied().unwrap_or(*builder)).collect()
+    LINUX_BUILDERS.iter().map(|builder| overrides.iter().find(|replacement| replacement.name == builder.name).copied().unwrap_or(*builder)).collect()
 }
 
 #[cfg(not(windows))]
@@ -189,24 +205,25 @@ mod relink_tests {
 }
 
 /// Functions never called, whose code pins a layout the page writes into: found and checked like a builder
-#[cfg(windows)]
 #[rustfmt::skip]
-pub const LAYOUTS: &[Builder] = &[
+pub const WINDOWS_LAYOUTS: &[Builder] = &[
     // StyleRefinement's Debug impl reads every field, so any change to its layout changes this code
     Builder { name: "style_layout", rva: 0x07fe_3cc0, len: 2921, hash: 0x05906878515f9da7, deep: 0, find: Find::Start("56 57 48 83 EC 38 48 89 CE 4C 8D 05 ?? ?? ?? ?? 48 8D 4C 24 28 41 B9 0F 00 00 00 E8 ?? ?? ?? ?? 80 BE 77 02 00 00 FF") },
 ];
 
-#[cfg(not(windows))]
 #[rustfmt::skip]
-pub const LAYOUTS: &[Builder] = &[
+pub const LINUX_LAYOUTS: &[Builder] = &[
     Builder { name: "style_layout", rva: 0x15adddd0, len: 2732, hash: 0xceed915ef084b803, deep: 0x0, find: Find::Start("55 53 48 83 EC 18 48 89 FB 48 8D 15 ?? ?? ?? ?? 48 8D 7C 24 08 B9 0F 00 00 00 FF 15 ?? ?? ?? ?? 80 BB 77 02 00 00 FF") },
 ];
 
 /// Discord's floating layers set an Interactivity's hitbox behaviour right after asking `interactivity_of` for it
 #[cfg(windows)]
-pub const HITBOX_SITE: &str = "E8 ?? ?? ?? ?? 90 C6 80 DF 04 00 00 02";
+pub const LAYOUTS: &[Builder] = WINDOWS_LAYOUTS;
 #[cfg(not(windows))]
-pub const HITBOX_SITE: &str = "FF 15 ?? ?? ?? ?? C6 80 EF 04 00 00 02";
+pub const LAYOUTS: &[Builder] = LINUX_LAYOUTS;
+
+const WINDOWS_HITBOX_SITE: &str = "E8 ?? ?? ?? ?? 90 C6 80 DF 04 00 00 02";
+const LINUX_HITBOX_SITE: &str = "FF 15 ?? ?? ?? ?? C6 80 EF 04 00 00 02";
 
 /// mana Text variants, indexes into its typography table (`heading-xs/medium`, `heading-xs/semibold`, …
 /// `body-md/normal`, …) as named by the strings stored with it
@@ -588,7 +605,8 @@ fn search_into(image: &Image<'_>, table: &[Builder], missing: &[usize], found: &
 /// Where Discord itself sets a hitbox behaviour through `interactivity_of` (at `accessor`), so the field is still where
 /// the page writes it. `known` is the site found last time on this build.
 pub fn hitbox_site(image: &Image<'_>, accessor: u32, known: Option<u32>) -> Result<u32, String> {
-    let pattern = Pattern::parse(HITBOX_SITE).map_err(|error| error.to_string())?;
+    let pattern = Pattern::parse(if image.format() == endcord_sigscan::Format::Pe { WINDOWS_HITBOX_SITE } else { LINUX_HITBOX_SITE })
+        .map_err(|error| error.to_string())?;
     let calls_accessor = |site: u32| {
         image.read(site, pattern.len()).is_some_and(|bytes| pattern.find_in(bytes) == [0]) && target(image, Find::CallIn("", 0), site) == Some(accessor)
     };

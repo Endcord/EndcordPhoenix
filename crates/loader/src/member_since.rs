@@ -14,26 +14,18 @@ use crate::guard::{self, Feature};
 use crate::log::Log;
 
 /// `(id >> 22) + 1420070400000`, divided by 1000, then the date helper's call
-#[cfg(windows)]
-const SITE: &str = "48 8B 85 ?? ?? ?? ?? 48 8B 08 48 C1 E9 16 48 B8 00 B0 CA A2 4A 01 00 00 48 01 C8 B9 E8 03 00 00 31 D2 48 F7 F1 \
+const WINDOWS_SITE: &str = "48 8B 85 ?? ?? ?? ?? 48 8B 08 48 C1 E9 16 48 B8 00 B0 CA A2 4A 01 00 00 48 01 C8 B9 E8 03 00 00 31 D2 48 F7 F1 \
                     48 8D 8D ?? ?? ?? ?? 48 8D 95 ?? ?? ?? ?? 49 89 C0 E8 ?? ?? ?? ??";
-#[cfg(windows)]
-const CALL: usize = 54;
+const WINDOWS_CALL: usize = 54;
 /// The site from inside the epoch constant on, so the scan keys on 0xb0 rather than the very common 0x48
-#[cfg(windows)]
-const RARE: &str = "B0 CA A2 4A 01 00 00 48 01 C8 B9 E8 03 00 00 31 D2 48 F7 F1";
-#[cfg(windows)]
-const RARE_AT: u32 = 17;
+const WINDOWS_RARE: &str = "B0 CA A2 4A 01 00 00 48 01 C8 B9 E8 03 00 00 31 D2 48 F7 F1";
+const WINDOWS_RARE_AT: u32 = 17;
 
-#[cfg(not(windows))]
-const SITE: &str = "48 8B 08 48 C1 E9 16 48 B8 00 B0 CA A2 4A 01 00 00 48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 48 F7 E1 \
+const LINUX_SITE: &str = "48 8B 08 48 C1 E9 16 48 B8 00 B0 CA A2 4A 01 00 00 48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 48 F7 E1 \
                     48 8D BC 24 ?? ?? ?? ?? 48 8D 74 24 ?? FF 15 ?? ?? ?? ??";
-#[cfg(not(windows))]
-const CALL: usize = 46;
-#[cfg(not(windows))]
-const RARE: &str = "B0 CA A2 4A 01 00 00 48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 48 F7 E1";
-#[cfg(not(windows))]
-const RARE_AT: u32 = 10;
+const LINUX_CALL: usize = 46;
+const LINUX_RARE: &str = "B0 CA A2 4A 01 00 00 48 01 C8 48 B9 F0 A7 C6 4B 37 89 41 00 48 F7 E1";
+const LINUX_RARE_AT: u32 = 10;
 const HEAD: usize = 16;
 
 type Format = unsafe extern "C-unwind" fn(usize, usize, i64, usize, usize) -> usize;
@@ -42,16 +34,21 @@ static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 /// The date helper the Member Since call site uses, if the site is found exactly once
 pub fn derive(image: &Image<'_>) -> Result<Function, String> {
-    let pattern = Pattern::parse(SITE).map_err(|error| error.to_string())?;
-    let rare = Pattern::parse(RARE).map_err(|error| error.to_string())?;
+    let (site_text, rare_text, rare_at, call_offset) = if image.format() == endcord_sigscan::Format::Pe {
+        (WINDOWS_SITE, WINDOWS_RARE, WINDOWS_RARE_AT, WINDOWS_CALL)
+    } else {
+        (LINUX_SITE, LINUX_RARE, LINUX_RARE_AT, LINUX_CALL)
+    };
+    let pattern = Pattern::parse(site_text).map_err(|error| error.to_string())?;
+    let rare = Pattern::parse(rare_text).map_err(|error| error.to_string())?;
     let sites: Vec<u32> = image
         .find_code(&rare)
         .into_iter()
-        .filter_map(|at| at.checked_sub(RARE_AT))
+        .filter_map(|at| at.checked_sub(rare_at))
         .filter(|&site| image.read(site, pattern.len()).is_some_and(|bytes| pattern.find_in(bytes) == [0]))
         .collect();
     let [site] = sites.as_slice() else { return Err(format!("the Member Since call site matched {} times, want 1", sites.len())) };
-    let call = site + CALL as u32;
+    let call = site + call_offset as u32;
     let mut target = if image.read(call, 2) == Some(&[0xff, 0x15]) {
         let disp = image.read(call + 2, 4).ok_or("the call isn't readable")?;
         let got = (call + 6).checked_add_signed(i32::from_le_bytes([disp[0], disp[1], disp[2], disp[3]])).ok_or("the call points outside the image")?;

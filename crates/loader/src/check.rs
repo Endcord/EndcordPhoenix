@@ -69,13 +69,13 @@ pub fn run(image: &Image<'_>) -> Vec<Check> {
     let result = builders.as_ref().map(|found| format!("all {} verified", found.len())).map_err(Clone::clone);
     checks.push(Check { name: "page builders".into(), feature: "the settings pages", result, millis: started.elapsed().as_millis() });
     checks.push(timed("page layouts", "the settings pages", || {
-        native_map::search(image, native_map::LAYOUTS).map(|found| format!("all {} unchanged", found.len()))
+        native_map::search(image, native_map::layouts_for(image)).map(|found| format!("all {} unchanged", found.len()))
     }));
     checks.push(timed("hitbox flag", "the settings pages' popups", || {
         let accessor = builders
             .clone()?
             .into_iter()
-            .zip(native_map::BUILDERS)
+            .zip(native_map::builders_for(image))
             .find(|(_, builder)| builder.name == "interactivity_of")
             .map(|(rva, _)| rva)
             .ok_or("no interactivity_of")?;
