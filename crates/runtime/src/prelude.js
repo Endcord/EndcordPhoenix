@@ -151,15 +151,23 @@
                     try {
                         save();
                     } catch (error) {
-                        // Refused (too big): what the plugin reads stays what's on disk
+                        // A rejected write leaves the previous value available.
                         if (had) data[key] = before;
                         else delete data[key];
                         throw error;
                     }
                 },
                 delete: key => {
-                    delete store()[key];
-                    save();
+                    const data = store();
+                    if (!Object.hasOwn(data, key)) return;
+                    const before = data[key];
+                    delete data[key];
+                    try {
+                        save();
+                    } catch (error) {
+                        data[key] = before;
+                        throw error;
+                    }
                 },
                 keys: () => Object.keys(store())
             }),
@@ -572,8 +580,8 @@
             if (!setting) throw new TypeError(`${definition.name} has no setting ${key}`);
             const parsed = JSON.parse(value);
             if (!valid(setting, parsed)) throw new TypeError(`${key} doesn't accept ${value}`);
+            native.write("settings", JSON.stringify({ ...values, [key]: parsed }));
             values[key] = parsed;
-            native.write("settings", JSON.stringify(values));
             for (const listener of [...(hooks?.settings ?? [])]) {
                 try {
                     listener(key, parsed);

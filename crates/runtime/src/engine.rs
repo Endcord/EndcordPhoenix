@@ -546,7 +546,7 @@ impl Engine {
             ctx.eval::<(), _>(WEB).catch(ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<Object, _>(PRELUDE).catch(ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
-        let saved = self.host.read(id, Area::Settings);
+        let saved = self.host.try_read(id, Area::Settings).map_err(|error| self.plugin_error(id, during, format!("Could not read settings: {error}")))?;
         let meta = self.timed(id, &vm, self.options.start_budget, |vm| {
             invoke(vm, |ctx, engine| {
                 let (module, promise) = Module::declare(ctx.clone(), id, source)?.eval()?;
@@ -833,7 +833,13 @@ impl Engine {
         native.set("nullError", Function::new(ctx.clone(), move |during: String| null_errors.borrow_mut().push(during))?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("read", Function::new(ctx.clone(), move |area: String| Area::parse(&area).and_then(|area| host.read(&plugin, area)))?)?;
+        native.set(
+            "read",
+            Function::new(ctx.clone(), move |ctx: Ctx<'_>, area: String| -> rquickjs::Result<Option<String>> {
+                let Some(area) = Area::parse(&area) else { return Ok(None) };
+                host.try_read(&plugin, area).map_err(|error| Exception::throw_message(&ctx, &format!("couldn't read {area:?}: {error}")))
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set(
@@ -846,7 +852,7 @@ impl Engine {
                     return Err(Exception::throw_range(&ctx, &format!("a plugin keeps at most {} MB in its storage and settings", MAX_STORED >> 20)));
                 }
                 if let Some(area) = Area::parse(&area) {
-                    host.write(&plugin, area, &json);
+                    host.try_write(&plugin, area, &json).map_err(|error| Exception::throw_message(&ctx, &format!("couldn't save {area:?}: {error}")))?;
                 }
                 Ok(())
             })?,

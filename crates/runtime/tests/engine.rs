@@ -261,6 +261,10 @@ fn settings_have_defaults_validate_persist_and_notify() {
     engine.load("greeter", source).unwrap();
     engine.start("greeter").unwrap();
     engine.set_setting("greeter", "times", "3").unwrap();
+    host.fail_writes(true);
+    assert!(engine.set_setting("greeter", "times", "4").is_err());
+    host.fail_writes(false);
+    assert!(!host.logs().iter().any(|line| line.message.contains("changed times=4")));
     assert!(engine.set_setting("greeter", "times", "9").is_err(), "over max");
     assert!(engine.set_setting("greeter", "mode", r#""c""#).is_err(), "not an option");
     assert!(engine.set_setting("greeter", "missing", "1").is_err());
@@ -798,4 +802,40 @@ fn keys_titles_and_links_go_through_the_host_and_come_back_on_stop() {
     assert_eq!((host.held(), host.title(), host.opened()), (vec!["F1".to_owned()], "Endcord".to_owned(), vec!["https://example.com".to_owned()]));
     engine.stop("k").unwrap();
     assert_eq!((host.held().len(), host.title()), (0, String::new()), "stopping lets the key go and gives the title back");
+}
+
+#[test]
+fn failed_storage_writes_leave_the_previous_value_readable() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "notes",
+        r#"
+        ctx.storage.set("key", 1);
+        ctx.gateway.on("A", () => {
+            for (const change of [() => ctx.storage.set("key", 2), () => ctx.storage.delete("key")]) {
+                try { change(); } catch (_) { ctx.ui.toast(String(ctx.storage.get("key"))); }
+            }
+        });
+    "#,
+    );
+    host.fail_writes(true);
+    engine.gateway("A", "{}");
+    assert_eq!(host.toasts().into_iter().map(|(_, text)| text).collect::<Vec<_>>(), ["1", "1"]);
+    assert_eq!(host.stored("notes", Area::Data).as_deref(), Some(r#"{"key":1}"#));
+}
+
+#[test]
+fn unreadable_settings_do_not_get_replaced_by_defaults() {
+    let (mut engine, host) = engine();
+    let source = r#"export default definePlugin({
+        name: "Notes", description: "Notes", authors: [], start() {},
+        settings: { title: { type: "string", default: "New", description: "Title" } }
+    });"#;
+    engine.load("notes", source).unwrap();
+    engine.set_setting("notes", "title", r#""Saved""#).unwrap();
+    host.fail_reads(true);
+    assert!(engine.set_setting("notes", "title", r#""Other""#).is_err());
+    host.fail_reads(false);
+    assert_eq!(host.stored("notes", Area::Settings).as_deref(), Some(r#"{"title":"Saved"}"#));
 }

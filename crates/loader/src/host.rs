@@ -54,13 +54,25 @@ impl Host for PhoenixHost {
     }
 
     fn read(&self, plugin: &str, area: Area) -> Option<String> {
-        fs::read_to_string(self.file(plugin, area)).ok()
+        self.try_read(plugin, area).ok().flatten()
+    }
+
+    fn try_read(&self, plugin: &str, area: Area) -> std::io::Result<Option<String>> {
+        match fs::read_to_string(self.file(plugin, area)) {
+            Ok(data) => Ok(Some(data)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn write(&self, plugin: &str, area: Area, json: &str) {
-        if let Err(error) = write_atomic(&self.file(plugin, area), json.as_bytes()) {
-            self.log.write(plugin, Level::Error, &format!("couldn't save {area:?}: {error}"));
-        }
+        let _ = self.try_write(plugin, area, json);
+    }
+
+    fn try_write(&self, plugin: &str, area: Area, json: &str) -> std::io::Result<()> {
+        write_atomic(&self.file(plugin, area), json.as_bytes()).inspect_err(|error| {
+            self.log(plugin, Level::Error, &format!("couldn't save {area:?}: {error}"));
+        })
     }
 
     fn toast(&self, plugin: &str, text: &str) {

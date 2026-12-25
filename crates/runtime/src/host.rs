@@ -61,6 +61,17 @@ pub trait Host: Send + Sync + 'static {
     fn log(&self, plugin: &str, level: Level, message: &str);
     fn read(&self, plugin: &str, area: Area) -> Option<String>;
     fn write(&self, plugin: &str, area: Area, json: &str);
+    /// Distinguish an absent file from an unreadable one so a failed read cannot seed empty storage.
+    fn try_read(&self, plugin: &str, area: Area) -> std::io::Result<Option<String>> {
+        Ok(self.read(plugin, area))
+    }
+
+    /// Hosts with fallible storage report errors to JavaScript before its in-memory state commits.
+    fn try_write(&self, plugin: &str, area: Area, json: &str) -> std::io::Result<()> {
+        self.write(plugin, area, json);
+        Ok(())
+    }
+
     fn toast(&self, plugin: &str, text: &str);
     /// The host adds the token; it never reaches JavaScript. Err is shown to the plugin as a rejected promise.
     fn api(&self, plugin: &str, request: &ApiRequest) -> Result<ApiResponse, String>;

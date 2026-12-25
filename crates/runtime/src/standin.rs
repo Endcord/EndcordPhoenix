@@ -35,6 +35,8 @@ struct State {
     fetches: Vec<(String, u32, String)>,
     sounds: Vec<String>,
     current_channel: Option<String>,
+    fail_reads: bool,
+    fail_writes: bool,
     /// Pictures registered: (plugin, url, stand-in)
     images: Vec<(String, String, String)>,
     /// What `net.fetchSync` answers, by address prefix: (prefix, status, body)
@@ -59,6 +61,14 @@ impl StandIn {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn fail_reads(&self, fail: bool) {
+        self.state().fail_reads = fail;
+    }
+
+    pub fn fail_writes(&self, fail: bool) {
+        self.state().fail_writes = fail;
     }
 
     pub fn logs(&self) -> Vec<LogLine> {
@@ -160,8 +170,23 @@ impl Host for StandIn {
         self.stored(plugin, area)
     }
 
+    fn try_read(&self, plugin: &str, area: Area) -> std::io::Result<Option<String>> {
+        if self.state().fail_reads {
+            return Err(std::io::Error::other("simulated read failure"));
+        }
+        Ok(self.read(plugin, area))
+    }
+
     fn write(&self, plugin: &str, area: Area, json: &str) {
         self.state().stored.insert((plugin.into(), area), json.into());
+    }
+
+    fn try_write(&self, plugin: &str, area: Area, json: &str) -> std::io::Result<()> {
+        if self.state().fail_writes {
+            return Err(std::io::Error::other("simulated write failure"));
+        }
+        self.write(plugin, area, json);
+        Ok(())
     }
 
     fn toast(&self, plugin: &str, text: &str) {
