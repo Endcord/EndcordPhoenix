@@ -1,51 +1,152 @@
 # Endcord Phoenix
 
-> **Work in Progress** — Endcord Phoenix is under active development. No public release has been published yet, and Discord Phoenix updates frequently.
+Endcord for Discord's native desktop client, Phoenix (Rust and GPUI). A loader written in Rust goes into Discord, runs
+JavaScript plugins, and adds Endcord's pages to Discord's own User Settings. Original code under GPL-3.0-or-later: fork
+it, and keep your fork open.
 
-A native, privacy-focused mod for Discord's Rust/GPUI desktop client (**Discord Phoenix**). Written in Rust with a sandboxed QuickJS plugin runtime, native in-Discord User Settings pages, and a built-in Discord telemetry blocker. Licensed under **GPL-3.0-or-later**.
+The loader, the gateway hook, the settings pages and 67 built-in plugins work against the real Phoenix build. Plugins
+reach gateway events, the messages you send, your typing, your voice state, the names of files you send, the profiles
+you open, users' fields and the pictures Phoenix loads. A general HTTP hook is the main piece still missing.
 
-## Platform Status
-
-| Platform | Status |
+| Platform | State |
 |---|---|
-| **Linux (x86-64)** | Working — full hooks, 67 built-in plugins, native settings UI, telemetry blocker, launcher (`--install`) |
-| **Windows (x86-64)** | Working — full hooks, 67 built-in plugins, native settings UI, launcher (final testing in progress) |
-| **macOS** | Not supported yet (blocked by hardened runtime; see [docs/PLATFORMS.md](docs/PLATFORMS.md)) |
-| **Android / iOS** | Binary scanner only, no installer |
+| Windows | Works: hooks, plugins and the settings pages |
+| Linux | x86-64 loader, plugins and native settings on compatible Phoenix builds |
+| macOS | Same as Linux where the build allows a preloaded library; Phoenix's hardened runtime doesn't, and Endcord doesn't re-sign Discord |
+| Android, iOS | The scanner reads their binaries (ELF, Mach-O, ARM64). Endcord doesn't patch or re-sign Discord's apps, so there's no installer |
 
-## What's Inside
+[PLATFORMS.md](docs/PLATFORMS.md) has the details.
 
-- **Native Settings UI** — integrates directly into Discord's own User Settings sidebar (`Endcord`, `Plugins`, `Updater`, and `Custom Profile` when enabled) using Discord's own GPUI components.
-- **67 Built-in Plugins** — isolated QuickJS runtimes with explicit permissions, memory/time limits, and zero access to your Discord token or cookies.
-- **Privacy First** — blocks Discord's native `/science`, `/metrics`, `/track`, `/analytics`, crash-reporting, and Sentry requests before any socket opens, strips tracking query parameters from opened links, and supports an optional offline mode.
-- **Crash Guard & Signed Updates** — per-feature crash isolation disables a broken hook instead of crashing Discord; releases are verified against offline ECDSA P-256 keys (`SHA256SUMS.sig`).
+Endcord Phoenix is not a port of [Endcord](https://endcord.com). Phoenix is compiled Rust with no JavaScript engine and
+no CSS, so plugins that patch Discord's scripts have nothing to attach to. Features are re-implemented here one at a
+time, and Endcord keeps running on the web client.
 
-## Building from Source
+## Layout
 
-Requires Rust 1.88+ and a C compiler (for QuickJS).
+| Path | What |
+|---|---|
+| `crates/runtime` | The plugin engine: a QuickJS runtime per plugin with its own time and memory limits, the permissions it declares, the `endcord` API, and `StandIn`, a fake client for tests |
+| `crates/sigscan` | Finds code in a client build (PE, ELF or Mach-O; x86-64 or ARM64) by the strings it uses and the calls it makes, never by fixed offsets. `cargo run --release --example anchors -- <exe> <text>...` reports what a locator would match |
+| `crates/hook` | Inline hooks, x86-64 and ARM64, on Windows, Linux and macOS. A function's first instructions move to a trampoline and a jump to the detour takes their place |
+| `crates/loader` | `endcord.dll`, loaded into Discord. Finds its code, hooks the gateway, runs the engine and draws Endcord's settings pages |
+| `crates/launcher` | Installs updates, then starts Discord with the loader. `endcord-launch` is the CLI |
+| `crates/common` | What the loader and the launcher share: config, status, updates, the built-in plugins, and the content of Endcord's pages |
+| `plugins/` | The 67 built-in plugins, as plain JS |
+| `manifests/phoenix.json` | The locators the loader resolves in a build |
+| `types/endcord.d.ts` | The plugin API |
 
-```bash
-cargo test --workspace
-cargo build --release -p endcord-launcher -p endcord-loader
+Docs:
+
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together
+- [PLUGINS.md](docs/PLUGINS.md): every built-in plugin and how it differs from Endcord's
+- [SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md): how the pages are drawn inside Discord, and a live-test checklist
+- [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
+- [ROADMAP.md](docs/ROADMAP.md): what the client turned out to be, and what comes next
+- [RELEASING.md](docs/RELEASING.md): publishing a release, and signing it
+- [CHANGELOG.md](CHANGELOG.md): what changed
+- [HOOKING-NOTES.md](docs/HOOKING-NOTES.md): finding the gateway and HTTP functions in a build
+
+## A plugin
+
+```js
+export default definePlugin({
+    name: "Quiet Typing",
+    description: "Nobody shows as typing",
+    authors: [{ name: "rootpoi" }],
+    permissions: ["gateway"],
+    start(ctx) {
+        ctx.gateway.intercept("TYPING_START", () => null);
+    }
+});
 ```
 
-- **Linux:**
-  ```bash
-  target/release/endcord-launch --install
-  target/release/endcord-launch --restart
-  ```
-- **Windows:**
-  ```powershell
-  target\release\endcord-launch.exe --restart --dll target\release\endcord.dll
-  ```
-- **Check a Discord Phoenix build before running:**
-  ```bash
-  target/release/endcord-check /path/to/discord-phoenix
-  ```
+Plugins never see your token. Events and requests reach them without headers, and `ctx.net.fetch` never carries
+Discord's cookies or credentials. A plugin gets only the permissions it declares, and its settings list them.
 
-## Documentation
+## Build and run
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system overview
-- [docs/PLATFORMS.md](docs/PLATFORMS.md) — platform support details
-- [docs/PLUGINS.md](docs/PLUGINS.md) — built-in plugin list
-- [docs/RELEASING.md](docs/RELEASING.md) — release and offline signing guide
+You need Rust 1.88 or newer and, on Windows, the MSVC build tools (QuickJS is C).
+
+```
+cargo test --workspace
+```
+
+To run it against your own Discord Phoenix on Windows, close Discord first, then:
+
+```
+cargo build --release -p endcord-launcher -p endcord-loader
+target\release\endcord-launch --restart --dll target\release\endcord.dll
+```
+
+`endcord-launch` prints what the loader found and hooked. `--plain` starts Discord without Endcord, `--no-update` skips
+the update check once, and `--dry-run` checks a build in a Discord that never runs. After a Discord update,
+`endcord-check` (or `endcord-check <Discord.exe>`) runs every lookup against the build and lists what still works and
+what a failure turns off.
+
+To build and launch on Linux x86-64, use a C compiler for QuickJS. See [PLATFORMS.md](docs/PLATFORMS.md) for macOS limitations:
+
+```
+cargo build --release -p endcord-launcher -p endcord-loader
+target/release/endcord-launch --exe /path/to/discord-phoenix
+```
+
+### Automated Phoenix compatibility
+
+The [Phoenix compatibility workflow](.github/workflows/phoenix-compat.yml) polls the official Linux x86-64 Canary
+manifest every three hours. Canary serves as the early compatibility target. For a new package digest or
+`architecture` commit, the workflow verifies the package SHA-256 and runs `endcord-check --full` on its executable.
+The Actions summary identifies failed checks and the features they affect. The run also provides a JSON report.
+Enable scheduled runs by publishing the workflow on the repository's default branch with `architecture` available.
+
+Run the same scan locally with Bash, Cargo, curl, jq, Brotli, tar and sha256sum:
+
+```sh
+cargo build --locked --release -p endcord-loader --bin endcord-check
+tools/phoenix-compat/check.sh manifest > phoenix-manifest.json
+tools/phoenix-compat/check.sh scan target/release/endcord-check phoenix-manifest.json phoenix-compat.json
+jq -r -f tools/phoenix-compat/summary.jq phoenix-compat.json
+```
+
+## Settings
+
+There is no separate Endcord window. Discord's User Settings sidebar gets an "Endcord Settings" group, above the Nitro
+section unless you move it, with an icon from Discord's own set on each row. Each page is laid out like Discord's own
+settings: a header with the page's buttons, then sections of cards.
+
+| Page | What it has |
+|---|---|
+| Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for a start that runs with plugins held back, what a crash turned off and plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders, installing a plugin from a copied link and updating such plugins. Developer: debug logging, the crash probe, the log, reload plugins, clear cache, copy diagnostics for a bug report, and what this start cost. Troubleshooting: safe mode and settings snapshots to restore. About: the Endcord server, the source code, and whether this Discord build was tested |
+| Plugins | Filter by status, search or tag. Popular plugins appear first. Each row has two cards with a description, a switch and a gear when more details are available. Open the gear to review warnings, settings and permissions. |
+| Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
+| Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, Go back to the version before the last update, and a Safety section: whether updates are signed, whether the installed files still match the update that put them in, and whether a version is kept to go back to. Each says "waiting" until something has checked it |
+
+Every control writes a file under `%APPDATA%\EndcordPhoenix` and the loader applies it within a second, so editing
+those files by hand works the same.
+
+Where the rows go is worked out from the shape of each build's code (`crates/loader/src/settings_map.rs`) and cached,
+so a new Phoenix build is mapped again without new addresses. The pages draw with 29 of Discord's own UI functions,
+found on each build by their code and used only if that code is still exactly what was measured, addresses aside. If
+one changed, the rows open Endcord's folder instead of drawing with it. `ENDCORD_SIDEBAR=0` leaves the sidebar alone,
+and `ENDCORD_NATIVE_PAGE=0` keeps the pages out.
+
+If Discord crashes inside one of Endcord's hooks, that hook stays off on that Discord build from the next start, and
+the Endcord page says so with a button to turn it back on. A new Endcord version tries it again. If Discord closes
+early three starts in a row for any other reason, the next start runs with plugins off and the Endcord page names the
+ones turned on since it last stayed up.
+
+## Releases and updates
+
+Pushing a tag `vX.Y.Z` that matches the workspace version runs the release workflow. The Windows ZIP and Linux tarball
+are built and checked against official Stable and PTB Phoenix packages before GitHub creates a draft release.
+The maintainer signs the checksums offline before publishing. See [RELEASING.md](docs/RELEASING.md).
+
+The updater verifies the release signature and checks each downloaded binary against the signed `SHA256SUMS`.
+With updates on (the default), it looks for a newer release at most once an
+hour (ten minutes after a failed check), before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
+`endcord.exe` and `WebView2Loader.dll` an older release left behind. A build from source (`target\debug`,
+`target\release`) never updates itself.
+
+The files an update replaced are kept. "Go back" on the Updater page (or `endcord-launch --rollback`) puts them back
+and restarts Discord, and the skipped version isn't offered again. Update automatically turns off until you turn it
+back on. An update that keeps ending early, even with
+plugins held back, and never stayed up since it went in, is undone the same way on its own.

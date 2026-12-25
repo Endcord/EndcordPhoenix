@@ -2,7 +2,7 @@
 
 ## Loader and launcher
 
-Windows x86-64 and Linux x86-64 are full, tested targets and published together on release tags. The macOS code builds
+Windows x86-64 and Linux x86-64 are the desktop release targets. Feature availability depends on the Phoenix build. The macOS code builds
 and CI runs its tests there, and a release tag also builds a macOS ARM64 preview (`libendcord.dylib`, `endcord-launch`,
 `endcord-check`), attached to the workflow run rather than the release.
 

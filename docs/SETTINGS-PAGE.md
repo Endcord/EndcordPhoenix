@@ -140,15 +140,14 @@ While an Endcord page is open:
 ### Layout
 
 A page from [`common::page`](../crates/common/src/page.rs) is drawn the way Discord draws its own settings, as a column
-with 24 px between blocks. Every card has 16 px of padding set in its own style. Text columns are
+with 20 px between blocks. Every card has 18 px of padding set in its own style. Text columns are
 `flex_1().min_w_0()`, so long text wraps instead of pushing a button out of its card.
 
-1. A header card. On the left, the title (`heading-xl/semibold`), a dimmed line, and a status line in its colour (red
+1. A header. On the left, the title (`heading-xl/semibold`), a dimmed line, and a status line in its colour (red
    when something is wrong). One or two buttons sit to the right of the title. With three or more, the buttons go on
-   their own line under the title, so a long row of them doesn't crush it. Then the count buttons (Plugins, the one in
-   use primary), wrapping.
-2. Blocks, each with a small title (`heading-xs/semibold`) 8 px above it:
-   - A section: a card of items 12 px apart, with Discord's divider between each two. An item is one of:
+   their own line under the title, so a long row of them doesn't crush it. Plugin counts sit beside the title and wrap when space is limited.
+2. Blocks, each with a title (`body-md/semibold`) 8 px above it:
+   - A section: a card with 14 px on either side of each divider, with Discord's divider between each two. An item is one of:
      - Discord's settings switch row
      - a button row: label (`body-md/medium`) and dimmed description on the left, a secondary button on the right
      - a drop-down row: label on the left, a 285 px drop-down on the right, its list under it while open
