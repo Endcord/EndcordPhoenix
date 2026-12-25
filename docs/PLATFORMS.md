@@ -29,7 +29,8 @@ mapped image base via `dl_iterate_phdr`, installs the `sigaction` crash guard (`
 and all manifest/settings/native-page/GPUI-keyboard hooks (Wayland and X11, plus the F8 hide toggle) before `main` runs,
 and starts the plugin runtime with settings, storage, timers, logs, gateway events/rewrites, `net.fetch` through `curl`,
 desktop notifications (`notify-send`), clipboard (`wl-copy`/`wl-paste`, `xclip`, `xsel`), links (`xdg-open`), cached
-sounds (`pw-play`, `paplay`, `ffplay`, `mpv`), and auto-updates from GitHub releases. Home:
+sounds (`pw-play`, `paplay`, `ffplay`, `mpv`), and auto-updates from GitHub releases. The Windows-only window-title
+and pet overlays don't have a Linux counterpart yet. Home:
 `$XDG_DATA_HOME/EndcordPhoenix`, else `~/.local/share/EndcordPhoenix`.
 
 Run `endcord-check --full <path>` with the checker built for the target platform. It reads both ELF and PE images, so a

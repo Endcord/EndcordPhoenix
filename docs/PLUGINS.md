@@ -93,7 +93,7 @@ have no counterpart. A plugin works through what the loader hooks:
 - users' fields (`ui.overrideUser`) and pictures (`ui.image`, a stand-in hash Phoenix builds its avatar, banner or badge
   address around, which the media loader's entry swaps for the picture)
 - outside Discord: desktop notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
-  (`ui.open`), the window title (`ui.setTitle`), F-keys held back (`ui.blockKey`), pets, HTTPS requests (`net.fetch`,
+  (`ui.open`), the window title (`ui.setTitle`) and pets (`ui.pet`) on Windows, F-keys held back (`ui.blockKey`), HTTPS requests (`net.fetch`,
   `net.fetchSync`) and the plugin's own buttons in its settings (`actions`)
 - the message context menu (`ui.messageMenu`), on Linux builds where Endcord's native menu hook is found; elsewhere it
   returns a disposer that does nothing
@@ -130,8 +130,8 @@ didn't declare throws an error naming the permission, and its settings on the Pl
 | `clipboard` | Can put text on your clipboard | `ui.copy` |
 | `open` | Can open links in your browser | `ui.open` |
 
-The rest needs none: settings, storage, the log, toasts, timers, commands, pets, buttons, message menu items
-(`ui.messageMenu`, where the native menu is available), the window title, held-back F-keys, `discord.me` and
+The rest needs none: settings, storage, the log, toasts, timers, commands, pets on Windows, buttons, message menu items
+(`ui.messageMenu`, where the native menu is available), the window title on Windows, held-back F-keys, `discord.me` and
 `discord.currentChannel`. A command's text needs none, since you typed the command. Rewriting a
 message you send goes through `http.onRequest`, so it is `requests`.
 
@@ -241,7 +241,9 @@ Phoenix and the Electron build.
   your own, whose text Discord puts in the edit box.
 - TextReplace rules are lines of "find => replace (=> only if includes)", split by " ;; ", or Endcord's rule list as
   JSON.
-- Title sets the whole window title.
+- Title sets the whole window title on Windows. Linux Phoenix has no window-title hook yet, so the setting stays inactive
+  there.
+- Oneko draws its pets in click-through overlapping windows, so it is active on Windows only for now.
 - Translate uses Google Translate's keyless web endpoint only, so no API key lives in the repository. DeepL and Kagi want credentials in request headers, which plugins can't send.
   Translating your messages before sending makes the send wait for the translation (up to about 3 s). "Translate last message" shows the last
   message in your channel translated, in a notification and on the clipboard.
