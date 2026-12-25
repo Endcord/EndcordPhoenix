@@ -1574,7 +1574,7 @@ export default definePlugin({
     },
     actions: {
         open: { label: "Open Custom Profile", description: "Edit your profile and badges", opens: "profile", page: "profile", alsoInSettings: true, order: 0 },
-        share: { label: "Copy profile to share", description: "Copy a message to paste in #profiles", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
+        share: { label: "Share with other Endcord users", description: "Post your profile in #profiles", page: "profile", primary: true, saves: true, alsoInSettings: true, order: 1 },
         refresh: { label: "Refresh shared profiles", description: "Read #profiles again for new and changed profiles", page: "profile", order: 2 },
         join: { label: "Join Endcord server", description: "Profiles are shared in #profiles on the Endcord server", page: "profile", order: 3 }
     },
@@ -1812,10 +1812,29 @@ export default definePlugin({
         // started show too. Anything missing from a complete read was deleted. Applied in batches to stay under the
         // plugin time limit.
         const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const apiRequest = async request => {
+            let answer = null;
+            for (let attempt = 0; attempt < 5; attempt++) {
+                answer = await ctx.discord.request(request);
+                if (answer.status !== 429 && answer.status < 500) return answer;
+                if (attempt === 4) return answer;
+                const retryAfter = Number(answer.body?.retry_after);
+                const delay = answer.status === 429
+                    ? Math.min(30_000, Math.max(1_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 1_000 * 2 ** attempt))
+                    : Math.min(10_000, 1_000 * 2 ** attempt);
+                await sleep(delay);
+            }
+            return answer;
+        };
         const fetchPage = async query => {
-            const answer = await ctx.discord.request({ method: "GET", path: `/channels/${PROFILES_CHANNEL_ID}/messages?limit=${PAGE_SIZE}${query}` });
+            const answer = await apiRequest({ method: "GET", path: `/channels/${PROFILES_CHANNEL_ID}/messages?limit=${PAGE_SIZE}${query}` });
             if (answer.status < 200 || answer.status >= 300) throw new Error(`HTTP ${answer.status}`);
             if (!Array.isArray(answer.body)) throw new Error("the channel answered without messages");
+            return answer.body;
+        };
+        const postProfile = async content => {
+            const answer = await apiRequest({ method: "POST", path: `/channels/${PROFILES_CHANNEL_ID}/messages`, body: { content } });
+            if (answer.status < 200 || answer.status >= 300) throw new Error(`HTTP ${answer.status}`);
             return answer.body;
         };
         const fullChannelSync = async () => {
@@ -2087,12 +2106,17 @@ export default definePlugin({
             quiet();
             const content = shareMessage();
             if (content === null) return;
-            ctx.ui.copy(content);
             if (!member()) {
+                ctx.ui.copy(content);
                 notMemberWarning();
                 return;
             }
-            ctx.ui.toast("Copied. Paste it in #profiles on the Endcord server and send it.");
+            postProfile(content)
+                .then(() => ctx.ui.toast("Shared in #profiles."))
+                .catch(error => {
+                    ctx.ui.copy(content);
+                    ctx.ui.toast(`Couldn't share automatically (${error.message}), so it was copied. Paste it in #profiles and send it.`);
+                });
         });
         ctx.ui.onAction("join", () => ctx.ui.open(PROFILES_INVITE));
         ctx.ui.onAction("refresh", () => syncChannel(true));

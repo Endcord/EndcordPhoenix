@@ -167,9 +167,10 @@ Phoenix and the Electron build.
   Discord's CDN, as Endcord shares them.
 - Presets and other accounts' profiles aren't available on Phoenix.
 - Sharing uses Endcord's own format, `ecp1 ` followed by the profile as JSON, which every Endcord version reads.
-  "Share with other Endcord users" saves and copies the message for you to paste in #profiles, or type `/shareprofile`
-  there. A save tells you whether your profile changed since you last shared it, and you're warned once, as in
-  Endcord, when you aren't in the Endcord server.
+  "Share with other Endcord users" saves and posts the message in #profiles for you; if posting fails it copies the
+  message instead, and `/shareprofile` still sends it in the channel you type it in. A save tells you whether your
+  profile changed since you last shared it, and you're warned once, as in Endcord, when you aren't in the Endcord
+  server. Reading #profiles and the mirror retries after a 429 or server error with the API's `retry_after`.
 - Other people's profiles are read from #profiles as your signed-in account, 15 s after Discord connects and every ten
   minutes after that, plus the messages Discord delivers live. The whole channel is read in pages, old deleted
   profiles drop out and new ones show without restarting. "Refresh shared profiles" on the profile page starts a full
