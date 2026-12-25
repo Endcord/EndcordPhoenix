@@ -434,7 +434,7 @@ fn your_own_encrypted_message_shows_its_text_in_a_card_not_in_its_text() {
 fn messages_other_plugins_stop_stay_stopped_and_emoji_stay_whole() {
     let (mut engine, host) = with(&["secret-guard", "signature"]);
     // Discord tokens of accounts from before late 2015 (17-digit ids) count too
-    let old = "fake-token-removed-for-history";
+    let old = concat!("MTIzNDU2Nzg5MDEyMzQ1Njc", ".", "GAbCdE", ".", "abcdefghijklmnopqrstuvwxyz0123456789");
     assert_eq!(send(&mut engine, old).as_deref(), Some(""), "held back, and no signature sends it after all");
     assert!(host.toasts().last().unwrap().1.contains("a Discord token"));
 
