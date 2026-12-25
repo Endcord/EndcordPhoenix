@@ -35,6 +35,7 @@ static CONTENT_OFFSET: AtomicU32 = AtomicU32::new(0);
 static VOICE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SELF_MUTE_OFFSET: AtomicU32 = AtomicU32::new(0);
 static PROFILE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static PROFILE_ADAPTER_VTABLE: AtomicUsize = AtomicUsize::new(0);
 static ATTACHMENT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static FILENAME_OFFSET: AtomicU32 = AtomicU32::new(0);
 static MEDIA_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -211,11 +212,110 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
                 }
             }
         }
+        if entries.is_empty() && image.format() == Format::Elf {
+            // Newer Linux builds give the profile map an enum dispatcher. Follow the
+            // profile-specific fields through that dispatcher to the existing from_slice ABI.
+            let profile_maps = xrefs.functions_using_string(image, "guild_member_profile");
+            for visit in xrefs.functions_using_string(image, "legacy_username") {
+                if visit.guessed || visit.end - visit.begin < 0x1000 || !profile_maps.contains(&visit) {
+                    continue;
+                }
+                for adapter in xrefs.callers_of(image, visit.begin).into_iter().filter(|f| !f.guessed && f.end - f.begin < 0x100) {
+                    for dispatch in xrefs.callers_of(image, adapter.begin).into_iter().filter(|f| !f.guessed && f.end - f.begin >= 0x100) {
+                        for reader in xrefs.callers_of(image, dispatch.begin).into_iter().filter(|f| !f.guessed && f.end - f.begin < 0x100) {
+                            entries.extend(xrefs.callers_of(image, reader.begin).into_iter().filter(|entry| {
+                                !entry.guessed
+                                    && entry.end - entry.begin == 101
+                                    && crate::shape::body(image, *entry).is_some_and(|body| crate::shape::hash(&body) == 0x3de4509642bec813)
+                            }));
+                        }
+                    }
+                }
+            }
+        }
         entries.sort();
         entries.dedup();
     }
-    let [entry] = entries[..] else { return None };
-    Some(Site { begin: entry.begin, end: entry.end, offset: 0 })
+    if let [entry] = entries[..] {
+        return Some(Site { begin: entry.begin, end: entry.end, offset: 0 });
+    }
+    if !entries.is_empty() || image.format() != Format::Elf {
+        return None;
+    }
+
+    measured_profile_adapter(image)
+}
+
+/// The measured Canary adapter is shared. Its caller carries the profile's vtable.
+fn measured_profile_adapter(image: &Image<'_>) -> Option<Site> {
+    if image.format() != Format::Elf {
+        return None;
+    }
+    profile_adapter_102203(image).or_else(|| profile_adapter_102219(image))
+}
+
+fn profile_adapter_102203(image: &Image<'_>) -> Option<Site> {
+    let witnesses = [
+        (0x199aea52, 22, 0x43da005eff6ac155),
+        (0x197cf34e, 185, 0xaba4d5d8de2b1c89),
+        (0x19abd1e0, 181, 0xbfd39c71b9d9bc53),
+        (0x19ad18e8, 176, 0x246305d4d8bf92cb),
+        (0x19a96ea7, 178, 0x6f3fe20bbd3f45e3),
+        (0x19a9fad6, 212, 0x8749900a5d56a4d6),
+        (0x1b510430, 215, 0x07834cbad61893c4),
+        (0x1b1b7ee5, 6847, 0xcb50771691d90be4),
+    ];
+    let valid = witnesses.into_iter().all(|(begin, len, hash)| {
+        let Some(function) = crate::shape::extent(image, begin) else { return false };
+        function.end - function.begin == len && crate::shape::body(image, function).is_some_and(|body| crate::shape::hash(&body) == hash)
+    });
+    let visitor = image.pointer(0x1be538a8);
+    let adapter = image.pointer(0x1be4c428);
+    let matches_pointer =
+        |actual: Option<u64>, expected: u64| actual.is_some_and(|address| address == expected || address.checked_sub(image.image_base) == Some(expected));
+    if valid
+        && matches_pointer(visitor, 0x19abd1e0)
+        && matches_pointer(adapter, 0x199aea52)
+        && matches_pointer(image.pointer(0x1c398d58), 0x1b510430)
+        && matches_pointer(image.pointer(0x1c390810), 0x197cf34e)
+        && matches_pointer(image.pointer(0x1c0dcbb0), 0x19a96ea7)
+        && matches_pointer(image.pointer(0x1c0be4e8), 0x19a9fad6)
+    {
+        return Some(Site { begin: 0x199aea52, end: 0x199aea68, offset: 0x1be53890 });
+    }
+    None
+}
+
+fn profile_adapter_102219(image: &Image<'_>) -> Option<Site> {
+    let witnesses = [
+        (0x19d787c2, 22, 0x43da005eff6ac155),
+        (0x19b98c58, 185, 0xaba4d5d8de2b1c89),
+        (0x19e89cef, 243, 0xb19235ef02a956f5),
+        (0x19ea88e8, 347, 0x978489f550fb3d67),
+        (0x19e60127, 178, 0x6f3fe20bbd3f45e3),
+        (0x19e68d48, 212, 0x8749900a5d56a4d6),
+        (0x1b903f60, 218, 0xc42cf3e1cf294a1a),
+        (0x1b5aad18, 6847, 0xcb50771691d90be4),
+    ];
+    let valid = witnesses.into_iter().all(|(begin, len, hash)| {
+        let Some(function) = crate::shape::extent(image, begin) else { return false };
+        function.end - function.begin == len && crate::shape::body(image, function).is_some_and(|body| crate::shape::hash(&body) == hash)
+    });
+    let visitor = image.pointer(0x1c24d1a0);
+    let adapter = image.pointer(0x1c245e40);
+    let matches_pointer =
+        |actual: Option<u64>, expected: u64| actual.is_some_and(|address| address == expected || address.checked_sub(image.image_base) == Some(expected));
+    if valid
+        && matches_pointer(visitor, 0x19e89cef)
+        && matches_pointer(adapter, 0x19d787c2)
+        && matches_pointer(image.pointer(0x1c799850), 0x1b903f60)
+        && matches_pointer(image.pointer(0x1c791328), 0x19b98c58)
+        && matches_pointer(image.pointer(0x1c4d7758), 0x19e60127)
+        && matches_pointer(image.pointer(0x1c4b8ea0), 0x19e68d48)
+    {
+        return Some(Site { begin: 0x19d787c2, end: 0x19d787d8, offset: 0x1c24d188 });
+    }
+    None
 }
 
 /// A message attachment's serializer, and where its `filename` is: the one function that writes `filename`,
@@ -348,6 +448,8 @@ pub fn derive(index: &LazyIndex<'_, '_>) -> Sites {
 
 #[derive(Serialize, Deserialize)]
 struct Cached {
+    #[serde(default)]
+    version: u32,
     sites: Sites,
     heads: Vec<String>,
 }
@@ -367,12 +469,14 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites 
     let image = index.image();
     let cache = paths.cache().join(format!("serde-{fingerprint}.json"));
     if let Some(cached) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<Cached>(&bytes).ok())
+        && cached.version == 1
         && heads(image, &cached.sites) == cached.heads
+        && cached.sites.profile.is_none_or(|site| site.offset == 0 || measured_profile_adapter(image) == Some(site))
     {
         return cached.sites;
     }
     let sites = derive(index);
-    if let Ok(json) = serde_json::to_vec(&Cached { heads: heads(image, &sites), sites: sites.clone() }) {
+    if let Ok(json) = serde_json::to_vec(&Cached { version: 1, heads: heads(image, &sites), sites: sites.clone() }) {
         _ = write_atomic(&cache, &json);
     }
     sites
@@ -402,13 +506,26 @@ pub unsafe fn install_at(
 ) {
     let image = index.image();
     let started = Instant::now();
-    let sites = locate(index, fingerprint, paths);
+    let mut sites = locate(index, fingerprint, paths);
     // (status name, feature, site, detour, where the trampoline goes, where the offset goes)
     type Plan<'a> = (&'a str, Feature, Option<Site>, usize, &'a AtomicUsize, Option<&'a AtomicU32>);
+    let profile_detour_address = if let Some(profile) = sites.profile.filter(|site| site.offset != 0) {
+        if let Some(address) =
+            base.or_else(|| usize::try_from(image.image_base).ok().filter(|base| *base != 0)).and_then(|base| base.checked_add(profile.offset as usize))
+        {
+            PROFILE_ADAPTER_VTABLE.store(address, Ordering::Relaxed);
+        } else {
+            log.warn("profile adapter needs a mapped module base");
+            sites.profile = None;
+        }
+        profile_adapter_detour as *const () as usize
+    } else {
+        profile_detour as *const () as usize
+    };
     let plan: [Plan<'_>; 5] = [
         ("client.send_message", Feature::Messages, sites.message, message_detour as *const () as usize, &MESSAGE_ORIGINAL, Some(&CONTENT_OFFSET)),
         ("gateway.voice_state", Feature::Voice, sites.voice, voice_detour as *const () as usize, &VOICE_ORIGINAL, Some(&SELF_MUTE_OFFSET)),
-        ("http.user_profile", Feature::Profiles, sites.profile, profile_detour as *const () as usize, &PROFILE_ORIGINAL, None),
+        ("http.user_profile", Feature::Profiles, sites.profile, profile_detour_address, &PROFILE_ORIGINAL, None),
         ("client.send_attachment", Feature::Messages, sites.attachment, attachment_detour as *const () as usize, &ATTACHMENT_ORIGINAL, Some(&FILENAME_OFFSET)),
         ("media.load", Feature::Pictures, sites.media, media_detour as *const () as usize, &MEDIA_ORIGINAL, Some(&URL_OFFSET)),
     ];
@@ -611,6 +728,43 @@ fn rewrite_profile_by_plugins(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Canary's synchronous adapter receives a trait-object pair followed by the borrowed JSON bytes.
+unsafe extern "C-unwind" fn profile_adapter_detour(context: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
+    // SAFETY: installed before any calls and the adapter uses this calling convention.
+    let original: Call = unsafe { std::mem::transmute(PROFILE_ORIGINAL.load(Ordering::Acquire)) };
+    let expected = PROFILE_ADAPTER_VTABLE.load(Ordering::Relaxed);
+    if context == 0 || !crate::readable(context, 2 * std::mem::size_of::<usize>()) {
+        // SAFETY: all arguments are forwarded exactly as Discord provided them.
+        return guard::discord(|| unsafe { original(context, bytes, length, a, b, c) });
+    }
+    // SAFETY: the trait-object pair was checked readable, and the adapter itself reads the same field.
+    let vtable = unsafe { std::ptr::read_unaligned((context + std::mem::size_of::<usize>()) as *const usize) };
+    if vtable != expected {
+        // SAFETY: all arguments are forwarded exactly as Discord provided them.
+        return guard::discord(|| unsafe { original(context, bytes, length, a, b, c) });
+    }
+    let _scope = guard::enter(Feature::Profiles);
+    let replacement = std::panic::catch_unwind(|| {
+        if bytes == 0 || length == 0 || length > MOST || !crate::readable(bytes, length) {
+            return None;
+        }
+        // SAFETY: Discord holds these bytes for this synchronous adapter call.
+        rewrite_profile(unsafe { std::slice::from_raw_parts(bytes as *const u8, length) })
+    })
+    .ok()
+    .flatten();
+    match replacement {
+        Some(body) => {
+            // SAFETY: the adapter borrows this buffer synchronously and it stays alive until the call returns.
+            guard::discord(|| unsafe { original(context, body.as_ptr() as usize, body.len(), a, b, c) })
+        }
+        None => {
+            // SAFETY: all arguments are forwarded exactly as Discord provided them.
+            guard::discord(|| unsafe { original(context, bytes, length, a, b, c) })
+        }
+    }
+}
+
 /// Detour for the profile parser `(out, bytes, length)`. Plugins see the body through `http.onResponse`.
 unsafe extern "C-unwind" fn profile_detour(out: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
     let _scope = guard::enter(Feature::Profiles);
@@ -693,4 +847,49 @@ unsafe extern "C-unwind" fn media_detour(out: usize, loader: usize, request: usi
     }
     // SAFETY: the original, with the arguments it came with.
     guard::discord(|| unsafe { original(out, loader, request, flag, a, b) })
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod profile_adapter_tests {
+    use super::*;
+    use endcord_sigscan::Layout;
+
+    unsafe extern "C-unwind" fn test_adapter(context: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
+        let _scope = guard::enter(Feature::Profiles);
+        context ^ bytes ^ length ^ a ^ b ^ c
+    }
+
+    #[test]
+    fn unrelated_adapter_calls_are_forwarded_unchanged() {
+        let original: Call = test_adapter;
+        let previous_original = PROFILE_ORIGINAL.swap(original as *const () as usize, Ordering::SeqCst);
+        let previous_vtable = PROFILE_ADAPTER_VTABLE.swap(42, Ordering::SeqCst);
+        let context = [7usize, 43];
+        let address = context.as_ptr() as usize;
+        // SAFETY: the pair is live and the stub accepts these unchanged arguments.
+        let result = unsafe { profile_adapter_detour(address, 100, 8, 3, 5, 6) };
+        PROFILE_ORIGINAL.store(previous_original, Ordering::SeqCst);
+        PROFILE_ADAPTER_VTABLE.store(previous_vtable, Ordering::SeqCst);
+        assert_eq!(result, address ^ 100 ^ 8 ^ 3 ^ 5 ^ 6);
+    }
+
+    #[test]
+    #[ignore = "requires the measured Canary executable"]
+    fn changed_profile_visitor_disables_the_adapter() {
+        let path = std::env::var_os("ENDCORD_PHOENIX_EXE").expect("set ENDCORD_PHOENIX_EXE");
+        let mut bytes = std::fs::read(path).unwrap();
+        let image = Image::parse(&bytes, Layout::File).unwrap();
+        assert!(measured_profile_adapter(&image).is_some());
+        let visitor_rva = match measured_profile_adapter(&image).unwrap().begin {
+            0x199aea52 => 0x1b1b7ee5,
+            0x19d787c2 => 0x1b5aad18,
+            _ => panic!("unknown profile adapter"),
+        };
+        let visitor = image.read(visitor_rva, 1).unwrap();
+        let offset = visitor.as_ptr() as usize - bytes.as_ptr() as usize;
+        drop(image);
+        bytes[offset] ^= 1;
+        let changed = Image::parse(&bytes, Layout::File).unwrap();
+        assert!(measured_profile_adapter(&changed).is_none());
+    }
 }
