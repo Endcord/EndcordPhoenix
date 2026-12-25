@@ -4,8 +4,8 @@
 //! `--check-update` only downloads a newer release, for the Updater page's button. `--reset-guard` turns back on what
 //! the crash guard turned off, on every Discord build. `--rollback` puts back the version the last update replaced and
 //! never installs the one it went back from again.
-//! On Linux and macOS only `--exe` (required), `--dll`, `--home` and `--plain` apply: Discord starts with the loader
-//! preloaded, and macOS ignores that for a Discord signed with the hardened runtime.
+//! On Linux the same flags work, with the loader preloaded through `LD_PRELOAD`. macOS takes `--exe` and the same
+//! preload, but a Discord signed with the hardened runtime ignores it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

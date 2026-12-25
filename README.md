@@ -38,6 +38,7 @@ time, and Endcord keeps running on the web client.
 Docs:
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together
+- [PLATFORMS.md](docs/PLATFORMS.md): what works on Windows, Linux and macOS
 - [PLUGINS.md](docs/PLUGINS.md): every built-in plugin and how it differs from Endcord's
 - [SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md): how the pages are drawn inside Discord, and a live-test checklist
 - [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
@@ -45,6 +46,9 @@ Docs:
 - [RELEASING.md](docs/RELEASING.md): publishing a release, and signing it
 - [CHANGELOG.md](CHANGELOG.md): what changed
 - [HOOKING-NOTES.md](docs/HOOKING-NOTES.md): finding the gateway and HTTP functions in a build
+- [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and sending a change
+- [SECURITY.md](SECURITY.md): reporting a security problem
+- [PRIVACY_POLICY.md](PRIVACY_POLICY.md): what Endcord sends over the network
 
 ## A plugin
 
@@ -120,8 +124,8 @@ settings: a header with the page's buttons, then sections of cards.
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
 | Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, Go back to the version before the last update, and a Safety section: whether updates are signed, whether the installed files still match the update that put them in, and whether a version is kept to go back to. Each says "waiting" until something has checked it |
 
-Every control writes a file under `%APPDATA%\EndcordPhoenix` and the loader applies it within a second, so editing
-those files by hand works the same.
+Every control writes a file under `%APPDATA%\EndcordPhoenix` on Windows or `~/.local/share/EndcordPhoenix` on Linux,
+and the loader applies it within a second, so editing those files by hand works the same.
 
 Where the rows go is worked out from the shape of each build's code (`crates/loader/src/settings_map.rs`) and cached,
 so a new Phoenix build is mapped again without new addresses. The pages draw with 29 of Discord's own UI functions,

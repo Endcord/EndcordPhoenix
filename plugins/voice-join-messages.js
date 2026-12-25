@@ -1,5 +1,5 @@
 // Endcord writes these into the friend's DM as a message only you see. Phoenix has no such message, so they're
-// Windows notifications, and the setting about silent DM messages has nothing to do.
+// Desktop notifications, and the setting about silent DM messages has nothing to do.
 
 const ids = text => text.split(/[\s,]+/).filter(Boolean);
 

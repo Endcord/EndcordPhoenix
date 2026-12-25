@@ -89,7 +89,7 @@ have no counterpart. A plugin works through what the loader hooks:
   (`http.onResponse` on `GET /users/:id/profile`)
 - users' fields (`ui.overrideUser`) and pictures (`ui.image`, a stand-in hash Phoenix builds its avatar, banner or badge
   address around, which the media loader's entry swaps for the picture)
-- outside Discord: Windows notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
+- outside Discord: desktop notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
   (`ui.open`), the window title (`ui.setTitle`), F-keys held back (`ui.blockKey`), pets, HTTPS requests (`net.fetch`,
   `net.fetchSync`) and the plugin's own buttons in its settings (`actions`)
 
@@ -102,14 +102,14 @@ message itself.
 Besides `name`, `description`, `authors` and `permissions`, a plugin may declare:
 
 - `minEndcord: "0.2.0"`: the oldest Endcord it runs on. An older one lists it and says why it won't start.
-- `platforms: ["windows"]`: where it runs. Left out, it runs everywhere. Most plugins need Discord's hooks, which only
-  Windows has today.
+- `platforms: ["windows"]`: where it runs. Left out, it runs everywhere. Most plugins need Discord's hooks, which
+  Windows and Linux have today; macOS depends on the build.
 - `conflicts: ["other-id"]`: plugins that change the same thing in a way that doesn't combine. Turning this one on
   turns those off, and the Plugins page says so.
-- `warning: "..."`: shown on its card and page when it can surprise someone. The card also gets a RISKY tag.
+- `warning: "..."`: shown on its card and page when it can surprise someone.
 
 At runtime `ctx.platform` is `windows`, `linux`, `macos`, `android` or `ios`, `ctx.endcordVersion` is the running
-Endcord's version, and `ctx.language` is the language Endcord's pages are in (`en` or `tr`), for a plugin's own text.
+Endcord's version, and `ctx.language` is the language Endcord's pages are in (`en` for now).
 
 ## Permissions
 
@@ -177,7 +177,7 @@ Phoenix and the Electron build.
   list isn't copied.
 - BlurNSFW marks files in age-restricted channels as spoilers, so Phoenix hides them until clicked rather than blurring
   them until hovered. The blur amount has no counterpart.
-- BypassStatus, MessageNotifier, KeywordNotify, WhosWatching and WebcamStartNotifier use Windows notifications. The
+- BypassStatus, MessageNotifier, KeywordNotify, WhosWatching and WebcamStartNotifier use desktop notifications. The
   lists Endcord fills from right-click menus are settings (comma-separated ids). WhosWatching's button also copies its
   list.
 - CustomCommands refuses a tag called `tags`. A tag named like another plugin's command (BoldText's `/bold`) only runs
@@ -192,11 +192,12 @@ Phoenix and the Electron build.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
-- Message Logger shows deleted messages in red by default (Endcord's "Red text", done by colouring an `ansi` code
-  block), or marked, or crossed out. Your own are logged too. A message you delete comes back as a message, because
+- Message Logger shows deleted messages in red by default, on Linux builds where its native colour hook is found,
+  or marked, or crossed out. Elsewhere red falls back to a `-# (deleted)` label so the original markdown stays intact.
+  On Linux its two commands also sit in the message menu, and they wait for Discord to accept the frame before they
+  touch the saved history. Your own messages are logged too. A message you delete comes back as a message, because
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small
-  card under the message, so the text Discord puts in the edit box stays yours. Endcord's red overlay has no
-  counterpart.
+  card under the message, so the text Discord puts in the edit box stays yours.
 - MoreCommands' "uwuify every message" leaves commands, links, mentions and custom emoji alone, so a command another
   plugin holds back (/remindme, /tags) still reaches it. Endcord's version uwuified those too.
 - MoreCommands keeps the commands that make text to send. /wordcount, /countdown, /ping and /echo answer only you,
@@ -210,7 +211,7 @@ Phoenix and the Electron build.
 - PolishWording changes messages you send, not edits, since Phoenix's edits don't pass through Endcord. It leaves
   links, mentions and custom emoji as typed, and doesn't turn "ill", "shed", "wed", "hed" or "wont" into
   contractions, which Endcord's version did.
-- RemindMe answers with Windows notifications, since Phoenix can't show a message only you see. The command is held
+- RemindMe answers with desktop notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.
 - SecretGuard holds back only the text of a message. Phoenix sends a message's files whatever its text, so the files
@@ -227,7 +228,7 @@ Phoenix and the Electron build.
 - Translate uses Google Translate only. DeepL and Kagi want credentials in request headers, which plugins can't send.
   Translating your messages before sending makes the send wait for the translation (up to about 3 s). "Translate last message" shows the last
   message in your channel translated, in a notification and on the clipboard.
-- VoiceJoinMessages tells you in a Windows notification, where Endcord writes a line only you see into the friend's
+- VoiceJoinMessages tells you in a desktop notification, where Endcord writes a line only you see into the friend's
   DM. The setting that made those lines silent goes with them. Without Discord's permission data it can't tell which
   private channels you see, so it skips channels hidden from @everyone rather than name one you can't.
 - ZeroWidthSanitizer keeps a zero-width joiner between two emoji, since it makes them one, as in a family or a flag.

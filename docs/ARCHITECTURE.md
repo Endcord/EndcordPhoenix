@@ -12,8 +12,8 @@ or with other Phoenix projects.
 | `sigscan` | Finds code in a client build (PE, ELF or Mach-O, x86-64 or AArch64) by strings, call shape and panic paths, never by fixed offsets. A one-pass `XrefIndex`, locators as a JSON manifest, and a `report` tool that checks a build | no |
 | `hook` | Inline hooks: x86-64 on Windows, Linux and macOS, AArch64 on Linux and macOS. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. The planners are pure and tested anywhere | no |
 | `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, updates, and the content of Endcord's pages (`page`) | no |
-| `loader` | `endcord.dll`, loaded into Discord. Finds the manifest's main functions in the live image, hooks what it finds (and stays out only if nothing can be hooked), runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
-| `launcher` | Installs a newer release if there is one, starts Discord suspended, injects the loader, runs `endcord_init` before Discord's main thread, and resumes it. Ships the `endcord-launch` CLI | barely |
+| `loader` | `endcord.dll` or `libendcord.so`, loaded into Discord. Finds the manifest's main functions in the live image, hooks what it finds (and stays out only if nothing can be hooked), runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
+| `launcher` | Installs a newer release if there is one, starts Discord with the loader (suspended injection on Windows, `LD_PRELOAD` on Linux), and ships the `endcord-launch` CLI | barely |
 
 `runtime` ships `StandIn`, a fake client, so plugins, the API and the tests run without Discord. The built-in plugins
 (`plugins/*.js`) are tested against it with the payloads Discord sends.
@@ -27,7 +27,7 @@ is tested without Discord.
 
 ### Files
 
-Everything lives under `%APPDATA%\EndcordPhoenix`:
+Everything lives under `%APPDATA%\EndcordPhoenix` on Windows, `$XDG_DATA_HOME/EndcordPhoenix` (or `~/.local/share/EndcordPhoenix`) on Linux, and `~/Library/Application Support/EndcordPhoenix` on macOS:
 
 | Path | What |
 |---|---|
@@ -67,7 +67,8 @@ section back before Discord's load path runs.
 ## Rules
 
 - Plugins never see the token. Requests reach plugins as `{ method, path, query, body }` without headers.
-  `ctx.discord.request` is signed by the host, outside JavaScript. `ctx.discord.me()` leaves out your email and phone.
+  `ctx.discord.request` would be signed by the host, outside JavaScript, but Phoenix does not have a general HTTP hook
+  yet, so it rejects. `ctx.discord.me()` leaves out your email and phone.
 - One QuickJS runtime per plugin, made when it starts and freed when it stops. Each plugin has its own global scope,
   memory limit (64 MB by default), interrupt deadline and promise job queue, so it can't read, change, starve or break
   another. The engine's entry points (`__endcord`) can't be overwritten from plugin code.
@@ -85,7 +86,7 @@ section back before Discord's load path runs.
 - Stopping a plugin removes everything it registered through its `ctx`.
 - Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
 - Endcord's own updates come as separate files checked against the release's `SHA256SUMS` and for being whole x86-64
-  binaries of the right kind, over WinHTTP. Once release keys are pinned, `SHA256SUMS` itself must carry a signature
+  binaries of the right kind, over WinHTTP on Windows and curl elsewhere. Once release keys are pinned, `SHA256SUMS` itself must carry a signature
   made off GitHub ([RELEASING.md](RELEASING.md)). Nothing downloaded is ever run as a program.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
@@ -143,8 +144,8 @@ Endcord's plugins read Discord's stores when they start.
 ### Timers, notifications and pets
 
 `setTimeout` and `setInterval` run on the engine thread when due and are cleared when the plugin stops. `ctx.ui.toast`
-is a Windows notification (`notify.rs`). `ctx.ui.pet` draws a pet in a see-through window of its own over Discord's
-(`pets.rs`).
+is a desktop notification (`notify.rs` on Windows, `notify-send` on Linux). `ctx.ui.pet` draws a pet in a see-through
+window of its own over Discord's (`pets.rs`).
 
 ## Threading
 
@@ -161,8 +162,10 @@ history intact. This confirms delivery to the handler. The UI test independently
 
 ## Startup and failure
 
-The launcher starts Discord suspended and runs `endcord_init` in a remote thread before Discord's main thread has run an
-instruction, so the gateway hook is in place before the first frame.
+The launcher starts Discord suspended on Windows and runs `endcord_init` in a remote thread before Discord's main
+thread has run an instruction, so the gateway hook is in place before the first frame. On Linux the loader is
+preloaded and its constructor installs the hooks before `main`, with the same rule. On macOS the hardened runtime
+keeps that from working, so the loader only reports.
 
 Nothing in the loader may take Discord down. `endcord_init` and the frame detour are each wrapped so any failure ends in
 running the original unchanged, and the watcher thread catches its own panics. A locator in the manifest that doesn't

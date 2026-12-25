@@ -307,7 +307,7 @@ export interface OnekoPet {
 }
 
 export interface Ui {
-    /** A Windows notification titled with the plugin's name, also written to the log */
+    /** A desktop notification titled with the plugin's name, also written to the log */
     toast(text: string): void;
     /** A pet that walks over Discord's window while the plugin runs */
     pet(spec: PixelPet | OnekoPet): Dispose;
