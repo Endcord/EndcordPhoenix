@@ -33,6 +33,10 @@ struct State {
     held: Vec<String>,
     /// net.fetch calls: (plugin, request number, request JSON)
     fetches: Vec<(String, u32, String)>,
+    /// discord.request calls held for the test to answer: (plugin, request number, request)
+    deferred_api: Vec<(String, u32, ApiRequest)>,
+    /// When true, discord.request waits for `Engine::api_answered`
+    defer_api: bool,
     sounds: Vec<String>,
     current_channel: Option<String>,
     deleted_marks: Option<Vec<String>>,
@@ -111,6 +115,16 @@ impl StandIn {
 
     pub fn api_calls(&self) -> Vec<(String, ApiRequest)> {
         self.state().api_calls.clone()
+    }
+
+    /// Async discord.request calls waiting for an answer: (plugin, request number, request)
+    pub fn deferred_api(&self) -> Vec<(String, u32, ApiRequest)> {
+        self.state().deferred_api.clone()
+    }
+
+    /// Makes discord.request wait for `Engine::api_answered` instead of answering at once
+    pub fn defer_api(&self, on: bool) {
+        self.state().defer_api = on;
     }
 
     /// Sounds `ui.playSound` played
@@ -224,6 +238,16 @@ impl Host for StandIn {
         state.api_calls.push((plugin.into(), request.clone()));
         let key = (request.method.to_uppercase(), request.path.clone());
         state.answers.get(&key).cloned().ok_or_else(|| format!("the stand-in has no answer for {} {}", key.0, key.1))
+    }
+
+    fn api_async(&self, plugin: &str, request_id: u32, request: &ApiRequest) -> bool {
+        let mut state = self.state();
+        if !state.defer_api {
+            return false;
+        }
+        state.api_calls.push((plugin.into(), request.clone()));
+        state.deferred_api.push((plugin.into(), request_id, request.clone()));
+        true
     }
 
     fn me(&self) -> Option<String> {

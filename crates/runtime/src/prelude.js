@@ -53,8 +53,9 @@
     let stored = null;
     // Whether this plugin set the window's title, so stopping puts Discord's back
     let titled = false;
-    // net.fetch promises waiting for their answer, by number
+    // net.fetch and discord.request promises waiting for their answer, by number
     const fetching = new Map();
+    const asking = new Map();
     let nextMenu = 0;
 
     const valid = (setting, value) => {
@@ -240,7 +241,10 @@
                 currentChannel: () => native.currentChannel() ?? null,
                 request: request => new Promise((resolve, reject) => {
                     try {
-                        resolve(JSON.parse(native.api(JSON.stringify(request))));
+                        const id = native.apiId();
+                        const answer = native.api(id, JSON.stringify(request));
+                        if (answer === undefined || answer === null) asking.set(id, { resolve, reject });
+                        else resolve(JSON.parse(answer));
                     } catch (error) {
                         reject(error);
                     }
@@ -437,7 +441,24 @@
             titled = false;
             for (const waiting of fetching.values()) waiting.reject(new Error("the plugin stopped"));
             fetching.clear();
+            for (const waiting of asking.values()) waiting.reject(new Error("the plugin stopped"));
+            asking.clear();
             hooks = null;
+        },
+        apiAnswered(id, status, body, error) {
+            const waiting = asking.get(id);
+            if (!waiting) return undefined;
+            asking.delete(id);
+            if (error) {
+                waiting.reject(new Error(error));
+            } else {
+                let parsed = null;
+                try {
+                    parsed = JSON.parse(body);
+                } catch {}
+                waiting.resolve(Object.freeze({ status, body: parsed }));
+            }
+            return undefined;
         },
         fetched(id, status, body, error) {
             const waiting = fetching.get(id);

@@ -75,6 +75,11 @@ pub trait Host: Send + Sync + 'static {
     fn toast(&self, plugin: &str, text: &str);
     /// The host adds the token; it never reaches JavaScript. Err is shown to the plugin as a rejected promise.
     fn api(&self, plugin: &str, request: &ApiRequest) -> Result<ApiResponse, String>;
+    /// Starts `discord.request` number `request` on the host's own thread. When true, the answer goes to
+    /// `Engine::api_answered`; false asks for the synchronous [`Host::api`] answer instead.
+    fn api_async(&self, _plugin: &str, _request: u32, _request_data: &ApiRequest) -> bool {
+        false
+    }
     /// The signed-in user as JSON (`id`, `username`, ...), once the client has one
     fn me(&self) -> Option<String> {
         None

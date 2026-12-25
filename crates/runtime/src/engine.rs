@@ -376,6 +376,8 @@ const MAX_TIMERS: usize = 4096;
 
 /// The next `net.fetch` number, across every plugin and every load
 static NEXT_FETCH: AtomicU32 = AtomicU32::new(1);
+/// The next `discord.request` number, across every plugin and every load
+static NEXT_API: AtomicU32 = AtomicU32::new(1);
 
 pub struct Engine {
     host: Arc<dyn Host>,
@@ -462,6 +464,15 @@ impl Engine {
             && self.plugins[index].running()
         {
             self.dispatch(index, "fetched", (request, status, body, error));
+        }
+    }
+
+    /// The answer to an async `discord.request` number `request`
+    pub fn api_answered(&mut self, id: &str, request: u32, status: u16, body: &str, error: &str) {
+        if let Ok(index) = self.index(id)
+            && self.plugins[index].running()
+        {
+            self.dispatch(index, "apiAnswered", (request, status, body, error));
         }
     }
 
@@ -890,13 +901,17 @@ impl Engine {
         let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
             "api",
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<String> {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, request_id: u32, json: String| -> rquickjs::Result<Option<String>> {
                 check(&ctx, &allowed, Permission::Requests, "discord.request")?;
                 let request: ApiRequest = serde_json::from_str(&json).map_err(|error| Exception::throw_type(&ctx, &format!("discord.request: {error}")))?;
+                if host.api_async(&plugin, request_id, &request) {
+                    return Ok(None);
+                }
                 let response = host.api(&plugin, &request).map_err(|message| Exception::throw_message(&ctx, &message))?;
-                serde_json::to_string(&response).map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
+                serde_json::to_string(&response).map(Some).map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
             })?,
         )?;
+        native.set("apiId", Function::new(ctx.clone(), || NEXT_API.fetch_add(1, Ordering::Relaxed))?)?;
 
         let (watched, wants, allowed) = (subscriptions.clone(), self.wants.clone(), granted.clone());
         native.set(

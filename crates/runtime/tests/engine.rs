@@ -554,6 +554,29 @@ fn discord_requests_go_through_the_host_without_headers() {
 }
 
 #[test]
+fn async_discord_requests_resolve_when_the_host_answers() {
+    let (mut engine, host) = engine();
+    host.defer_api(true);
+    running(
+        &mut engine,
+        "async",
+        r#"ctx.discord.request({ path: "/channels/1/messages" })
+               .then(r => ctx.storage.set("a", [r.status, r.body[0].content]))
+               .catch(e => ctx.storage.set("a", e.message));
+           ctx.discord.request({ path: "/fail" }).catch(e => ctx.storage.set("b", e.message));"#,
+    );
+    let pending = host.deferred_api();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].2.path, "/channels/1/messages");
+    engine.api_answered("async", pending[0].1, 200, r#"[{"content":"hi"}]"#, "");
+    engine.api_answered("async", pending[1].1, 0, "null", "network down");
+    let stored: Value = serde_json::from_str(&host.stored("async", Area::Data).unwrap()).unwrap();
+    assert_eq!(stored["a"], json!([200, "hi"]));
+    assert_eq!(stored["b"], "network down");
+    assert!(errors(&host, "async").is_empty());
+}
+
+#[test]
 fn stopping_removes_every_hook_and_restarting_brings_them_back() {
     let (mut engine, host) = engine();
     let body = r#"ctx.gateway.intercept("MESSAGE_CREATE", m => ({ ...m, seen: true })); ctx.http.onRequest("/x", () => false); ctx.ui.toast("on");"#;
