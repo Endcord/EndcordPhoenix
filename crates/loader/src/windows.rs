@@ -214,10 +214,10 @@ fn init() -> Result<(), ()> {
     }
 
     // Apply privacy settings before any hook or network call runs
-    let initial_config = Config::load(&paths).unwrap_or_default();
+    let initial_config = Config::load(&paths);
     crate::telemetry::set_enabled(initial_config.block_telemetry);
     crate::net::set_offline(initial_config.offline_mode);
-    window::set_strip_tracking(initial_config.strip_tracking);
+    window::set_strip_tracking(initial_config.clean_links);
 
     // The xref index is built only if the sidebar map misses its cache.
     let lazy = scan::LazyIndex::new(&image);
@@ -269,7 +269,7 @@ fn apply_switches(config: &Config) {
     settings::set_profile_on(config.enabled(endcord_common::page::PROFILE_PLUGIN));
     crate::telemetry::set_enabled(config.block_telemetry);
     crate::net::set_offline(config.offline_mode);
-    window::set_strip_tracking(config.strip_tracking);
+    window::set_strip_tracking(config.clean_links);
 }
 
 fn keep_window() {

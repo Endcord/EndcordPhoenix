@@ -170,7 +170,7 @@ pub fn set_strip_tracking(on: bool) {
 pub fn open_link(url: &str) -> bool {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let cleaned = if STRIP_TRACKING.load(Ordering::Relaxed) { endcord_common::clean_url(url) } else { url.to_owned() };
+    let cleaned = if STRIP_TRACKING.load(Ordering::Relaxed) { endcord_common::strip_url_tracking(url) } else { url.to_owned() };
     let url = cleaned.as_str();
     let lower = url.to_ascii_lowercase();
     let scheme = lower.split(':').next().unwrap_or_default();
