@@ -686,7 +686,6 @@ impl Ui<'_> {
             let style = value.ptr().add(TEXT_STYLE);
             match tone_color(tone) {
                 Some(hsl) => {
-                    #[cfg(not(windows))]
                     set(value.ptr(), TEXT_COLOR_MODE, TEXT_COLOR_INHERIT);
                     color(style, hsl);
                 }
@@ -1181,39 +1180,10 @@ impl Ui<'_> {
         }
     }
 
-    /// Discord's settings switch row: label and description, with the switch at the end
-    #[cfg(windows)]
-    unsafe fn switch(&mut self, label: &str, description: &str, on: bool) -> Option<Element> {
-        let vtable = SWITCH_VTABLE.get()?;
-        let (id, callback_box) = self.control()?;
-        // SAFETY: per [`Ui`]. Label and description each move the switch before them into a new SWITCH_SIZE buffer,
-        // and the callback goes into the last one, as in [`Ui::bare_switch`].
-        unsafe {
-            let mut first = Buf::<SWITCH_SIZE>::new();
-            let mut second = Buf::<SWITCH_SIZE>::new();
-            let mut third = Buf::<SWITCH_SIZE>::new();
-            (self.b.switch_new)(first.ptr(), id.as_ptr(), id.len(), on);
-            let mut label = self.shared_string(label);
-            (self.b.switch_label)(second.ptr(), first.ptr(), label.ptr());
-            let finished = if description.is_empty() {
-                &mut second
-            } else {
-                let mut description = self.shared_string(description);
-                (self.b.switch_description)(third.ptr(), second.ptr(), description.ptr());
-                &mut third
-            };
-            let callback = finished.ptr().add(SWITCH_CALLBACK);
-            std::ptr::write_unaligned(callback as *mut usize, callback_box as *const RcBox as usize);
-            std::ptr::write_unaligned(callback.add(8) as *mut usize, vtable as *const FnVtable as usize);
-            let mut element = Buf::<ANY_SIZE>::new();
-            (self.b.switch_into_any)(element.ptr(), finished.ptr(), &LOCATION);
-            Some(element)
-        }
-    }
-
-    /// Discord's settings switch row on Phoenix 2.0: `leyline::hosted::Switch` embeds a `SWITCH_FIELD_SIZE`-byte
-    /// `Field` at offset 0, and `switch_label` / `switch_description` transform that inner `Field`.
-    #[cfg(not(windows))]
+    /// Discord's settings switch row on Phoenix 2.0: label and description, with the switch at the end. `switch_new`
+    /// initializes SWITCH_SIZE bytes with its inner Field in 0..SWITCH_FIELD_SIZE; `switch_label` and
+    /// `switch_description` move that Field into a new SWITCH_FIELD_SIZE buffer which is copied back over the
+    /// switch's start before writing the callback at SWITCH_CALLBACK.
     unsafe fn switch(&mut self, label: &str, description: &str, on: bool) -> Option<Element> {
         let vtable = SWITCH_VTABLE.get()?;
         let (id, callback_box) = self.control()?;

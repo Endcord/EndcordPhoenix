@@ -31,7 +31,6 @@ use crate::native_map::{
     ICON_SETTINGS, ICON_SIZE, SHARED_STRING_SIZE, SWITCH_CALLBACK, SWITCH_SIZE, TEXT_LABEL, TEXT_NAME, TEXT_SECTION, TEXT_SIZE, TEXT_SMALL, TEXT_SMALL_STRONG,
     TEXT_STYLE, TEXT_TAG, TEXT_TITLE, TEXT_VALUE, THEME_ICON_COLOR, THEME_REF_ALT_OFFSET, icon_named, style,
 };
-#[cfg(not(windows))]
 use crate::native_map::{SWITCH_FIELD_SIZE, TEXT_COLOR_INHERIT, TEXT_COLOR_MODE};
 
 mod builders;
@@ -101,10 +100,7 @@ static HIGH_SURROGATE: AtomicU32 = AtomicU32::new(0);
 static APP: AtomicUsize = AtomicUsize::new(0);
 /// `sizeof(gpui::StyleRefinement)` on x86-64 (shared layout across Windows and Linux)
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
-/// `offset_of!(gpui::Interactivity, base_style)` as measured on each platform's build
-#[cfg(windows)]
-const BASE_STYLE_OFFSET: usize = 0x410;
-#[cfg(not(windows))]
+/// `offset_of!(gpui::Interactivity, base_style)` on the measured Phoenix 2.0 builds
 const BASE_STYLE_OFFSET: usize = 0x448;
 /// `offset_of!(gpui::Interactivity, hover_style)`, resolved dynamically from `Interactivity::new` in `prepare()`
 static HOVER_STYLE_OFFSET: AtomicUsize = AtomicUsize::new(0);
