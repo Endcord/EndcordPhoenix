@@ -16,7 +16,7 @@ use crate::shape;
 const NAME: &str = "message_logger.menu";
 const PLUGIN: &str = "message-logger";
 const ACTION: &str = "messageHistory";
-const SIZE: usize = 0x220;
+const MAX_ITEM_SIZE: usize = 0x270;
 
 #[derive(Clone, Copy)]
 struct Code(u32, usize, u64);
@@ -42,6 +42,7 @@ struct Build {
     color: Code,
     grow: Code,
     receive: [Code; 2],
+    size: usize,
 }
 
 // These builds return the same Vec<MenuItem>, including its Action variant and Rc callback layout.
@@ -55,6 +56,7 @@ const BUILDS: &[Build] = &[
         color: Code(0x11d9f667, 69, 0x0976ab472a49930b),
         grow: Code(0x11da5fa0, 46, 0x4a37587574f55ba9),
         receive: [Code(0x18c711d0, 724, 0x04622352cc0dbcb1), Code(0x18c714b0, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
     },
     Build {
         menu: Code(0x0e9b6c6a, 13616, 0x5c2cae1df5660266),
@@ -65,6 +67,7 @@ const BUILDS: &[Build] = &[
         color: Code(0x11d9f9a7, 69, 0x0976ab472a49930b),
         grow: Code(0x11da62e0, 46, 0x4a37587574f55ba9),
         receive: [Code(0x18c716f0, 724, 0x04622352cc0dbcb1), Code(0x18c719d0, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
     },
     Build {
         menu: Code(0x0e76ce11, 10707, 0x5d0dc4c3dadd37e0),
@@ -75,6 +78,7 @@ const BUILDS: &[Build] = &[
         color: Code(0x126cc000, 69, 0x0976ab472a49930b),
         grow: Code(0x101d0b90, 46, 0x4a37587574f55ba9),
         receive: [Code(0x19ad5660, 724, 0x04622352cc0dbcb1), Code(0x19ad5940, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
     },
     Build {
         menu: Code(0x0e591a60, 10705, 0x87b94afad808895b),
@@ -85,6 +89,7 @@ const BUILDS: &[Build] = &[
         color: Code(0x124183b0, 69, 0x0976ab472a49930b),
         grow: Code(0x1241d3a0, 46, 0x4a37587574f55ba9),
         receive: [Code(0x196f5740, 724, 0x04622352cc0dbcb1), Code(0x196f5a20, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
     },
     Build {
         menu: Code(0x0e437f2d, 13609, 0xa33c058c183a4972),
@@ -95,6 +100,7 @@ const BUILDS: &[Build] = &[
         color: Code(0x121e5de8, 69, 0x0976ab472a49930b),
         grow: Code(0x121eadd0, 46, 0x4a37587574f55ba9),
         receive: [Code(0x194174b0, 724, 0x04622352cc0dbcb1), Code(0x19417790, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
     },
     Build {
         menu: Code(0x0e3a0215, 13609, 0x9fed449fda46467c),
@@ -105,6 +111,7 @@ const BUILDS: &[Build] = &[
         color: Code(0x1207a57d, 69, 0x0976ab472a49930b),
         grow: Code(0x1207f440, 46, 0x4a37587574f55ba9),
         receive: [Code(0x1923c6d0, 724, 0x04622352cc0dbcb1), Code(0x1923c9b0, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
     },
     Build {
         menu: Code(0x0e3a94a5, 13609, 0xe2d7f2119bfdf7b3),
@@ -115,26 +122,36 @@ const BUILDS: &[Build] = &[
         color: Code(0x1211e218, 69, 0x0976ab472a49930b),
         grow: Code(0x121230e0, 46, 0x4a37587574f55ba9),
         receive: [Code(0x1932afe0, 724, 0x04622352cc0dbcb1), Code(0x1932b2c0, 518, 0x7ee8e264b0912d1c)],
+        size: 0x220,
+    },
+    Build {
+        menu: Code(0x0e8f036d, 10688, 0x755016119d632360),
+        alloc: Code(0x0fc0a87d, 95, 0xe1ee2824d0482b9a),
+        string: Code(0x17830b16, 121, 0x1dbac1d0670899a8),
+        props: Code(0x14ec804f, 241, 0xfbb0053d3582d480),
+        id: Code(0x1272923f, 132, 0x2e3b638495bd8b07),
+        color: Code(0x129e2e76, 69, 0x5b2f43234cfd83ea),
+        grow: Code(0x129e7eea, 46, 0x9a639a085a93cf99),
+        receive: [Code(0x19ef5f70, 724, 0x04622352cc0dbcb1), Code(0x19ef6250, 518, 0x7ee8e264b0912d1c)],
+        size: 0x270,
     },
 ];
 
 #[repr(C)]
 struct Menu {
     capacity: usize,
-    items: *mut Item,
+    items: *mut u8,
     length: usize,
 }
 
-#[repr(C, align(8))]
-struct Item([u8; SIZE]);
 type SharedString = [u64; 3];
 // SysV passes the menu width in xmm0 independently of the integer arguments.
 type BuildMenu = unsafe extern "C-unwind" fn(*mut Menu, *const u8, usize, usize, usize, usize, usize, usize, f32) -> *mut Menu;
 type Alloc = unsafe extern "C" fn(usize, usize) -> *mut u8;
 type StringNew = unsafe extern "C" fn(*mut SharedString, *const u8, usize) -> *mut SharedString;
 type PropsNew = unsafe extern "C" fn(*mut u8, *const SharedString, u8, u8) -> *mut u8;
-type WithId = unsafe extern "C" fn(*mut Item, *mut Item, *const u8, usize) -> *mut Item;
-type WithColor = unsafe extern "C" fn(*mut Item, *mut Item, u8) -> *mut Item;
+type WithId = unsafe extern "C" fn(*mut u8, *mut u8, *const u8, usize) -> *mut u8;
+type WithColor = unsafe extern "C" fn(*mut u8, *mut u8, u8) -> *mut u8;
 type Grow = unsafe extern "C" fn(*mut Menu);
 
 struct Builders {
@@ -145,6 +162,7 @@ struct Builders {
     id: WithId,
     color: WithColor,
     grow: Grow,
+    size: usize,
 }
 
 static MENU: OnceLock<Builders> = OnceLock::new();
@@ -181,6 +199,7 @@ impl Build {
             color: find("action color", self.color, None)?,
             grow: find("menu growth", self.grow, Some(&targets))?,
             receive: [find("first receiver", self.receive[0], None)?, find("second receiver", self.receive[1], None)?],
+            size: self.size,
         };
         if !result.matches(image) {
             return Err("message menu or receiver bounds changed".into());
@@ -249,6 +268,7 @@ pub(crate) unsafe fn install(image: &Image<'_>, base: usize, log: &Log, hooks: &
                 id: std::mem::transmute::<usize, WithId>(at(build.id)),
                 color: std::mem::transmute::<usize, WithColor>(at(build.color)),
                 grow: std::mem::transmute::<usize, Grow>(at(build.grow)),
+                size: build.size,
             }
         };
         _ = MENU.set(builders);
@@ -514,8 +534,8 @@ unsafe fn add(out: *mut Menu, target: Target, label: &str, id: &str, vtable: &'s
             return;
         }
         capture.write(Capture { strong: 1, weak: 1, target });
-        let mut item = Item([0; SIZE]);
-        let raw = item.0.as_mut_ptr();
+        let mut item = [0u8; MAX_ITEM_SIZE];
+        let raw = item.as_mut_ptr();
         raw.cast::<u64>().write(2); // MenuItem::Action
         raw.add(0x10).cast::<*mut Capture>().write(capture);
         raw.add(0x18).cast::<*const Vtable>().write(vtable);
@@ -523,16 +543,16 @@ unsafe fn add(out: *mut Menu, target: Target, label: &str, id: &str, vtable: &'s
         (builders.string)(&mut text, label.as_ptr(), label.len());
         (builders.props)(raw.add(0x20), &text, 0, 0);
 
-        let mut built = Item([0; SIZE]);
-        (builders.id)(&mut built, &mut item, id.as_ptr(), id.len());
+        let mut built = [0u8; MAX_ITEM_SIZE];
+        (builders.id)(built.as_mut_ptr(), item.as_mut_ptr(), id.as_ptr(), id.len());
         if danger {
-            (builders.color)(&mut item, &mut built, 2);
-            built = item;
+            (builders.color)(item.as_mut_ptr(), built.as_mut_ptr(), 2);
+            std::ptr::copy_nonoverlapping(item.as_ptr(), built.as_mut_ptr(), builders.size);
         }
         if (*out).length == (*out).capacity {
             (builders.grow)(out);
         }
-        (*out).items.add((*out).length).write(built);
+        std::ptr::copy_nonoverlapping(built.as_ptr(), (*out).items.add((*out).length * builders.size), builders.size);
         (*out).length += 1;
     }
 }
@@ -554,8 +574,8 @@ unsafe fn add_plugin_item(out: *mut Menu, target: Target, item: &PluginMenuItem,
         value.key[..key.len()].copy_from_slice(key);
         capture.write(PluginCapture { strong: 1, weak: 1, value });
 
-        let mut entry = Item([0; SIZE]);
-        let raw = entry.0.as_mut_ptr();
+        let mut entry = [0u8; MAX_ITEM_SIZE];
+        let raw = entry.as_mut_ptr();
         raw.cast::<u64>().write(2);
         raw.add(0x10).cast::<*mut PluginCapture>().write(capture);
         raw.add(0x18).cast::<*const Vtable>().write(&PLUGIN_MENU);
@@ -563,13 +583,13 @@ unsafe fn add_plugin_item(out: *mut Menu, target: Target, item: &PluginMenuItem,
         (builders.string)(&mut text, item.label.as_ptr(), item.label.len());
         (builders.props)(raw.add(0x20), &text, 0, 0);
 
-        let mut built = Item([0; SIZE]);
+        let mut built = [0u8; MAX_ITEM_SIZE];
         let id = format!("endcord-menu-{}-{}", item.plugin, item.key);
-        (builders.id)(&mut built, &mut entry, id.as_ptr(), id.len());
+        (builders.id)(built.as_mut_ptr(), entry.as_mut_ptr(), id.as_ptr(), id.len());
         if (*out).length == (*out).capacity {
             (builders.grow)(out);
         }
-        (*out).items.add((*out).length).write(built);
+        std::ptr::copy_nonoverlapping(built.as_ptr(), (*out).items.add((*out).length * builders.size), builders.size);
         (*out).length += 1;
     }
 }
@@ -663,7 +683,7 @@ mod tests {
         assert!(moved.matches(&image));
         let tint = crate::message_tint::test_relocation(&image);
         let input_register = match known.menu.2 {
-            0x87b94afad808895b | 0x5d0dc4c3dadd37e0 => iced_x86::Register::RBX,
+            0x87b94afad808895b | 0x5d0dc4c3dadd37e0 | 0x755016119d632360 => iced_x86::Register::RBX,
             _ => iced_x86::Register::R13,
         };
         let menu_field = field_change(&image, &bytes, known.menu, input_register, 0x98);

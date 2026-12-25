@@ -40,6 +40,13 @@ const BUILDERS: &[Builder] = &[
     // Stable and PTB use the same row fields but a different stack layout inside the builder.
     Builder { rva: 0x11331662, len: 17573, hash: 0x92b7988a26c9f8f4, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC 68 0A 00 00"), ..MEASURED },
     Builder { rva: 0x113319a2, len: 17573, hash: 0x92b7988a26c9f8f4, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC 68 0A 00 00"), ..MEASURED },
+    Builder {
+        rva: 0x11d7edad,
+        len: 17427,
+        hash: 0xa315cf5be5de8164,
+        find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC 38 0B 00 00 44 89 8C 24 04 02 00 00"),
+        ..MEASURED
+    },
 ];
 
 type Draw = unsafe extern "C-unwind" fn(*const u8, *mut u8, usize, usize, usize, usize, usize, usize) -> usize;
