@@ -13,8 +13,12 @@ What the `architecture` branch adds over `main` (420c8b8).
   The checker uses the platform's own measured tables when reading PE or ELF images.
 - Windows x86-64 and Linux x86-64 are the release targets. macOS, Android and iOS are set aside for now and aren't built,
   tested or released.
-- Page builders and the serde hooks are measured for Phoenix 2.0.102220. The message and attachment serializers now
-  return through a hidden pointer on that build, which the hooks detect and follow.
+- Page builders and the serde hooks are measured for Phoenix 2.0: Windows Stable `cd130163-21f0d000-21f0b8cc` and
+  PTB, Windows Canary `489db426-23ca9000-23ca8379`, and Linux Canary 2.0.102220/102221. The newer message and
+  attachment serializers return through a hidden pointer on those builds, which the hooks detect and follow.
+- Windows Phoenix 2.0 has its own measured page tables, layout constants and Canary overrides; the checker reports all
+  15 checks passing on Stable, PTB and Canary. Linux Canary 102221 adds its relocated message menu layout and deleted
+  colour builder.
 - `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
   workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
 
@@ -22,7 +26,8 @@ What the `architecture` branch adds over `main` (420c8b8).
 
 - CustomProfile reads the whole #profiles channel as the signed-in user instead of only live messages and a mirror,
   pages through every message, applies thousands of profiles in batches, and has a "Refresh shared profiles" action.
-  The mirror stays as a fallback when the channel can't be read.
+  The mirror stays as a fallback when the channel can't be read. Sharing posts to #profiles directly and falls back to
+  copying; channel and mirror reads retry after 429/5xx with the API's `retry_after`.
 - `ctx.discord.request` works on Windows and Linux, answered asynchronously by the host with Discord's session token
   kept out of JavaScript, logs and process arguments.
 - Ten more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording,
