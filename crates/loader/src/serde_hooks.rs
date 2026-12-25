@@ -303,7 +303,13 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
     if let [entry] = entries[..] {
         return Some(Site { begin: entry.begin, end: entry.end, offset: 0, arg: 0 });
     }
-    if !entries.is_empty() || image.format() != Format::Elf {
+    if !entries.is_empty() {
+        return None;
+    }
+    if image.format() == Format::Pe {
+        return profile_adapter_windows_102221(image);
+    }
+    if image.format() != Format::Elf {
         return None;
     }
 
@@ -315,7 +321,50 @@ fn measured_profile_adapter(image: &Image<'_>) -> Option<Site> {
     if image.format() != Format::Elf {
         return None;
     }
-    profile_adapter_102220(image).or_else(|| profile_adapter_102203(image)).or_else(|| profile_adapter_102219(image))
+    profile_adapter_102221(image).or_else(|| profile_adapter_102220(image)).or_else(|| profile_adapter_102203(image)).or_else(|| profile_adapter_102219(image))
+}
+
+fn profile_adapter_102221(image: &Image<'_>) -> Option<Site> {
+    let witnesses = [
+        (0x1a2325ca, 22, 0x43da005eff6ac155),
+        (0x19fc537f, 185, 0xaba4d5d8de2b1c89),
+        (0x1a3471eb, 243, 0xb19235ef02a956f5),
+        (0x1a3665ed, 347, 0x978489f550fb3d67),
+        (0x1a31ca83, 178, 0x6f3fe20bbd3f45e3),
+        (0x1a325e0f, 212, 0x8749900a5d56a4d6),
+        (0x1bd56690, 218, 0xc42cf3e1cf294a1a),
+        (0x1a025eb7, 6847, 0xcb50771691d90be4),
+    ];
+    let valid = witnesses.into_iter().all(|(begin, len, hash)| {
+        let Some(function) = crate::shape::extent(image, begin) else { return false };
+        function.end - function.begin == len && crate::shape::body(image, function).is_some_and(|body| crate::shape::hash(&body) == hash)
+    });
+    let matches_pointer =
+        |actual: Option<u64>, expected: u64| actual.is_some_and(|address| address == expected || address.checked_sub(image.image_base) == Some(expected));
+    if valid
+        && matches_pointer(image.pointer(0x1c692330), 0x1a3471eb)
+        && matches_pointer(image.pointer(0x1c68afd0), 0x1a2325ca)
+        && matches_pointer(image.pointer(0x1cbf0418), 0x1bd56690)
+        && matches_pointer(image.pointer(0x1cbe6008), 0x19fc537f)
+        && matches_pointer(image.pointer(0x1c91c920), 0x1a31ca83)
+        && matches_pointer(image.pointer(0x1c8fd340), 0x1a325e0f)
+    {
+        return Some(Site { begin: 0x1a2325ca, end: 0x1a2325e0, offset: 0x1c692318, arg: 0 });
+    }
+    None
+}
+
+fn profile_adapter_windows_102221(image: &Image<'_>) -> Option<Site> {
+    let witnesses = [(0x0d76f270, 0xbc, 0xfaadcd2e544cd5e2), (0x0dea1bb0, 0xea, 0x0ea47910942b1868), (0x0dd15112, 0x1ba2, 0x94d7e9cfbd50d6de)];
+    let valid = witnesses.into_iter().all(|(begin, len, hash)| {
+        let Some(function) = crate::shape::extent(image, begin) else { return false };
+        function.end - function.begin == len && crate::shape::body(image, function).is_some_and(|body| crate::shape::hash(&body) == hash)
+    });
+    let expected = u64::from(0x0dea1bb0u32).checked_add(image.image_base);
+    if valid && expected.is_some_and(|address| image.pointer(0x19cc9960) == Some(address)) {
+        return Some(Site { begin: 0x0d76f270, end: 0x0d76f32c, offset: 0x19cc9948, arg: 0 });
+    }
+    None
 }
 
 fn profile_adapter_102220(image: &Image<'_>) -> Option<Site> {
@@ -435,9 +484,10 @@ fn derive_attachment(index: &LazyIndex<'_, '_>, message: Option<&Site>) -> Optio
     if found.len() > 1
         && let Some(message) = message
     {
-        // The serializer the message uses is compiled right before CreateMessage's own.
-        let adjacent: Vec<_> = found.iter().copied().filter(|(function, ..)| function.end == message.begin).collect();
-        if !adjacent.is_empty() {
+        // The serializer the message uses is compiled just before CreateMessage's own, with at most alignment
+        // padding between the two functions.
+        let adjacent: Vec<_> = found.iter().copied().filter(|(function, ..)| function.end <= message.begin && message.begin - function.end <= 0x100).collect();
+        if adjacent.len() == 1 {
             found = adjacent;
         }
     }
@@ -858,6 +908,7 @@ fn rewrite_profile_by_plugins(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Canary's synchronous adapter receives a trait-object pair followed by the borrowed JSON bytes.
+#[cfg(not(windows))]
 unsafe extern "C-unwind" fn profile_adapter_detour(context: usize, bytes: usize, length: usize, a: usize, b: usize, c: usize) -> usize {
     // SAFETY: installed before any calls and the adapter uses this calling convention.
     let original: Call = unsafe { std::mem::transmute(PROFILE_ORIGINAL.load(Ordering::Acquire)) };
@@ -890,6 +941,35 @@ unsafe extern "C-unwind" fn profile_adapter_detour(context: usize, bytes: usize,
         None => {
             // SAFETY: all arguments are forwarded exactly as Discord provided them.
             guard::discord(|| unsafe { original(context, bytes, length, a, b, c) })
+        }
+    }
+}
+
+/// Phoenix 2.0 Canary on Windows passes the body first, then the output buffer and the response's parser vtable.
+#[cfg(windows)]
+unsafe extern "C-unwind" fn profile_adapter_detour(bytes: usize, length: usize, out: usize, vtable: usize, a: usize, b: usize) -> usize {
+    // SAFETY: installed before any calls and the adapter uses this calling convention.
+    let original: Call = unsafe { std::mem::transmute(PROFILE_ORIGINAL.load(Ordering::Acquire)) };
+    let expected = PROFILE_ADAPTER_VTABLE.load(Ordering::Relaxed);
+    if vtable != expected || bytes == 0 || length == 0 || length > MOST || !crate::readable(bytes, length) {
+        // SAFETY: all arguments are forwarded exactly as Discord provided them.
+        return guard::discord(|| unsafe { original(bytes, length, out, vtable, a, b) });
+    }
+    let _scope = guard::enter(Feature::Profiles);
+    let replacement = std::panic::catch_unwind(|| {
+        // SAFETY: Discord holds these bytes for this synchronous adapter call.
+        rewrite_profile(unsafe { std::slice::from_raw_parts(bytes as *const u8, length) })
+    })
+    .ok()
+    .flatten();
+    match replacement {
+        Some(body) => {
+            // SAFETY: the adapter borrows this buffer synchronously and it stays alive until the call returns.
+            guard::discord(|| unsafe { original(body.as_ptr() as usize, body.len(), out, vtable, a, b) })
+        }
+        None => {
+            // SAFETY: all arguments are forwarded exactly as Discord provided them.
+            guard::discord(|| unsafe { original(bytes, length, out, vtable, a, b) })
         }
     }
 }
