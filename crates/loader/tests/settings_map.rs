@@ -41,22 +41,22 @@ fn derives_the_addresses_measured_on_the_installed_build() {
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_some() {
         return; // another build: deriving at all is the check
     }
-    assert_eq!(map.sidebar, (0x0028_139a, 0x0028_4207));
-    assert_eq!(map.sections, (0x0830_0137, 0x0830_08ce));
-    assert_eq!(map.section_view, (0x0027_86fb, 0x0027_aacb));
-    assert_eq!(map.filter, (0x0810_c6da, 0x0810_c732));
-    assert_eq!(map.section_load, (0x0027_48c5, 0x0027_56a7));
-    assert_eq!(map.loop_bound, 0x0028_2809);
-    assert_eq!(map.loop_bound_imm, 0x0028_280c);
+    assert_eq!(map.sidebar, (0x0017_299a, 0x0017_68e9));
+    assert_eq!(map.sections, (0x0a0a_0d46, 0x0a0a_1576));
+    assert_eq!(map.section_view, (0x0014_0dcd, 0x0014_1eee));
+    assert_eq!(map.filter, (0x002a_e25f, 0x002a_e2ad));
+    assert_eq!(map.section_load, (0x0013_d706, 0x0013_e45c));
+    assert_eq!(map.loop_bound, 0x0017_443f);
+    assert_eq!(map.loop_bound_imm, 0x0017_4442);
     assert_eq!(map.groups, 6);
-    assert_eq!(map.group_table, 0x1305_1fb0);
-    assert_eq!(map.table_leas, vec![(0x0028_281d, 7), (0x0028_28f1, 7)]);
-    assert_eq!(map.flag_table, 0x1305_6a44);
-    assert_eq!(map.flag_lea, (0x0028_2ae0, 7));
-    assert_eq!(map.section_offset, 0x5d3);
-    assert_eq!(map.max_section_id, 0x1d);
-    assert_eq!(map.selected_call, Some((0x0028_29b9, 0x0830_010f)));
-    assert_eq!(map.title, Some((0x0028_966f, 0x0028_9878)));
+    assert_eq!(map.group_table, 0x1412_8738);
+    assert_eq!(map.table_leas, vec![(0x0017_444c, 7), (0x0017_456c, 7)]);
+    assert_eq!(map.flag_table, 0x1413_0bf0);
+    assert_eq!(map.flag_lea, (0x0017_47f6, 7));
+    assert_eq!(map.section_offset, 0x3e8);
+    assert_eq!(map.max_section_id, 0x1e);
+    assert_eq!(map.selected_call, Some((0x0017_46a3, 0x0a0a_0d1e)));
+    assert_eq!(map.title, None);
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn the_borrowed_icons_are_the_ones_measured() {
         if std::env::var_os("ENDCORD_PHOENIX_EXE").is_some() {
             return;
         }
-        for (id, flag) in [(0x10u32, 0x0007u16), (0x12, 0x0177), (0x13, 0x0137)] {
+        for (id, flag) in [(0x10u32, 0x012cu16), (0x12, 0x029a), (0x13, 0x017e)] {
             let bytes = image.read(map.flag_table + id * 2, 2).expect("the flag table is readable");
             assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), flag, "icon flag of section {id:#x}");
         }
@@ -150,7 +150,7 @@ fn the_typing_function_is_found_by_its_shape() {
     println!("typing: {:#x}..{:#x}", function.begin, function.end);
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
         // Measured by hand on this build: the `typing` command's call into `ops\typing.rs`
-        assert_eq!((function.begin, function.end), (0x5e96dd0, 0x5e971a8));
+        assert_eq!((function.begin, function.end), (0xc9adf60, 0xc9ae058));
     }
 }
 
@@ -184,7 +184,7 @@ fn the_member_since_date_helper_is_found_from_its_call_site() {
     println!("member since: {:#x}..{:#x}", function.begin, function.end);
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
         // The 0x1e-byte wrapper called after `(id >> 22) + 1420070400000` at 0xacfe2ad
-        assert_eq!((function.begin, function.end), (0x4afe773, 0x4afe791));
+        assert_eq!((function.begin, function.end), (0xa0ea3cd, 0xa0ea3eb));
     }
 }
 
@@ -227,54 +227,33 @@ fn the_serde_sites_are_found_by_their_shapes() {
     if std::env::var_os("ENDCORD_PHOENIX_EXE").is_none() {
         // Measured by hand on this build: the body's `content` String, `VoiceStateUpdate.self_mute`, and the profile
         // parser `(out, bytes, len)`
-        assert_eq!((message.begin, message.offset), (0x648b3e0, 0xe0));
-        assert_eq!((voice.begin, voice.offset), (0xdb530f0, 0x58));
-        assert_eq!(profile.begin, 0xf396dbc);
+        assert_eq!((message.begin, message.offset), (0xd555aec, 0xe0));
+        assert_eq!((voice.begin, voice.offset), (0xf2392e0, 0x58));
+        assert_eq!(profile.begin, 0xd538b46);
         // An attachment's `filename` String, with `uploaded_filename` right after it
-        assert_eq!((attachment.begin, attachment.offset), (0x648b1c0, 0x28));
+        assert_eq!((attachment.begin, attachment.offset), (0xd5558d5, 0x28));
         // The media loader's entry, its request's address at +0x18
-        assert_eq!((media.begin, media.offset), (0x67e3a8f, 0x18));
+        assert_eq!((media.begin, media.offset), (0xe41ee0a, 0x18));
     }
     for site in [message, voice, profile, attachment, media] {
         assert!(endcord_hook::plan(image.read(site.begin, (site.end - site.begin) as usize).unwrap(), 0x1000).is_ok(), "{:#x} can be hooked", site.begin);
     }
 }
 
-/// File offset of the pointer table to Discord's icon names (numbered alphabetically) on the measured build
-const ICON_NAME_TABLE: usize = 0x1562_d4c8;
-
 #[test]
 #[ignore = "needs the installed Phoenix Discord.exe"]
 fn the_named_icons_are_the_ones_measured() {
     let path = installed_exe();
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    if endcord::scan::fingerprint(&bytes).as_deref() != Some(endcord::native_map::MEASURED_BUILD) {
-        println!("not the measured build; the native page stays off there");
-        return;
-    }
     let image = Image::parse(&bytes, Layout::File).expect("the build parses");
-    // Each entry points at its name. Names are stored back to back, so one ends where the next starts.
-    let pointers: Vec<u64> = (0..800)
-        .map(|index| u64::from_le_bytes(bytes[ICON_NAME_TABLE + index * 8..ICON_NAME_TABLE + index * 8 + 8].try_into().unwrap()))
-        .take_while(|&pointer| pointer > image.image_base && pointer < image.image_base + 0x2000_0000)
-        .collect();
-    let starts: std::collections::HashSet<u64> = pointers.iter().copied().collect();
-    let name = |index: usize| -> String {
-        let rva = (pointers[index] - image.image_base) as u32;
-        let text = image.read(rva, 48).expect("the name is readable");
-        let length = (1..48).find(|&at| starts.contains(&(pointers[index] + at as u64)) || !text[at].is_ascii_alphanumeric()).unwrap_or(48);
-        String::from_utf8_lossy(&text[..length]).into_owned()
-    };
-    for &(wanted, id) in endcord::native_map::ICON_NAMES {
-        assert_eq!(name(usize::from(id)), wanted, "icon {id:#x}");
+    let numbers = endcord::native_map::icon_numbers(&image).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(numbers.len(), endcord::native_map::ICON_NAMES.len());
+    assert!(numbers.iter().all(Option::is_some), "every icon the page knows is in Discord's icon table");
+    for number in numbers.into_iter().flatten() {
+        assert!(number < 400);
     }
-    for (id, wanted) in [
-        (endcord::native_map::ICON_SETTINGS, "Settings"),
-        (endcord::native_map::ICON_CLOSE, "XSmall"),
-        (endcord::native_map::ICON_PENCIL, "Pencil"),
-        (0x02a9, "Warning"),
-    ] {
-        assert_eq!(name(usize::from(id)), wanted, "icon {id:#x}");
+    for (name, _) in endcord::native_map::ICON_NAMES {
+        assert!(endcord::native_map::icon_named(name).is_some(), "{name}");
     }
 }
 
@@ -282,7 +261,7 @@ fn the_named_icons_are_the_ones_measured() {
 #[ignore = "needs the installed Phoenix Discord.exe"]
 fn discord_lets_the_scroll_wheel_through_its_own_floating_layers() {
     // BlockMouseExceptScroll (2) is a value Discord itself writes to an Interactivity's hitbox behaviour, through the
-    // accessor the page uses: `call interactivity_of; mov byte ptr [rax+4dfh],2`
+    // accessor the page uses: `call interactivity_of; mov byte ptr [rax+4efh],2`
     let path = installed_exe();
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     if endcord::scan::fingerprint(&bytes).as_deref() != Some(endcord::native_map::MEASURED_BUILD) {
@@ -291,7 +270,7 @@ fn discord_lets_the_scroll_wheel_through_its_own_floating_layers() {
     let image = Image::parse(&bytes, Layout::File).expect("the build parses");
     let accessor = endcord::native_map::BUILDERS.iter().find(|builder| builder.name == "interactivity_of").unwrap().rva;
     let mut found = 0;
-    for site in [0x04e8_3edd_u32, 0x07cf_8024] {
+    for site in [0x0ab3_7d6d_u32, 0x0afb_ee33, 0x0b38_c305, 0x0b52_489d] {
         let code = image.read(site, 13).expect("readable");
         let call = i32::from_le_bytes(code[1..5].try_into().unwrap());
         let target = (site as i64 + 5 + call as i64) as u32;
@@ -302,7 +281,7 @@ fn discord_lets_the_scroll_wheel_through_its_own_floating_layers() {
             found += 1;
         }
     }
-    assert_eq!(found, 2, "both of Discord's own uses were read");
+    assert_eq!(found, 4, "Discord's own uses were read");
 }
 
 #[test]

@@ -3,9 +3,10 @@
 Endcord has no window of its own. Its settings are pages inside Discord's User Settings, drawn by the loader with
 Discord's own components.
 
-As of 2026-12-08 this is built against Phoenix build `407236a9-1e8a2000-1e866d4d` (the installed `Discord.exe`, 512 MB,
-version 0.1.0.2383) by reading its code, then run by the user in a live Discord. The sidebar rows, switch rows, cards,
-dividers, buttons and the plugin grid have been seen working. Newer pieces wait for the next run and are in the
+As of 2026-12-26 this is built against Phoenix 2.0: Windows Stable `cd130163-21f0d000-21f0b8cc`, Windows PTB
+`cd130163-21f0d000-21f07647`, Windows Canary `489db426-23ca9000-23ca8379`, and Linux Canary 2.0.102220/102221. The
+sidebar rows, switch rows, cards, dividers, buttons and the plugin grid have been seen working live on Linux; the
+Windows 2.0 layout has been verified with `endcord-check --full` and waits for a live run on Windows, in the
 [live-test checklist](#live-test-checklist).
 
 | Piece | Where | State |
@@ -19,11 +20,12 @@ None of this touches Discord's access checks.
 ## Checking a new build
 
 Run `endcord-check --full /path/to/discord-phoenix` against the exact executable you intend to launch.
-`--full` also verifies the native Message Logger menu, its local event receivers and deleted-text color on Linux x86-64.
+`--full` also verifies the native Message Logger menu, its local event receivers and deleted-text color on Linux x86-64. On Windows it checks the PE build and reports the Phoenix 2.0 builders, layouts and hooks.
 Add `--json` for machine-readable results. A failed check exits with status 1.
 
-Measured Linux Stable, PTB and Canary builds are listed in `native_map/linux_builds.rs`. Both the offline checker and loader verify
-the measured builder bodies before use. After a successful scan, open Endcord and Plugins in a live
+The measured Windows Stable/PTB table is in `crates/loader/src/native_map.rs`; the moving Linux builds are listed in
+`native_map/linux_builds.rs` and Windows Canary in `native_map/windows_builds.rs`. Both the offline checker and loader
+verify the measured builder bodies before use. After a successful scan, open Endcord and Plugins in a live
 client and exercise a switch, a dropdown and the plugin settings modal.
 
 For repeatable UI checks, see the [live test instructions](../tools/phoenix-compat/live/README.md).
@@ -169,37 +171,34 @@ settings panel open, the panel got dropped to stay under it.
 
 ### The builders
 
-Measured on build `407236a9-1e8a2000-1e866d4d` (`native_map.rs`). On any build each is found by its code and used only
-when its masked body hashes to what was measured (see Other builds below). The addresses here are the measured ones.
+Measured on Phoenix 2.0 (Windows Stable `cd130163-21f0d000-21f0b8cc`, Linux builds in `native_map.rs` and
+`native_map/linux_builds.rs`, Windows Canary in `native_map/windows_builds.rs`). On any build each is found by its code
+and used only when its masked body hashes to what was measured (see Other builds below). The addresses and masks are in
+those tables; the calling conventions and sizes the page depends on are:
 
-| Builder | Call |
+| Builder | Call and layout |
 |---|---|
-| `div` | `0x78cc990(out[0x88], &Location)` |
-| `flex` / `flex_col` | `0x78d3b90` / `0x78d3f30(out, self)` |
-| `gap` | `0x5099290(out, self, px in xmm2)` |
-| push child | `0x78b6c20(&mut Div, &AnyElement)` |
-| Div into element | `0x78d40f0(out[0x20], &Div)` |
-| a Div's style | `0x78cf330(&Div) -> &mut StyleRefinement` |
-| SharedString | `0x703515d(out[0x18], ptr, len)` |
-| Text | `0x50fae30(out[0x310], variant, &SharedString, &Location)` |
-| Text into element | `0x5170650(out, &Text)` |
-| Switch | `0x4a494ff(out[0x258], id ptr, id len, checked)` |
-| `.label` / `.description` | `0x9d692` / `0x9d5c0(out, self, &SharedString)` |
-| Switch into element | `0x4fbf130(out, &Switch)` |
-| Card | `0x4fa0c50(out[0x2a0])` |
-| Card push child | `0xe4d5cd(&mut Card, &AnyElement)` |
-| Card into element | `0x4fc0690(out, &Card)` |
-| Divider | `0x4fa1cb0(out[0x290])`, into element `0x4fc16e0(out, &Divider)` |
-| Button | `0x2fae9ae(out[0x288], id ptr, id len, &SharedString)` |
-| Button inner step | `0x7a28870(out[0x228], &Button)`, copied back over the Button |
-| Button into element | `0x4fbe9e0(out, &Button)` |
-| Clickable | `0x7e6e9b5(out[0x290], id ptr, id len, &SharedString)`. Children go in its Div at `+0x188`, its click callback is at `+0x220` |
-| Clickable into element | `0x7941e50(out, &Clickable)` |
-| Deferred into element | `0x51ca910(out, &Deferred)`. A Deferred is `{child: AnyElement, priority: u64}` and is drawn after everything else |
-| a Div's interactivity | `0x78cf370(&Div)`. `+0x4df` is the hitbox behaviour, 1 BlockMouse (Discord's floating layers set it); Endcord writes 2, BlockMouseExceptScroll |
-| Icon into element | `0x73c8980(out, &Icon)`. An Icon is 0x40 bytes: `[0] = 2`, `+0x20` size 3, `+0x28` a theme colour word, `+0x38` the icon's number, `+0x3b = 1` |
-| theme | `0x790c520(&App)`. Its colours are at `+0x18` (`+0x40` or `+0x10` by the tag at `+0x10`), and icons use the word at `+0x6a4` |
-| redraw | `App::notify` `0x798a040(&mut App, entity index, version)` |
+| `div` | `out[0x88](&Location)` |
+| `flex` / `flex_col` | `out, self` |
+| `gap` | `out, self, px` |
+| push child | `&mut Div, &AnyElement` |
+| Div into element | `out[0x20], &Div` |
+| a Div's style | `(&Div) -> &mut StyleRefinement` (`0x280` bytes) |
+| SharedString | `out[0x18], ptr, len` |
+| Text | `out[0x328], variant u16, &SharedString, &Location`; its own `StyleRefinement` is at `+0x10`, and the semantic colour word at `+0x2d8` (`9` leaves the style's colour) |
+| Text into element | `out, &Text` |
+| Switch | `out[0x260], id ptr, id len, checked`; `label` and `description` move the inner `0x1f0`-byte Field buffer back over the switch, and the change callback is at `+0x248` |
+| Switch into element | `out, &Switch` |
+| Card | `out[0x2a0]`; its padded flag is `+0x299` |
+| Card push child | `(&mut Card, &AnyElement)`, children are a `Vec` at `+0x280` |
+| Card into element | `out, &Card` |
+| Divider | `out[0x290]`, into element `out, &Divider` |
+| Clickable | `out[0x2d8], id ptr, id len, &SharedString`; children go in its Div at `+0x1d0`, its click callback is at `+0x268` |
+| Clickable into element | `out, &Clickable` |
+| a Div's interactivity | `(&Div) -> &mut Interactivity`, hitbox behaviour at `+0x4ef` (1 BlockMouse; Endcord writes 2, BlockMouseExceptScroll), base style at `+0x448` |
+| Icon into element | `out, &Icon`; an Icon is `0x40` bytes: `[0] = 2`, `+0x20` size 3, `+0x28` a theme colour word, `+0x38` the icon number, `+0x3b = 1` |
+| theme | `(&App) -> &ThemeRef`; colours at `+0x18` (`+0x70` or `+0x10` by the tag at `+0x10`), icons use the word at `+0x628` |
+| redraw | `App::notify(&mut App, entity index, version)` |
 
 How they were found:
 
@@ -207,13 +206,10 @@ How they were found:
   (`mana_html::hosted::Button`, `…::display::Card`, `…::display::Divider`) next to its size. The Switch's is the one
   already in use, which confirms the pattern.
 - Card. Discord's community-overview settings page calls `Card::new`, sets `+0x299 = 1` and a flex column in the card's
-  own `StyleRefinement` (its first field), pushes children through `0xe4d5cd` (`add rcx,280h`, the children `Vec`), and
-  turns it into an element. The Card's render reads `+0x299` to add the theme's padding, and `+0x298` and `+0x29a` for
-  its look and size.
+  own `StyleRefinement` (its first field), pushes children through the measured card push (`add rcx,280h`, the children
+  `Vec`), and turns it into an element. The Card's render reads `+0x299` to add the theme's padding, and `+0x298` and
+  `+0x29a` for its look and size.
 - Card padding. Setting `+0x299` does not pad a card (seen live), so the padding is written into the card's style.
-- Button. The login screens build one with a per-crate copy of `Button::new` (identical code at `0x2fae9ae` and
-  `0x2ff7e2f`), run `0x7a28870` on its inner element, and set the click callback at `+0x270`. The multi-step modal's
-  secondary button sets `+0x222 = 1`, and its "next" button leaves it 0.
 - Style fields. `StyleRefinement`'s `Debug` impl names each field next to the offset it reads: the text refinement +0
   (its `color` +0x88), `flex_grow` +0xf0, `flex_shrink` +0xf8, `opacity` +0x100, `padding` +0x198, `gap` +0x1b8,
   `min_size` +0x1f8, `flex_basis` +0x238, `flex_wrap` +0x276, `display` +0x277, `flex_direction` +0x278, `align_items`
@@ -223,13 +219,12 @@ How they were found:
   `min_w_0` the word 0 (both seen in Discord's own setters). An `Option<Hsla>` is `{1u32, h, s, l, a}`.
 - Text styles. The variant indexes the typography table, whose names and sizes are stored in order: 1
   `heading-xs/semibold` 14 px, 7 `heading-lg/semibold` 20 px, 9 `heading-xl/semibold` 24 px, 14 `body-xs/semibold`
-  12 px, 15 `body-sm/normal` 14 px, 16 `body-sm/medium`, 19 `body-md/medium` 16 px. A Text's own `StyleRefinement` is at
-  `+0x10`.
+  12 px, 15 `body-sm/normal` 14 px, 16 `body-sm/medium`, 19 `body-md/medium` 16 px.
 
 ### Callbacks
 
-A Switch's change callback is an `Rc<dyn Fn>` at `+0x240`/`+0x248`, and a Button's click callback one at
-`+0x270`/`+0x278`.
+A Switch's change callback is an `Rc<dyn Fn>` at `+0x248`/`+0x250`, and a Clickable's click callback one at
+`+0x268`/`+0x270`.
 
 - Endcord's box is a leaked `{strong: 1<<48, weak, control}` that is never freed. Switches and buttons are numbered in
   the order they are drawn, which is the order `Page::controls` lists them.
@@ -447,10 +442,9 @@ Run these in order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: i
 ## Not done yet
 
 - Discord's own text field. Discord's text field (`hosted::EditableText`, `SearchBar`, `TextInput`) is bound to a model
-  entity its caller owns. EditableText reads an `Entity<…>` at `+0x228` and checks its TypeId against the constant at
-  `0x130200b0`, used in 398 places, so using it needs Endcord to create that entity inside Discord through the model's
-  own `App::new` instantiation. `0x7d2e4a0` makes an `EditableTextState` from a boxed builder, and keyed state lives in
-  `0xa1bb110`. The model type itself is still to be named. Until then the fields take their keys through the message
-  hook, with no text selection or caret movement.
+  entity its caller owns. EditableText reads an `Entity<…>` at `+0x228` and checks its TypeId against a constant used
+  in hundreds of places, so using it needs Endcord to create that entity inside Discord through the model's own
+  `App::new` instantiation. The model type itself is still to be named. Until then the fields take their keys through
+  the message hook, with no text selection or caret movement.
 - A real modal. Discord's modals are views pushed onto its modal stack, which needs the same entity creation. Plugin
   settings use the panel above until then.

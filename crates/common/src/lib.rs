@@ -35,7 +35,8 @@ pub mod tab;
 pub mod update;
 
 /// Discord builds this Endcord was checked against with endcord-check before release (`scan::fingerprint`)
-pub const TESTED_BUILDS: &[&str] = &["407236a9-1e8a2000-1e866d4d"];
+pub const TESTED_BUILDS: &[&str] =
+    &["cd130163-21f0d000-21f0b8cc", "cd130163-21f0d000-21f07647", "489db426-23ca9000-23ca8379", "160c25f4dff7cc0a1971f87e", "b5402cd09db8769e8eb0cf02"];
 
 /// The product's name, as people read it
 pub const NAME: &str = "Endcord Phoenix";

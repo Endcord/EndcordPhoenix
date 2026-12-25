@@ -112,7 +112,7 @@ Planned from reading the build, then checked in a live Discord. The sidebar and 
   CustomProfile is on. It is located by the shape of the code, so new builds are mapped again rather than refused.
 - Done: each row opens its page inside Discord's settings view, laid out like Discord's own settings: a header card with
   buttons, then sections of cards with switch rows, button rows, drop-downs, text fields and notes. That covers plugins
-  and their options, update options, relaunch and safe mode. On by default on any build where its 29 builders are found
+  and their options, update options, relaunch and safe mode. On by default on any build where its 25 builders are found
   with their code unchanged. Otherwise a click opens Endcord's folder.
 - Done: `endcord-launch` checks GitHub releases before it starts Discord and installs a newer one. Pushing a tag
   publishes a release.
