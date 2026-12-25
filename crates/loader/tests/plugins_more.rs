@@ -386,17 +386,17 @@ fn translate_sends_translated_and_reads_the_last_message() {
     assert_eq!(send(&mut engine, "hello"), None, "Auto-Translate is off by default");
     set(&mut engine, "translate", "autoTranslate", json!(true));
     set(&mut engine, "translate", "sentOutput", json!("tr"));
-    host.answer_fetch("https://translate-pa.googleapis.com/v1/translate?", 200, r#"{"translation":"merhaba dünya","sourceLanguage":"en"}"#);
+    host.answer_fetch("https://translate.googleapis.com/translate_a/single?", 200, r#"[[["merhaba dünya","hello world",null,null,10]],null,"en"]"#);
     assert_eq!(send(&mut engine, "hello world").as_deref(), Some("merhaba dünya"));
     let (_, number, request) = host.fetches().last().unwrap().clone();
     assert_eq!(number, 0, "answered right away");
     let url = serde_json::from_str::<Value>(&request).unwrap()["url"].as_str().unwrap().to_owned();
-    assert!(url.contains("query.sourceLanguage=auto") && url.contains("query.targetLanguage=tr") && url.contains("query.text=hello+world"), "{url}");
+    assert!(url.contains("sl=auto") && url.contains("tl=tr") && url.contains("q=hello+world"), "{url}");
 
     // Google answering an error: sent as written, with a notification
     let (mut engine, host) = with(&["translate"]);
     set(&mut engine, "translate", "autoTranslate", json!(true));
-    host.answer_fetch("https://translate-pa.googleapis.com/", 500, "nope");
+    host.answer_fetch("https://translate.googleapis.com/", 500, "nope");
     assert_eq!(send(&mut engine, "hello"), None);
     assert!(host.toasts().iter().any(|(_, text)| text.contains("went as written")));
 
@@ -408,8 +408,8 @@ fn translate_sends_translated_and_reads_the_last_message() {
     received(&mut engine, "hola amigo");
     engine.action("translate", "last");
     let (plugin, number, request) = host.fetches().last().unwrap().clone();
-    assert!(serde_json::from_str::<Value>(&request).unwrap()["url"].as_str().unwrap().contains("query.text=hola+amigo"));
-    engine.fetched(&plugin, number, 200, r#"{"translation":"hello friend","sourceLanguage":"es"}"#, "");
+    assert!(serde_json::from_str::<Value>(&request).unwrap()["url"].as_str().unwrap().contains("q=hola+amigo"));
+    engine.fetched(&plugin, number, 200, r#"[[["hello friend","hola amigo",null,null,10]],null,"es"]"#, "");
     assert_eq!(host.copied().last().unwrap(), "hello friend");
     assert_eq!(host.toasts().last().unwrap().1, "Translated from es: hello friend");
     no_errors(&host);

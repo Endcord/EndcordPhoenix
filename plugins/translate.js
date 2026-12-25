@@ -1,16 +1,14 @@
-// Google only. DeepL and Kagi need an API key or session sent as a credential, which plugins can't send. Endcord's
-// buttons on messages and the chat bar have no place in Phoenix, so "Translate last message" is an action instead.
-
-const GOOGLE_KEY = "google-key-removed-from-history";
+// Google only, through its keyless web endpoint. DeepL and Kagi need an API key or session sent as a credential,
+// which plugins can't send. Endcord's buttons on messages and the chat bar have no place in Phoenix, so "Translate
+// last message" is an action instead.
 
 const googleUrl = (text, sourceLang, targetLang) =>
-    `https://translate-pa.googleapis.com/v1/translate?${new URLSearchParams({
-        "params.client": "gtx",
-        dataTypes: "TRANSLATION",
-        key: GOOGLE_KEY,
-        "query.sourceLanguage": sourceLang,
-        "query.targetLanguage": targetLang,
-        "query.text": text
+    `https://translate.googleapis.com/translate_a/single?${new URLSearchParams({
+        client: "gtx",
+        sl: sourceLang,
+        tl: targetLang,
+        dt: "t",
+        q: text
     })}`;
 
 const language = (value, fallback) => (/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/.test(String(value).trim()) ? String(value).trim() : fallback);
@@ -36,8 +34,10 @@ export default definePlugin({
     start(ctx) {
         const languages = kind => [language(ctx.settings[`${kind}Input`], "auto"), language(ctx.settings[`${kind}Output`], "en")];
         const read = (data, text) => {
-            if (typeof data?.translation !== "string") throw new Error(`Failed to translate "${text}"`);
-            return { sourceLanguage: data.sourceLanguage ?? "?", text: data.translation };
+            const parts = Array.isArray(data?.[0]) ? data[0] : [];
+            const translated = parts.map(part => (Array.isArray(part) && typeof part[0] === "string" ? part[0] : "")).join("");
+            if (!translated) throw new Error(`Failed to translate "${text}"`);
+            return { sourceLanguage: typeof data?.[2] === "string" ? data[2] : "?", text: translated };
         };
 
         ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages", slow: true }, request => {
