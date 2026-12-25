@@ -151,7 +151,6 @@ const PTB_102199: &[Builder] = &[
 ];
 
 #[rustfmt::skip]
-#[rustfmt::skip]
 const CANARY_102220: &[Builder] = &[
     Builder { name: "app_notify", rva: 0x17590c10, len: 1867, hash: 0xe60910bffc28ebb9, deep: 0x0, find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC C8 00 00 00 89 D5 41 89 F7") },
     Builder { name: "div", rva: 0x17622670, len: 364, hash: 0x5cda74ccc4bf9999, deep: 0x0, find: Find::Start("41 56 53 48 81 EC 18 05 00 00 48 89 FB 66 66 66 64 48 8B 04 25 00 00 00 00") },
