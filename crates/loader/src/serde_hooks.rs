@@ -199,7 +199,7 @@ fn derive_voice(index: &LazyIndex<'_, '_>) -> Option<Site> {
 /// up the JSON reader, which is called from the one that takes the bytes
 fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
-    let (xrefs, _) = index.get();
+    let (xrefs, table) = index.get();
     let thunks: Vec<Function> = xrefs
         .functions_using_string(image, "UserProfile")
         .into_iter()
@@ -235,6 +235,29 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
     }
     entries.sort();
     entries.dedup();
+    if entries.is_empty() && image.format() == Format::Pe {
+        // Phoenix 2.0 Windows names the struct in serde's error text rather than passing `"UserProfile"` to
+        // `deserialize_struct`. Follow the deserializer that loads the struct description through its from-str reader
+        // to the small entry that takes the body's bytes and length.
+        for named in table.iter().filter(|entry| image.str_text(entry).is_some_and(|text| text.starts_with("struct UserProfile with"))) {
+            for site in xrefs.references_to(named.pointer) {
+                let Some(deserializer) = image.function_containing(site).filter(|function| !function.guessed) else { continue };
+                for wrapper in
+                    xrefs.callers_of(image, deserializer.begin).into_iter().filter(|function| !function.guessed && function.end - function.begin < 0x100)
+                {
+                    for entry in
+                        xrefs.callers_of(image, wrapper.begin).into_iter().filter(|function| !function.guessed && function.end - function.begin < 0x100)
+                    {
+                        if xrefs.callers_of(image, entry.begin).len() <= 1 {
+                            entries.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+        entries.sort();
+        entries.dedup();
+    }
     if entries.is_empty() && image.format() != Format::Pe {
         // On Phoenix 2.0 Linux, `UserProfile`'s `visit_map` (which matches `"legacy_username"`) is called directly
         // from the small `from_str` wrapper, which is called from `from_slice(out, ptr, len)`.
@@ -433,38 +456,52 @@ fn derive_attachment(index: &LazyIndex<'_, '_>, message: Option<&Site>) -> Optio
 fn url_offset(image: &Image<'_>, code: &[Instruction]) -> Option<u32> {
     let sysv = image.format() != Format::Pe;
     let arg3 = if sysv { Register::RDX } else { Register::R8 };
-    let request = code.iter().take(24).find_map(|instruction| {
-        (instruction.mnemonic() == Mnemonic::Mov
+    let mut aliases = vec![arg3];
+    let mut previous: Option<(Register, u64)> = None;
+    for instruction in code.iter().take(96) {
+        if instruction.mnemonic() == Mnemonic::Mov
             && instruction.op_count() == 2
             && instruction.op0_kind() == OpKind::Register
             && instruction.op1_kind() == OpKind::Register
-            && instruction.op1_register() == arg3)
-            .then(|| instruction.op0_register())
-    })?;
-    let loads = |instruction: &Instruction, register: Register| {
-        instruction.mnemonic() == Mnemonic::Mov
+        {
+            let (destination, source) = (instruction.op0_register(), instruction.op1_register());
+            if aliases.contains(&source) && !aliases.contains(&destination) {
+                aliases.push(destination);
+            }
+            previous = None;
+            continue;
+        }
+        let load = instruction.mnemonic() == Mnemonic::Mov
+            && instruction.op_count() == 2
             && instruction.op0_kind() == OpKind::Register
-            && instruction.op0_register() == register
             && instruction.op1_kind() == OpKind::Memory
-            && instruction.memory_base() == request
-            && instruction.memory_index() == Register::None
-    };
-    let pairs: &[(Register, Register)] =
-        if sysv { &[(Register::RSI, Register::RDX), (Register::RDI, Register::RSI)] } else { &[(Register::RDX, Register::R8)] };
-    code.iter().take(64).collect::<Vec<_>>().windows(2).find_map(|pair| {
-        let (pointer, length) = (pair[0], pair[1]);
-        let at = pointer.memory_displacement64();
-        let matched = pairs.iter().any(|&(p, l)| loads(pointer, p) && loads(length, l));
-        (matched && length.memory_displacement64() == at + 8 && (8..0x400).contains(&at)).then(|| at as u32 - 8)
-    })
+            && aliases.contains(&instruction.memory_base())
+            && instruction.memory_index() == Register::None;
+        if load {
+            let register = instruction.op0_register();
+            let at = instruction.memory_displacement64();
+            if let Some((previous_register, previous_at)) = previous
+                && previous_register != register
+                && at == previous_at + 8
+                && (8..0x400).contains(&previous_at)
+            {
+                return Some(previous_at as u32 - 8);
+            }
+            previous = Some((register, at));
+        } else {
+            previous = None;
+        }
+    }
+    None
 }
 
-/// The media loader's entry, which every avatar, banner and badge icon goes through, and its URL offset. It is the one
-/// `media/src\loader.rs` function calling a small wrapper around the `"badge-icons"` function that sorts URLs by kind.
+/// The media loader's entry, which every avatar, banner and badge icon goes through, and its URL offset. On older
+/// builds it is found through the small wrapper around the `"badge-icons"` classifier. Phoenix 2.0 Windows keeps that
+/// classifier inline, so the entry is found in `media/src/loader.rs` by its four arguments and request URL fields.
 fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let image = index.image();
     let (xrefs, table) = index.get();
-    let loaders: Vec<Function> = xrefs.functions_in_file(image, table, "media/src\\loader.rs").into_iter().filter(|function| !function.guessed).collect();
+    let loaders: Vec<Function> = xrefs.functions_in_file(image, table, "media/src/loader.rs").into_iter().filter(|function| !function.guessed).collect();
     let mut found: Vec<Function> = Vec::new();
     let mut fallback: Vec<Function> = Vec::new();
     let mut classifiers = xrefs.functions_using_str(image, "badge-icons");
@@ -492,8 +529,25 @@ fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
     }
     found.sort();
     found.dedup();
-    let with_offset: Vec<(Function, u32)> =
+    let mut with_offset: Vec<(Function, u32)> =
         found.into_iter().filter_map(|loader| url_offset(image, &instructions(image, &loader)).map(|off| (loader, off))).collect();
+    if with_offset.is_empty() && image.format() == Format::Pe {
+        for loader in loaders.into_iter().filter(|loader| loader.end - loader.begin >= 0x400) {
+            let code = instructions(image, &loader);
+            let saves_flag = code.iter().take(24).any(|instruction| {
+                instruction.mnemonic() == Mnemonic::Mov
+                    && instruction.op0_kind() == OpKind::Memory
+                    && instruction.op1_kind() == OpKind::Register
+                    && matches!(instruction.op1_register(), Register::R9 | Register::R9D | Register::R9L)
+            });
+            if !saves_flag {
+                continue;
+            }
+            if let Some(offset) = url_offset(image, &code) {
+                with_offset.push((loader, offset));
+            }
+        }
+    }
     let [(loader, offset)] = with_offset[..] else { return None };
     Some(Site { begin: loader.begin, end: loader.end, offset, arg: 0 })
 }
