@@ -235,7 +235,7 @@ Phoenix and the Electron build.
 - TextReplace rules are lines of "find => replace (=> only if includes)", split by " ;; ", or Endcord's rule list as
   JSON.
 - Title sets the whole window title.
-- Translate uses Google Translate only. DeepL and Kagi want credentials in request headers, which plugins can't send.
+- Translate uses Google Translate's keyless web endpoint only, so no API key lives in the repository. DeepL and Kagi want credentials in request headers, which plugins can't send.
   Translating your messages before sending makes the send wait for the translation (up to about 3 s). "Translate last message" shows the last
   message in your channel translated, in a notification and on the clipboard.
 - VoiceJoinMessages tells you in a desktop notification, where Endcord writes a line only you see into the friend's
