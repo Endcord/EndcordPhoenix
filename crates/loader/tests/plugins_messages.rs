@@ -226,3 +226,100 @@ fn plugins_that_rewrite_text_leave_commands_links_and_emoji_alone() {
     no_errors(&host2);
     no_errors(&host3);
 }
+
+fn set(engine: &mut Engine, id: &str, key: &str, value: Value) {
+    engine.set_setting(id, key, &value.to_string()).unwrap();
+}
+
+fn event(engine: &mut Engine, name: &str, payload: Value) -> Outcome {
+    engine.gateway(name, &payload.to_string())
+}
+
+fn changed(outcome: Outcome) -> Value {
+    match outcome {
+        Outcome::Replace(json) => serde_json::from_str(&json).unwrap(),
+        other => panic!("expected a change, got {other:?}"),
+    }
+}
+
+#[test]
+fn silent_message_prefixes_the_command_text() {
+    let (mut engine, host) = with(&["silent-message"]);
+    assert_eq!(command(&mut engine, "/silent hello there").as_deref(), Some("@silent hello there"));
+    assert_eq!(command(&mut engine, "/silent @silent already quiet").as_deref(), Some("@silent already quiet"));
+    no_errors(&host);
+}
+
+#[test]
+fn sticker_blocker_strips_listed_stickers() {
+    let (mut engine, host) = with(&["sticker-blocker"]);
+    let sticker = |id: &str| json!({ "id": id, "name": format!("sticker{id}"), "format_type": 1 });
+    let message = |id: &str, stickers: Vec<Value>| {
+        json!({
+            "id": id, "channel_id": "100", "guild_id": "200", "content": "", "type": 0,
+            "author": { "id": "2", "username": "friend" }, "attachments": [], "embeds": [],
+            "sticker_items": stickers
+        })
+    };
+    assert!(matches!(event(&mut engine, "MESSAGE_CREATE", message("1", vec![sticker("10")])), Outcome::Pass));
+    set(&mut engine, "sticker-blocker", "blockedStickers", json!("10, 11"));
+
+    assert!(matches!(event(&mut engine, "MESSAGE_CREATE", message("2", vec![sticker("10")])), Outcome::Drop), "a sticker-only message goes");
+    let mixed = changed(event(&mut engine, "MESSAGE_CREATE", message("3", vec![sticker("10"), sticker("12")])));
+    assert_eq!(mixed["sticker_items"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["sticker_items"][0]["id"], "12");
+    let mut with_text = message("4", vec![sticker("11")]);
+    with_text["content"] = json!("look");
+    let kept = changed(event(&mut engine, "MESSAGE_CREATE", with_text));
+    assert_eq!(kept["sticker_items"], json!([]));
+    assert_eq!(kept["content"], "look");
+    let update = changed(event(&mut engine, "MESSAGE_UPDATE", message("5", vec![sticker("10"), sticker("13")])));
+    assert_eq!(update["sticker_items"].as_array().unwrap().len(), 1);
+    no_errors(&host);
+}
+
+#[test]
+fn client_side_block_hides_messages_replies_and_typing() {
+    let (mut engine, host) = with(&["client-side-block"]);
+    set(&mut engine, "client-side-block", "usersToBlock", json!("2, 3"));
+    let message = |id: &str, author: &str, content: &str| {
+        json!({
+            "id": id, "channel_id": "100", "guild_id": "200", "content": content, "type": 0,
+            "author": { "id": author, "username": format!("user{author}") }, "attachments": [], "embeds": []
+        })
+    };
+    assert_eq!(event(&mut engine, "MESSAGE_CREATE", message("1", "2", "hi")), Outcome::Drop);
+    assert!(matches!(event(&mut engine, "MESSAGE_CREATE", message("2", "4", "visible")), Outcome::Pass));
+
+    let update = event(&mut engine, "MESSAGE_UPDATE", message("1", "2", "edited"));
+    match update {
+        Outcome::Retype { event, payload } => {
+            assert_eq!(event, "MESSAGE_DELETE");
+            let payload: Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(payload["id"], "1");
+        }
+        other => panic!("expected a delete, got {other:?}"),
+    }
+
+    let mut reply = message("3", "4", "<@2>");
+    reply["message_reference"] = json!({ "message_id": "1", "channel_id": "100" });
+    reply["referenced_message"] = message("1", "2", "hi");
+    let cleaned = changed(event(&mut engine, "MESSAGE_CREATE", reply));
+    assert!(cleaned.get("message_reference").is_none() && cleaned.get("referenced_message").is_none());
+    assert_eq!(cleaned["content"], "<@2>");
+
+    assert_eq!(event(&mut engine, "TYPING_START", json!({ "channel_id": "100", "guild_id": "200", "user_id": "2" })), Outcome::Drop);
+    assert!(matches!(event(&mut engine, "TYPING_START", json!({ "channel_id": "100", "guild_id": "200", "user_id": "4" })), Outcome::Pass));
+
+    set(&mut engine, "client-side-block", "guildBlackList", json!("200"));
+    assert!(matches!(event(&mut engine, "MESSAGE_CREATE", message("4", "2", "back")), Outcome::Pass), "server is exempt");
+    assert!(matches!(event(&mut engine, "TYPING_START", json!({ "channel_id": "100", "guild_id": "200", "user_id": "2" })), Outcome::Pass));
+
+    set(&mut engine, "client-side-block", "guildBlackList", json!(""));
+    set(&mut engine, "client-side-block", "guildWhiteList", json!("201"));
+    assert!(matches!(event(&mut engine, "MESSAGE_CREATE", message("5", "2", "other")), Outcome::Pass), "only listed servers are filtered");
+    set(&mut engine, "client-side-block", "hideTyping", json!(false));
+    set(&mut engine, "client-side-block", "guildWhiteList", json!("200"));
+    assert!(matches!(event(&mut engine, "TYPING_START", json!({ "channel_id": "100", "guild_id": "200", "user_id": "2" })), Outcome::Pass));
+    no_errors(&host);
+}

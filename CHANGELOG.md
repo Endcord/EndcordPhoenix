@@ -18,8 +18,8 @@ What the `architecture` branch adds over `main` (420c8b8).
 
 ### Plugins and settings
 
-- Seven more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording and
-  VoiceJoinMessages.
+- Ten more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording,
+  VoiceJoinMessages, Client-Side Block, Sticker Blocker and Silent Message.
 - Native Message Logger actions and deleted-message colour on Linux, with the history kept when delivery is not
   confirmed. Elsewhere it falls back to marking deleted messages in the text.
 - Each plugin runs in its own JavaScript runtime with its own time and memory limits, storage cap and request slots,

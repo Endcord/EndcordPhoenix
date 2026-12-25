@@ -1,6 +1,6 @@
 # Plugins
 
-The 67 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
+The 70 built-in plugins are Endcord's (Electron) plugins rewritten for Phoenix and embedded in `endcord.dll`. Each
 follows the logic and settings of Endcord's version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
@@ -20,6 +20,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | none |
 | ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | none |
 | ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway, requests, net |
+| Client-Side Block | `client-side-block` | Hides messages, replies and typing from chosen users without blocking them on Discord | Chat, Privacy, Utility | gateway |
 | ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
 | CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests |
 | CustomProfile | `custom-profile` | Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too. | popular, Customization, Appearance | gateway, requests, net, users, clipboard, open |
@@ -59,10 +60,12 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customization | gateway |
 | Signature | `signature` | Adds a signature to the end of your messages | Appearance, Chat | requests |
 | SilenceUsers | `silence-users` | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | Notifications | gateway |
+| Silent Message | `silent-message` | /silent sends a message with @silent so it makes no sound or notification | Chat, Commands, Notifications | none |
 | Silent Typing | `silent-typing` | Hide that you are typing | popular, Chat, Privacy | requests |
 | SilentEdit | `silent-edit` | Hides "(edited)" on your own edited messages, for you only. Nothing is deleted or resent. | Chat, Utility | gateway |
 | SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter | Commands, Fun | none |
 | Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆ | Commands, Fun | none |
+| Sticker Blocker | `sticker-blocker` | Hides stickers by ID, as if they weren't in the message | Chat, Emotes, Utility | gateway |
 | Streamer Shield | `streamer-shield` | Hides incoming messages while you share your screen, so a DM can't show up on stream | Privacy, Utility | gateway |
 | SuspiciousLinks | `suspicious-links` | Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online. | Privacy, Chat | gateway |
 | TextReplace | `text-replace` | Replace text in your messages. Pre-made rules are in #textreplace-rules on Endcord's server. | Chat, Customization, Utility | requests |
@@ -192,6 +195,13 @@ Phoenix and the Electron build.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
+- Client-Side Block keeps the server filters, hides messages and typing from the users you list, and removes replies to
+  hidden messages. Endcord also hides blocked Discord users, voice channels with hidden users and role headers, which
+  Phoenix doesn't expose yet. It doesn't hide reactions or voice states.
+- Silent Message replaces Endcord's chat-bar toggle with `/silent words`, which sends the `@silent` prefix. There is no
+  remembered toggle between channels.
+- Sticker Blocker takes a comma-separated ID list in its settings instead of Endcord's right-click menu, and strips the
+  stickers out of the message before Discord draws it.
 - Message Logger shows deleted messages in red by default, on Linux builds where its native colour hook is found,
   or marked, or crossed out. Elsewhere red falls back to a `-# (deleted)` label so the original markdown stays intact.
   On Linux its two commands also sit in the message menu, and they wait for Discord to accept the frame before they
