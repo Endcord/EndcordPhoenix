@@ -3,7 +3,7 @@
 //! its first bytes and offsets, and checked against the exception table. A build missing one just lacks that piece.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use endcord_common::{HookStatus, Paths, write_atomic};
@@ -32,12 +32,15 @@ static LAST_CHANNEL: AtomicU64 = AtomicU64::new(0);
 // runs, so a detour always finds its own pair set.
 static MESSAGE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static CONTENT_OFFSET: AtomicU32 = AtomicU32::new(0);
+static MESSAGE_SELF_SECOND: AtomicBool = AtomicBool::new(false);
 static VOICE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SELF_MUTE_OFFSET: AtomicU32 = AtomicU32::new(0);
+static VOICE_SELF_SECOND: AtomicBool = AtomicBool::new(false);
 static PROFILE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static PROFILE_ADAPTER_VTABLE: AtomicUsize = AtomicUsize::new(0);
 static ATTACHMENT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static FILENAME_OFFSET: AtomicU32 = AtomicU32::new(0);
+static ATTACHMENT_SELF_SECOND: AtomicBool = AtomicBool::new(false);
 static MEDIA_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static URL_OFFSET: AtomicU32 = AtomicU32::new(0);
 
@@ -60,6 +63,9 @@ pub struct Site {
     pub begin: u32,
     pub end: u32,
     pub offset: u32,
+    /// Which argument holds the struct: 0 is the first, 1 the second (a hidden result pointer comes first on newer builds)
+    #[serde(default)]
+    pub arg: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +91,10 @@ fn text_starts(image: &Image<'_>, rva: u32, prefix: &str) -> bool {
 /// Win64 passes `(ser, key_ptr, key_len, &field)` in `(rcx, rdx, r8d, r9)`.
 /// SysV x86-64 passes them in `(rdi, rsi, edx, rcx)`.
 fn field_offset(image: &Image<'_>, code: &[Instruction], key: &str) -> Option<u32> {
+    field_offset_base(image, code, key).map(|(offset, _)| offset)
+}
+
+fn field_offset_base(image: &Image<'_>, code: &[Instruction], key: &str) -> Option<(u32, Register)> {
     let sysv = image.format() != Format::Pe;
     let (key_reg, len_reg, field_reg) = if sysv { (Register::RSI, Register::EDX, Register::RCX) } else { (Register::RDX, Register::R8D, Register::R9) };
     (0..code.len()).find_map(|at| {
@@ -107,11 +117,39 @@ fn field_offset(image: &Image<'_>, code: &[Instruction], key: &str) -> Option<u3
                 && instruction.op0_register() == field_reg
                 && instruction.memory_index() == Register::None
                 && instruction.memory_base() != Register::RIP)
-                .then(|| instruction.memory_displacement64() as u32)
-                .filter(|&offset| offset < 0x1000)
+                .then(|| (instruction.memory_displacement64() as u32, instruction.memory_base()))
+                .filter(|&(offset, _)| offset < 0x1000)
         };
         code[at.saturating_sub(4)..at].iter().rev().find_map(field_lea).or_else(|| code[at + 1..code.len().min(at + 5)].iter().find_map(field_lea))
     })
+}
+
+/// Which of the first two integer arguments a field's base register came from.
+fn argument_slot(format: Format, code: &[Instruction], base: Register) -> Option<u8> {
+    let args: &[Register] = if format == Format::Pe {
+        &[Register::RCX, Register::RDX, Register::R8, Register::R9]
+    } else {
+        &[Register::RDI, Register::RSI, Register::RDX, Register::RCX, Register::R8, Register::R9]
+    };
+    let mut origins: Vec<(Register, u8)> = args.iter().enumerate().map(|(index, &reg)| (reg, index as u8)).collect();
+    for instruction in code {
+        if matches!(instruction.mnemonic(), Mnemonic::Call | Mnemonic::Ret | Mnemonic::Jmp) {
+            break;
+        }
+        if instruction.mnemonic() == Mnemonic::Mov
+            && instruction.op_count() == 2
+            && instruction.op0_kind() == OpKind::Register
+            && instruction.op1_kind() == OpKind::Register
+        {
+            let (dst, src) = (instruction.op0_register(), instruction.op1_register());
+            let slot = origins.iter().find(|(reg, _)| *reg == src).map(|&(_, slot)| slot);
+            origins.retain(|(reg, _)| *reg != dst);
+            if let Some(slot) = slot {
+                origins.push((dst, slot));
+            }
+        }
+    }
+    origins.iter().find(|(reg, _)| *reg == base).map(|&(_, slot)| slot)
 }
 
 /// The create-message body's serializer (the one function that writes `enforce_nonce`) and its `content` offset
@@ -122,8 +160,10 @@ fn derive_message(index: &LazyIndex<'_, '_>) -> Option<Site> {
     if function.guessed {
         return None;
     }
-    let offset = field_offset(image, &instructions(image, &function), "content")?;
-    Some(Site { begin: function.begin, end: function.end, offset })
+    let code = instructions(image, &function);
+    let (offset, base) = field_offset_base(image, &code, "content")?;
+    let arg = argument_slot(image.format(), &code, base)?;
+    (arg < 2).then_some(Site { begin: function.begin, end: function.end, offset, arg })
 }
 
 /// The gateway's `VoiceStateUpdate` (op 4) serializer and its `self_mute` offset
@@ -137,7 +177,7 @@ fn derive_voice(index: &LazyIndex<'_, '_>) -> Option<Site> {
         // four adjacent voice-state fields (`guild_id`, `channel_id`, `self_mute`, `self_deaf`).
         named = xrefs.functions_using_str(image, "self_mute");
     }
-    let found: Vec<(Function, u32)> = named
+    let found: Vec<(Function, u32, u8)> = named
         .into_iter()
         .filter(|function| !function.guessed && (!used_fallback || function.end - function.begin < 0x400))
         .filter_map(|function| {
@@ -145,13 +185,14 @@ fn derive_voice(index: &LazyIndex<'_, '_>) -> Option<Site> {
             if used_fallback {
                 field_offset(image, &code, "channel_id")?;
             }
-            let mute = field_offset(image, &code, "self_mute")?;
+            let (mute, base) = field_offset_base(image, &code, "self_mute")?;
             let deaf = field_offset(image, &code, "self_deaf")?;
-            (deaf == mute + 1).then_some((function, mute))
+            let arg = argument_slot(image.format(), &code, base)?;
+            (deaf == mute + 1 && arg < 2).then_some((function, mute, arg))
         })
         .collect();
-    let [(function, offset)] = found[..] else { return None };
-    Some(Site { begin: function.begin, end: function.end, offset })
+    let [(function, offset, arg)] = found[..] else { return None };
+    Some(Site { begin: function.begin, end: function.end, offset, arg })
 }
 
 /// The function that parses a profile's body: `deserialize_struct("UserProfile", …)` is called from a wrapper that sets
@@ -237,7 +278,7 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
         entries.dedup();
     }
     if let [entry] = entries[..] {
-        return Some(Site { begin: entry.begin, end: entry.end, offset: 0 });
+        return Some(Site { begin: entry.begin, end: entry.end, offset: 0, arg: 0 });
     }
     if !entries.is_empty() || image.format() != Format::Elf {
         return None;
@@ -251,7 +292,39 @@ fn measured_profile_adapter(image: &Image<'_>) -> Option<Site> {
     if image.format() != Format::Elf {
         return None;
     }
-    profile_adapter_102203(image).or_else(|| profile_adapter_102219(image))
+    profile_adapter_102220(image).or_else(|| profile_adapter_102203(image)).or_else(|| profile_adapter_102219(image))
+}
+
+fn profile_adapter_102220(image: &Image<'_>) -> Option<Site> {
+    let witnesses = [
+        (0x19f62812, 22, 0x43da005eff6ac155),
+        (0x19d82358, 185, 0xaba4d5d8de2b1c89),
+        (0x1a0733ff, 243, 0xb19235ef02a956f5),
+        (0x1a091ff8, 347, 0x978489f550fb3d67),
+        (0x1a049c97, 178, 0x6f3fe20bbd3f45e3),
+        (0x1a0528b8, 212, 0x8749900a5d56a4d6),
+        (0x1baecbe0, 218, 0xc42cf3e1cf294a1a),
+        (0x1b799878, 6847, 0xcb50771691d90be4),
+    ];
+    let valid = witnesses.into_iter().all(|(begin, len, hash)| {
+        let Some(function) = crate::shape::extent(image, begin) else { return false };
+        function.end - function.begin == len && crate::shape::body(image, function).is_some_and(|body| crate::shape::hash(&body) == hash)
+    });
+    let visitor = image.pointer(0x1c428260);
+    let adapter = image.pointer(0x1c420f00);
+    let matches_pointer =
+        |actual: Option<u64>, expected: u64| actual.is_some_and(|address| address == expected || address.checked_sub(image.image_base) == Some(expected));
+    if valid
+        && matches_pointer(visitor, 0x1a0733ff)
+        && matches_pointer(adapter, 0x19f62812)
+        && matches_pointer(image.pointer(0x1c97dac0), 0x1baecbe0)
+        && matches_pointer(image.pointer(0x1c9755b0), 0x19d82358)
+        && matches_pointer(image.pointer(0x1c6b37d0), 0x1a049c97)
+        && matches_pointer(image.pointer(0x1c6943e0), 0x1a0528b8)
+    {
+        return Some(Site { begin: 0x19f62812, end: 0x19f62828, offset: 0x1c428248, arg: 0 });
+    }
+    None
 }
 
 fn profile_adapter_102203(image: &Image<'_>) -> Option<Site> {
@@ -281,7 +354,7 @@ fn profile_adapter_102203(image: &Image<'_>) -> Option<Site> {
         && matches_pointer(image.pointer(0x1c0dcbb0), 0x19a96ea7)
         && matches_pointer(image.pointer(0x1c0be4e8), 0x19a9fad6)
     {
-        return Some(Site { begin: 0x199aea52, end: 0x199aea68, offset: 0x1be53890 });
+        return Some(Site { begin: 0x199aea52, end: 0x199aea68, offset: 0x1be53890, arg: 0 });
     }
     None
 }
@@ -313,58 +386,48 @@ fn profile_adapter_102219(image: &Image<'_>) -> Option<Site> {
         && matches_pointer(image.pointer(0x1c4d7758), 0x19e60127)
         && matches_pointer(image.pointer(0x1c4b8ea0), 0x19e68d48)
     {
-        return Some(Site { begin: 0x19d787c2, end: 0x19d787d8, offset: 0x1c24d188 });
+        return Some(Site { begin: 0x19d787c2, end: 0x19d787d8, offset: 0x1c24d188, arg: 0 });
     }
     None
 }
 
 /// A message attachment's serializer, and where its `filename` is: the one function that writes `filename`,
 /// `uploaded_filename` (the String right after it) and `is_spoiler`
-fn derive_attachment(index: &LazyIndex<'_, '_>) -> Option<Site> {
+fn derive_attachment(index: &LazyIndex<'_, '_>, message: Option<&Site>) -> Option<Site> {
     let image = index.image();
     let (xrefs, _) = index.get();
-    let arg1 = if image.format() != Format::Pe { Register::RDI } else { Register::RCX };
-    let mut found: Vec<(Function, u32)> = xrefs
+    let mut found: Vec<(Function, u32, u8)> = xrefs
         .functions_using_str(image, "uploaded_filename")
         .into_iter()
         .filter(|function| !function.guessed)
         .filter_map(|function| {
             let code = instructions(image, &function);
-            let filename = field_offset(image, &code, "filename")?;
+            let (filename, base) = field_offset_base(image, &code, "filename")?;
             let uploaded = field_offset(image, &code, "uploaded_filename")?;
-            field_offset(image, &code, "is_spoiler")?;
-            (uploaded == filename + 24).then_some((function, filename))
+            field_offset_base(image, &code, "is_spoiler")?;
+            let arg = argument_slot(image.format(), &code, base)?;
+            (uploaded == filename + 24 && arg < 2).then_some((function, filename, arg))
         })
         .collect();
-    if found.len() > 1 {
-        // When both a JSON-text serializer `(&self, ser)` and a `serde_json::Value` serializer `(out, &self)` exist,
-        // keep the one that writes `"{"` (taking `&self` in arg1, matching `attachment_detour`)
-        found.retain(|(function, _)| {
-            let code = instructions(image, function);
-            let self_reg = code
-                .iter()
-                .take(12)
-                .find_map(|inst| {
-                    (inst.mnemonic() == Mnemonic::Mov
-                        && inst.op_count() == 2
-                        && inst.op0_kind() == OpKind::Register
-                        && inst.op1_kind() == OpKind::Register
-                        && inst.op1_register() == arg1)
-                        .then(|| inst.op0_register())
-                })
-                .unwrap_or(arg1);
-            code.iter().any(|inst| {
-                inst.code() == Code::Lea_r64_m
-                    && inst.memory_base() == self_reg
-                    && inst.memory_index() == Register::None
-                    && inst.memory_displacement64() == 0x28
-            })
-        });
+    if found.len() > 1
+        && let Some(message) = message
+    {
+        // The serializer the message uses is compiled right before CreateMessage's own.
+        let adjacent: Vec<_> = found.iter().copied().filter(|(function, ..)| function.end == message.begin).collect();
+        if !adjacent.is_empty() {
+            found = adjacent;
+        }
     }
-    let [(function, offset)] = found[..] else { return None };
-    Some(Site { begin: function.begin, end: function.end, offset })
+    if found.len() > 1 {
+        // Older builds have a text serializer (&self first) beside a serde_json::Value one (out first).
+        let text_style: Vec<_> = found.iter().copied().filter(|(_, _, arg)| *arg == 0).collect();
+        if text_style.len() == 1 {
+            found = text_style;
+        }
+    }
+    let [(function, offset, arg)] = found[..] else { return None };
+    Some(Site { begin: function.begin, end: function.end, offset, arg })
 }
-
 /// The media loader copies the request from arg3 (`r8` on Win64, `rdx` on SysV) to a register first, then reads its
 /// URL as `(ptr, len)` at `X` and `X + 8`, so the `String` is at `X - 8`.
 fn url_offset(image: &Image<'_>, code: &[Instruction]) -> Option<u32> {
@@ -432,16 +495,17 @@ fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let with_offset: Vec<(Function, u32)> =
         found.into_iter().filter_map(|loader| url_offset(image, &instructions(image, &loader)).map(|off| (loader, off))).collect();
     let [(loader, offset)] = with_offset[..] else { return None };
-    Some(Site { begin: loader.begin, end: loader.end, offset })
+    Some(Site { begin: loader.begin, end: loader.end, offset, arg: 0 })
 }
 
 /// Every site this build has
 pub fn derive(index: &LazyIndex<'_, '_>) -> Sites {
+    let message = derive_message(index);
     Sites {
-        message: derive_message(index),
+        message,
         voice: derive_voice(index),
         profile: derive_profile(index),
-        attachment: derive_attachment(index),
+        attachment: derive_attachment(index, message.as_ref()),
         media: derive_media(index),
     }
 }
@@ -469,14 +533,14 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites 
     let image = index.image();
     let cache = paths.cache().join(format!("serde-{fingerprint}.json"));
     if let Some(cached) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<Cached>(&bytes).ok())
-        && cached.version == 1
+        && cached.version == 2
         && heads(image, &cached.sites) == cached.heads
         && cached.sites.profile.is_none_or(|site| site.offset == 0 || measured_profile_adapter(image) == Some(site))
     {
         return cached.sites;
     }
     let sites = derive(index);
-    if let Ok(json) = serde_json::to_vec(&Cached { version: 1, heads: heads(image, &sites), sites: sites.clone() }) {
+    if let Ok(json) = serde_json::to_vec(&Cached { version: 2, heads: heads(image, &sites), sites: sites.clone() }) {
         _ = write_atomic(&cache, &json);
     }
     sites
@@ -522,6 +586,15 @@ pub unsafe fn install_at(
     } else {
         profile_detour as *const () as usize
     };
+    if let Some(site) = sites.message {
+        MESSAGE_SELF_SECOND.store(site.arg == 1, Ordering::Relaxed);
+    }
+    if let Some(site) = sites.voice {
+        VOICE_SELF_SECOND.store(site.arg == 1, Ordering::Relaxed);
+    }
+    if let Some(site) = sites.attachment {
+        ATTACHMENT_SELF_SECOND.store(site.arg == 1, Ordering::Relaxed);
+    }
     let plan: [Plan<'_>; 5] = [
         ("client.send_message", Feature::Messages, sites.message, message_detour as *const () as usize, &MESSAGE_ORIGINAL, Some(&CONTENT_OFFSET)),
         ("gateway.voice_state", Feature::Voice, sites.voice, voice_detour as *const () as usize, &VOICE_ORIGINAL, Some(&SELF_MUTE_OFFSET)),
@@ -646,28 +719,30 @@ fn rewrite_content(original: &str) -> Option<String> {
 
 /// Detour for the create-message body's serializer `(body, serializer)`. The new text is lent to the body for this call
 /// and Discord's put back, so its allocation is never touched.
-unsafe extern "C-unwind" fn message_detour(body: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+unsafe extern "C-unwind" fn message_detour(first: usize, second: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let _scope = guard::enter(Feature::Messages);
     // SAFETY: MESSAGE_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(MESSAGE_ORIGINAL.load(Ordering::Relaxed)) };
+    let body = if MESSAGE_SELF_SECOND.load(Ordering::Relaxed) { second } else { first };
     let field = body + CONTENT_OFFSET.load(Ordering::Relaxed) as usize;
     // SAFETY: `body` is the serializer's argument, held by Discord on this thread for the whole call.
     let replacement = std::panic::catch_unwind(|| unsafe { read_string(field) }.and_then(rewrite_content)).ok().flatten();
     let Some(text) = replacement else {
         // SAFETY: the original, with the arguments it came with.
-        return guard::discord(|| unsafe { original(body, serializer, a, b, c, d) });
+        return guard::discord(|| unsafe { original(first, second, a, b, c, d) });
     };
     // SAFETY: read_string just read this String, which `body` holds until the call returns.
     let _lent = unsafe { Lent::new(field, &text) };
     // SAFETY: the original, with the content pointing at `text` until `_lent` drops.
-    guard::discord(|| unsafe { original(body, serializer, a, b, c, d) })
+    guard::discord(|| unsafe { original(first, second, a, b, c, d) })
 }
 
 /// Detour for `VoiceStateUpdate`'s serializer `(out, state)`. A changed `self_mute` applies to this call only.
-unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+unsafe extern "C-unwind" fn voice_detour(first: usize, second: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let _scope = guard::enter(Feature::Voice);
     // SAFETY: VOICE_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(VOICE_ORIGINAL.load(Ordering::Relaxed)) };
+    let state = if VOICE_SELF_SECOND.load(Ordering::Relaxed) { second } else { first };
     let mute_at = state + SELF_MUTE_OFFSET.load(Ordering::Relaxed) as usize;
     let wanted = std::panic::catch_unwind(|| {
         // SAFETY: reads the three flags of the state Discord passed, only once `readable` vouches for them.
@@ -693,13 +768,13 @@ unsafe extern "C-unwind" fn voice_detour(out: usize, state: usize, a: usize, b: 
     .flatten();
     let Some((was, now)) = wanted else {
         // SAFETY: the original, with the arguments it came with.
-        return guard::discord(|| unsafe { original(out, state, a, b, c, d) });
+        return guard::discord(|| unsafe { original(first, second, a, b, c, d) });
     };
     // SAFETY: the byte was just read from the state Discord holds on this thread for the call, so it is live and writable.
     // It gets its value back before returning.
     unsafe {
         std::ptr::write(mute_at as *mut u8, now);
-        let result = guard::discord(|| original(out, state, a, b, c, d));
+        let result = guard::discord(|| original(first, second, a, b, c, d));
         std::ptr::write(mute_at as *mut u8, was);
         result
     }
@@ -811,10 +886,11 @@ fn rename_attachment(filename: &str, uploaded: Option<&str>) -> Option<String> {
 }
 
 /// Detour for an attachment's serializer `(attachment, serializer)`. The new name is lent for this call.
-unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+unsafe extern "C-unwind" fn attachment_detour(first: usize, second: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
     let _scope = guard::enter(Feature::Messages);
     // SAFETY: ATTACHMENT_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(ATTACHMENT_ORIGINAL.load(Ordering::Relaxed)) };
+    let attachment = if ATTACHMENT_SELF_SECOND.load(Ordering::Relaxed) { second } else { first };
     let field = attachment + FILENAME_OFFSET.load(Ordering::Relaxed) as usize;
     let replacement = std::panic::catch_unwind(|| {
         // SAFETY: `filename` and, 24 bytes on as derive_attachment checked, `uploaded_filename`, both in the attachment
@@ -826,12 +902,12 @@ unsafe extern "C-unwind" fn attachment_detour(attachment: usize, serializer: usi
     .flatten();
     let Some(name) = replacement else {
         // SAFETY: the original, with the arguments it came with.
-        return guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) });
+        return guard::discord(|| unsafe { original(first, second, a, b, c, d) });
     };
     // SAFETY: read_string just read this String, which `attachment` holds until the call returns.
     let _lent = unsafe { Lent::new(field, &name) };
     // SAFETY: the original, with the filename pointing at `name` until `_lent` drops.
-    guard::discord(|| unsafe { original(attachment, serializer, a, b, c, d) })
+    guard::discord(|| unsafe { original(first, second, a, b, c, d) })
 }
 
 /// Detour for the media loader's entry `(out, loader, request, flag)`. Swaps in a plugin's picture URL before the loader
@@ -881,6 +957,7 @@ mod profile_adapter_tests {
         let image = Image::parse(&bytes, Layout::File).unwrap();
         assert!(measured_profile_adapter(&image).is_some());
         let visitor_rva = match measured_profile_adapter(&image).unwrap().begin {
+            0x19f62812 => 0x1b799878,
             0x199aea52 => 0x1b1b7ee5,
             0x19d787c2 => 0x1b5aad18,
             _ => panic!("unknown profile adapter"),
@@ -891,5 +968,26 @@ mod profile_adapter_tests {
         bytes[offset] ^= 1;
         let changed = Image::parse(&bytes, Layout::File).unwrap();
         assert!(measured_profile_adapter(&changed).is_none());
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    fn decode(bytes: &[u8]) -> Vec<Instruction> {
+        Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE).iter().collect()
+    }
+
+    #[test]
+    fn the_struct_argument_follows_a_register_copy() {
+        // mov rbx, rdi; mov r14, rsi
+        let sysv = decode(&[0x48, 0x89, 0xFB, 0x49, 0x89, 0xF6]);
+        assert_eq!(argument_slot(Format::Elf, &sysv, Register::RBX), Some(0));
+        assert_eq!(argument_slot(Format::Elf, &sysv, Register::R14), Some(1));
+        // mov rbx, rcx; mov rsi, rdx
+        let win = decode(&[0x48, 0x89, 0xCB, 0x48, 0x89, 0xD6]);
+        assert_eq!(argument_slot(Format::Pe, &win, Register::RBX), Some(0));
+        assert_eq!(argument_slot(Format::Pe, &win, Register::RSI), Some(1));
     }
 }
