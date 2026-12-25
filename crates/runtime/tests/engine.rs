@@ -87,9 +87,9 @@ fn storage_has_a_ceiling() {
     running(
         &mut engine,
         "p",
-        r#"try { ctx.storage.set("big", "x".repeat(5 << 20)); } catch (error) { ctx.ui.toast(String(error.message)); } ctx.storage.set("small", 1);"#,
+        r#"try { ctx.storage.set("big", "x".repeat(16 << 20)); } catch (error) { ctx.ui.toast(String(error.message)); } ctx.storage.set("small", 1);"#,
     );
-    assert!(host.toasts().last().unwrap().1.contains("at most 4 MB"), "{:?}", host.toasts());
+    assert!(host.toasts().last().unwrap().1.contains("at most 16 MB"), "{:?}", host.toasts());
     assert!(host.stored("p", Area::Data).is_none_or(|json| json.len() < 1 << 20), "the big value never reached the disk");
 }
 

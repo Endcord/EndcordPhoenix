@@ -149,7 +149,8 @@
                     const data = store();
                     const had = Object.hasOwn(data, key);
                     const before = data[key];
-                    data[key] = JSON.parse(JSON.stringify(value) ?? "null");
+                    // Primitives need no copy, and large strings stay fast
+                    data[key] = value === null || typeof value !== "object" ? value : JSON.parse(JSON.stringify(value) ?? "null");
                     try {
                         save();
                     } catch (error) {
@@ -322,11 +323,9 @@
                     const overrides = running("ui.overrideUser").overrides;
                     const handle = native.override(String(user), JSON.stringify(fields ?? {}));
                     if (!handle) return () => {};
-                    overrides.push(handle);
+                    overrides.add(handle);
                     return () => {
-                        const at = overrides.indexOf(handle);
-                        if (at < 0) return;
-                        overrides.splice(at, 1);
+                        if (!overrides.delete(handle)) return;
                         native.unoverride(handle);
                     };
                 },
@@ -424,7 +423,7 @@
             });
         },
         start(id) {
-            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), menus: [], overrides: [], keys: [] };
+            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), menus: [], overrides: new Set(), keys: [] };
             definition.start(context(id));
         },
         stop() {
@@ -433,7 +432,10 @@
         // Runs after stop() as a separate call, since a call that runs out of time skips its finally
         release() {
             for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
-            for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
+            if (hooks?.overrides) {
+                for (const handle of hooks.overrides) native.unoverride(handle);
+                hooks.overrides.clear();
+            }
             for (const key of hooks?.keys.splice(0) ?? []) native.blockKey(key, false);
             for (const key of hooks?.menus.splice(0) ?? []) native.unmenuItem(key);
             if (hooks?.images) native.unimage();

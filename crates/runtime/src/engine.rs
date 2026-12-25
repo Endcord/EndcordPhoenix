@@ -110,7 +110,7 @@ pub struct PluginInfo {
 }
 
 /// The most a plugin's storage or settings file may hold, so a runaway plugin can't fill the disk
-const MAX_STORED: usize = 4 << 20;
+const MAX_STORED: usize = 16 << 20;
 
 /// This Endcord, which the runtime ships with
 pub const ENDCORD_VERSION: &str = env!("CARGO_PKG_VERSION");
