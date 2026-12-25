@@ -101,7 +101,7 @@ fn outgoing_text_plugins_change_what_is_sent() {
 #[test]
 fn secret_guard_holds_a_secret_back_once() {
     let (mut engine, host) = with(&["secret-guard"]);
-    let token = "here fake-token-removed-from-history";
+    let token = concat!("here MTA5ODc2NTQzMjEwOTg3NjU0", ".", "GhIjKl", ".", "abcdefghijklmnopqrstuvwxyz0123456789AB");
     assert_eq!(send(&mut engine, "5", token).as_deref(), Some(""), "nothing goes out");
     assert!(host.toasts().iter().any(|(_, text)| text.contains("a Discord token")));
     assert_eq!(send(&mut engine, "5", token), None, "sent again, it goes");
