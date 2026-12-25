@@ -116,6 +116,12 @@ pub trait Host: Send + Sync + 'static {
     fn block_key(&self, _plugin: &str, _key: &str, _on: bool) -> bool {
         false
     }
+    /// Adds an item to the client's message context menu. False when the client has no menu to add it to.
+    fn message_menu_item(&self, _plugin: &str, _key: &str, _label: &str) -> bool {
+        false
+    }
+    fn unmessage_menu_item(&self, _plugin: &str, _key: &str) {}
+
     /// Marks a deleted message for the built-in Message Logger. False when the client cannot tint it.
     fn mark_deleted(&self, _id: &str, _on: bool) -> bool {
         false

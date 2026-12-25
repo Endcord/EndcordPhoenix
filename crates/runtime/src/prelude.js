@@ -55,6 +55,7 @@
     let titled = false;
     // net.fetch promises waiting for their answer, by number
     const fetching = new Map();
+    let nextMenu = 0;
 
     const valid = (setting, value) => {
         switch (setting.type) {
@@ -332,6 +333,22 @@
                         if (actions.get(String(key)) === handler) actions.delete(String(key));
                     };
                 },
+                messageMenu: (label, handler) => {
+                    const hooked = running("ui.messageMenu");
+                    if (typeof handler !== "function") throw new TypeError("ui.messageMenu needs a handler");
+                    const text = String(label ?? "").trim();
+                    if (!text) throw new TypeError("ui.messageMenu needs a label");
+                    const key = `menu:${nextMenu++}`;
+                    if (!native.menuItem(key, text)) return () => {};
+                    hooked.actions.set(key, handler);
+                    hooked.menus.push(key);
+                    return () => {
+                        if (!hooks || !hooks.menus.includes(key)) return;
+                        hooks.menus = hooks.menus.filter(other => other !== key);
+                        if (hooks.actions.get(key) === handler) hooks.actions.delete(key);
+                        native.unmenuItem(key);
+                    };
+                },
                 pet: spec => {
                     const pets = running("ui.pet").pets;
                     const id = native.pet(JSON.stringify(spec));
@@ -403,7 +420,7 @@
             });
         },
         start(id) {
-            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), overrides: [], keys: [] };
+            hooks = { intercept: new Map(), on: new Map(), request: [], response: [], commands: new Map(), settings: [], timers: new Map(), pets: [], actions: new Map(), menus: [], overrides: [], keys: [] };
             definition.start(context(id));
         },
         stop() {
@@ -414,6 +431,7 @@
             for (const pet of hooks?.pets.splice(0) ?? []) native.unpet(pet);
             for (const handle of hooks?.overrides.splice(0) ?? []) native.unoverride(handle);
             for (const key of hooks?.keys.splice(0) ?? []) native.blockKey(key, false);
+            for (const key of hooks?.menus.splice(0) ?? []) native.unmenuItem(key);
             if (hooks?.images) native.unimage();
             if (titled) native.title("");
             titled = false;

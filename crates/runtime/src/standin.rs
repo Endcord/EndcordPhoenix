@@ -36,6 +36,7 @@ struct State {
     sounds: Vec<String>,
     current_channel: Option<String>,
     deleted_marks: Option<Vec<String>>,
+    menu_items: Vec<(String, String, String)>,
     local_message_changes: Vec<(bool, String)>,
     defer_local_messages: bool,
     fail_reads: bool,
@@ -73,6 +74,11 @@ impl StandIn {
 
     pub fn deleted_marks(&self) -> Vec<String> {
         self.state().deleted_marks.clone().unwrap_or_default()
+    }
+
+    /// Message menu items registered: (plugin, key, label)
+    pub fn menu_items(&self) -> Vec<(String, String, String)> {
+        self.state().menu_items.clone()
     }
 
     pub fn fail_reads(&self, fail: bool) {
@@ -300,6 +306,17 @@ impl Host for StandIn {
 
     fn unimage(&self, plugin: &str) {
         self.state().images.retain(|(owner, ..)| owner != plugin);
+    }
+
+    fn message_menu_item(&self, plugin: &str, key: &str, label: &str) -> bool {
+        let mut state = self.state();
+        state.menu_items.retain(|(owner, item, _)| !(owner == plugin && item == key));
+        state.menu_items.push((plugin.to_owned(), key.to_owned(), label.to_owned()));
+        true
+    }
+
+    fn unmessage_menu_item(&self, plugin: &str, key: &str) {
+        self.state().menu_items.retain(|(owner, item, _)| !(owner == plugin && item == key));
     }
 
     fn mark_deleted(&self, id: &str, on: bool) -> bool {

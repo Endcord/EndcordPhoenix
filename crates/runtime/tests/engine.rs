@@ -839,3 +839,25 @@ fn unreadable_settings_do_not_get_replaced_by_defaults() {
     host.fail_reads(false);
     assert_eq!(host.stored("notes", Area::Settings).as_deref(), Some(r#"{"title":"Saved"}"#));
 }
+
+#[test]
+fn message_menu_items_belong_to_the_plugin_while_it_runs() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "menu",
+        r#"
+        const remove = ctx.ui.messageMenu("Copy ID", message => ctx.ui.copy(message.id));
+        ctx.ui.messageMenu("Wrong channel", message => ctx.ui.copy(message.channelId));
+        ctx.gateway.on("PING", () => remove());
+    "#,
+    );
+    assert_eq!(host.menu_items(), [("menu".into(), "menu:0".into(), "Copy ID".into()), ("menu".into(), "menu:1".into(), "Wrong channel".into())]);
+    assert_eq!(engine.action_data("menu", "menu:0", r#"{"id":"42","channelId":"7"}"#), None);
+    assert_eq!(engine.action_data("menu", "menu:1", r#"{"id":"42","channelId":"7"}"#), None);
+    assert_eq!(host.copied(), ["42", "7"]);
+    engine.gateway("PING", "{}");
+    assert_eq!(host.menu_items(), [("menu".into(), "menu:1".into(), "Wrong channel".into())], "the disposer takes one away");
+    engine.stop("menu").unwrap();
+    assert!(host.menu_items().is_empty(), "the rest go when the plugin stops");
+}

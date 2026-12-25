@@ -1039,6 +1039,18 @@ impl Engine {
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| if live { host.block_key(&plugin, &key, on) } else { false })?)?;
 
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set("menuItem", Function::new(ctx.clone(), move |key: String, label: String| live && host.message_menu_item(&plugin, &key, &label))?)?;
+        let (host, plugin) = (self.host.clone(), id.to_owned());
+        native.set(
+            "unmenuItem",
+            Function::new(ctx.clone(), move |key: String| {
+                if live {
+                    host.unmessage_menu_item(&plugin, &key);
+                }
+            })?,
+        )?;
+
         if id == "message-logger" {
             let host = self.host.clone();
             native.set(

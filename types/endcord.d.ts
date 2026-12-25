@@ -313,6 +313,11 @@ export interface Ui {
     pet(spec: PixelPet | OnekoPet): Dispose;
     /** Needs `clipboard`. Puts text on the clipboard */
     copy(text: string): void;
+    /**
+     * Adds an item to the message context menu on Linux builds where Endcord's menu hook is found. Elsewhere it returns a
+     * disposer that does nothing, so nothing shows up there yet.
+     */
+    messageMenu(label: string, handler: (message: { id: string; channelId: string }) => void): Dispose;
     /** Needs `open`. Opens an https link or an app's own link, never a file, script or shell location */
     open(url: string): void;
     /** Needs `net`. Plays the sound at an https address, volume 0 to 100 */
