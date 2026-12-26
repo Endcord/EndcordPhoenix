@@ -211,8 +211,8 @@ Phoenix and the Electron build.
   remembered toggle between channels.
 - Sticker Blocker takes a comma-separated ID list in its settings instead of Endcord's right-click menu, and strips the
   stickers out of the message before Discord draws it.
-- Message Logger shows deleted messages in red by default, on Linux builds where its native colour hook is found,
-  or marked, or crossed out. Elsewhere red falls back to a `-# (deleted)` label so the original markdown stays intact.
+- Message Logger shows deleted messages in red by default, on Windows and Linux builds where its native colour hook is
+  found, or marked, or crossed out. Elsewhere red falls back to a `-# (deleted)` label so the original markdown stays intact.
   Its two commands sit in the message menu on Windows and Linux, and they wait for Discord to accept the frame before
   they touch the saved history. Your own messages are logged too. A message you delete comes back as a message, because
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small

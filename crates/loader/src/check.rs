@@ -143,7 +143,16 @@ pub fn extra(image: &Image<'_>) -> Vec<Check> {
         })];
     }
     if image.format() == endcord_sigscan::Format::Pe && image.arch() == endcord_sigscan::Arch::X86_64 {
-        return vec![timed("message menu actions", "Message Logger's native context actions and plugin rows", || crate::message_history_win::check(image))];
+        return vec![timed("message history actions", "Message Logger's native context actions, plugin rows and deleted color", || {
+            let menu = crate::message_history_win::check(image);
+            let tint = crate::message_tint::check(image);
+            match (menu, tint) {
+                (Ok(menu), Ok(())) => Ok(format!("{menu}; deleted color verified")),
+                (Err(menu), Err(tint)) => Err(format!("menu: {menu}; deleted color: {tint}")),
+                (Err(menu), _) => Err(format!("menu: {menu}")),
+                (_, Err(tint)) => Err(format!("deleted color: {tint}")),
+            }
+        })];
     }
     let _ = image;
     Vec::new()

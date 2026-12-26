@@ -47,6 +47,22 @@ const BUILDERS: &[Builder] = &[
         find: Find::Start("55 41 57 41 56 41 55 41 54 53 48 81 EC 38 0B 00 00 44 89 8C 24 04 02 00 00"),
         ..MEASURED
     },
+    // Windows Stable 2.0.102170 and PTB 2.0.102154. Win64 keeps the message id at +0x1f8 and the color at +0x170.
+    Builder {
+        rva: 0x07f7c7cd,
+        len: 16724,
+        hash: 0xf2fb6c24c5ec443f,
+        find: Find::Start("55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 78 0B 00 00 48 8D AC 24 80 00 00 00"),
+        ..MEASURED
+    },
+    // Windows Canary 2.0.102221
+    Builder {
+        rva: 0x08891091,
+        len: 16985,
+        hash: 0xc80b7056bb8d0b11,
+        find: Find::Start("55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 88 0C 00 00 48 8D AC 24 80 00 00 00"),
+        ..MEASURED
+    },
 ];
 
 type Draw = unsafe extern "C-unwind" fn(*const u8, *mut u8, usize, usize, usize, usize, usize, usize) -> usize;
@@ -131,7 +147,7 @@ pub(crate) unsafe fn install(image: &Image<'_>, base: usize, log: &Log, hooks: &
         // SAFETY: the executable isn't running yet, and holds() verified the complete body and its bounds.
         let code =
             unsafe { crate::live_code(image, Some(base), builder.rva, builder.rva + builder.len as u32) }.ok_or("the message body builder isn't mapped")?;
-        // SAFETY: the measured Linux builder takes two pointers followed by six integer or pointer arguments.
+        // SAFETY: the measured builder takes two pointers followed by six integer or pointer arguments.
         let hook = unsafe { Hook::install(code, draw as *const () as usize) }.map_err(|err| err.to_string())?;
         ORIGINAL.store(hook.original(), Ordering::Release);
         guard::trampoline(hook.original(), Feature::MessageTint);
@@ -182,7 +198,7 @@ unsafe extern "C-unwind" fn draw(message: *const u8, config: *mut u8, a2: usize,
     render()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 pub(crate) fn test_relocation(image: &Image<'_>) -> Builder {
     let found = relocate(image).unwrap();
     assert_eq!(found.rva, measured(image).unwrap().rva);

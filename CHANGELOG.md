@@ -32,10 +32,10 @@ What the `architecture` branch adds over `main` (420c8b8).
   kept out of JavaScript, logs and process arguments.
 - Ten more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording,
   VoiceJoinMessages, Client-Side Block, Sticker Blocker and Silent Message, plus Copy IDs.
-- Plugins can add rows to Phoenix's native message context menu on Linux (`ui.messageMenu`), and Copy IDs uses it for
-  Copy Message ID and Copy Channel ID.
-- Native Message Logger actions and deleted-message colour on Linux, with the history kept when delivery is not
-  confirmed. Elsewhere it falls back to marking deleted messages in the text.
+- Plugins can add rows to Phoenix's native message context menu on Windows and Linux (`ui.messageMenu`), and Copy IDs
+  uses it for Copy Message ID and Copy Channel ID.
+- Native Message Logger actions, deleted-message colour and received update delivery work on Windows and Linux, with
+  the history kept when delivery is not confirmed. Elsewhere it falls back to marking deleted messages in the text.
 - Each plugin runs in its own JavaScript runtime with its own time and memory limits, storage cap (16 MB) and
   request slots, and reaches only what it declares in `permissions`. Secrets are redacted from logs and errors.
 - `minEndcord`, `platforms`, `conflicts` and `warning` in a plugin's definition; `ctx.platform`, `ctx.endcordVersion`

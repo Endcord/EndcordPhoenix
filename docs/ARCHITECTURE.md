@@ -161,7 +161,7 @@ skipped. A callback already executing remains subject to its own plugin budget.
 
 The `Wants` set tracks active subscriptions. On Windows and Linux, Message Logger publishes a bounded per-channel
 menu index as it observes edits and deletions. The UI reads it without a round trip to QuickJS. Stopping
-the plugin clears the index (and the Linux tint marks). Local updates carry a delivery ticket. The engine receives
+the plugin clears the index and tint marks. Local updates carry a delivery ticket. The engine receives
 confirmation only after the native frame handler returns. A missing, expired or stale ticket leaves the
 history intact. This confirms delivery to the handler. The UI test independently checks the rendered row.
 

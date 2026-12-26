@@ -118,7 +118,7 @@ fn hash_of(image: &Image<'_>, function: Function) -> Option<u64> {
 }
 
 /// Find measured bodies after a relink. Keep every candidate so callers can reject ambiguity.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(windows, target_arch = "x86_64")))]
 pub(crate) fn matching_bodies<'a>(image: &'a Image<'_>, len: usize, expected: u64) -> impl Iterator<Item = u32> + 'a {
     image.functions_of_size(len).filter_map(move |function| {
         let bytes = body(image, function)?;

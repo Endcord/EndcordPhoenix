@@ -41,7 +41,7 @@ mod message_history;
 #[cfg(any(windows, unix))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod message_history_win;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(windows, target_arch = "x86_64")))]
 mod message_tint;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod native_page;

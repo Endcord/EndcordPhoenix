@@ -254,6 +254,11 @@ impl Host for PhoenixHost {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
+    fn mark_deleted(&self, id: &str, on: bool) -> bool {
+        crate::message_tint::mark(id, on)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
     fn history_state(&self, id: &str, channel: &str, gone: bool, edited: bool) {
         crate::message_history_win::publish(id, channel, gone, edited);
     }
@@ -261,6 +266,7 @@ impl Host for PhoenixHost {
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn clear_history_state(&self) {
         crate::message_history_win::clear();
+        crate::message_tint::clear();
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
