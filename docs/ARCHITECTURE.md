@@ -130,9 +130,9 @@ each found by its shape and cached per build:
   (`ui.overrideUser`, `overrides.rs`) go in first, as on the gateway.
 - The Member Since date, from the small date helper Phoenix formats it with. Found from its call site, the one place
   that turns a user id into its creation time for the profile (`member_since.rs`).
-- The message context menu on Linux. `ui.messageMenu(label, handler)` adds a row to the native menu on builds where the
-  measured menu builder and its two receivers are found; clicking it calls the plugin handler with the message and
-  channel IDs. Elsewhere the registration is a no-op.
+- The message context menu on Windows and Linux. `ui.messageMenu(label, handler)` adds a row to the native menu on
+  builds where the measured menu builder is found; clicking it calls the plugin handler with the message and channel
+  IDs. Elsewhere the registration is a no-op.
 - Pictures. `ui.image(url)` returns a stand-in hash (hex starting `ecec`, as long as the address). Phoenix builds its
   avatar, banner or badge address around it, and the media loader's entry (`media/src\loader.rs`) gets the picture's
   address written over it in the same buffer (`images.rs`). Nothing is allocated on Discord's heap.

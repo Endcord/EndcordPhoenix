@@ -1,6 +1,6 @@
 export default definePlugin({
     name: "Copy IDs",
-    description: "Adds Copy Message ID and Copy Channel ID to the message menu where Endcord can draw it (Linux)",
+    description: "Adds Copy Message ID and Copy Channel ID to the message menu",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "utility",

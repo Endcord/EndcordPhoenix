@@ -19,7 +19,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | none |
 | ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | none |
 | ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway, requests, net |
-| Copy IDs | `copy-ids` | Adds Copy Message ID and Copy Channel ID to the message menu where Endcord can draw it (Linux) | Chat, Utility | clipboard |
+| Copy IDs | `copy-ids` | Adds Copy Message ID and Copy Channel ID to the message menu | Chat, Utility | clipboard |
 | Client-Side Block | `client-side-block` | Hides messages, replies and typing from chosen users without blocking them on Discord | Chat, Privacy, Utility | gateway |
 | ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
 | CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests |
@@ -95,8 +95,8 @@ have no counterpart. A plugin works through what the loader hooks:
 - outside Discord: desktop notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
   (`ui.open`), the window title (`ui.setTitle`) and pets (`ui.pet`) on Windows, F-keys held back (`ui.blockKey`), HTTPS requests (`net.fetch`,
   `net.fetchSync`) and the plugin's own buttons in its settings (`actions`)
-- the message context menu (`ui.messageMenu`), on Linux builds where Endcord's native menu hook is found; elsewhere it
-  returns a disposer that does nothing
+- the message context menu (`ui.messageMenu`), on Windows and Linux builds where Endcord's native menu hook is found;
+  elsewhere it returns a disposer that does nothing
 
 What changes, plugin by plugin, is where Endcord draws into Discord's views: a menu entry, a button, a tooltip, a box
 under a message. On Phoenix that becomes a setting, a settings button, a notification, or a small `-#` line in the
@@ -203,8 +203,8 @@ Phoenix and the Electron build.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
-- Copy IDs only appears in the message menu on Linux. It relies on the same native menu hook as Message Logger, so
-  Windows builds don't show the two rows yet.
+- Copy IDs appears in the message menu on Windows and Linux. Message Logger's own two menu commands still need the
+  separate Linux menu hook.
 - Client-Side Block keeps the server filters, hides messages and typing from the users you list, and removes replies to
   hidden messages. Endcord also hides blocked Discord users, voice channels with hidden users and role headers, which
   Phoenix doesn't expose yet. It doesn't hide reactions or voice states.

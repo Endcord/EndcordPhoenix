@@ -142,6 +142,9 @@ pub fn extra(image: &Image<'_>) -> Vec<Check> {
             }
         })];
     }
+    if image.format() == endcord_sigscan::Format::Pe && image.arch() == endcord_sigscan::Arch::X86_64 {
+        return vec![timed("message menu actions", "Plugin rows in the native message context menu", || crate::message_history_win::check(image))];
+    }
     let _ = image;
     Vec::new()
 }

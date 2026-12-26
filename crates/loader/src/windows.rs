@@ -232,6 +232,8 @@ fn init() -> Result<(), ()> {
     // SAFETY: as above.
     unsafe { actions::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     // SAFETY: as above.
+    unsafe { crate::message_history_win::install(&image, &log, &mut hooks, &mut status.hooks) };
+    // SAFETY: as above.
     unsafe { crate::serde_hooks::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };
     // SAFETY: as above.
     unsafe { crate::telemetry::install(&lazy, &fingerprint, &paths, &log, &mut hooks, &mut status.hooks) };

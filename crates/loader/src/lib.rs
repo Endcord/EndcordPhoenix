@@ -38,6 +38,9 @@ mod local_messages;
 pub mod member_since;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod message_history;
+#[cfg(any(windows, unix))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod message_history_win;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod message_tint;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]

@@ -222,6 +222,16 @@ impl Host for PhoenixHost {
         crate::message_history::menu_item_remove(plugin, key);
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn message_menu_item(&self, plugin: &str, key: &str, label: &str) -> bool {
+        crate::message_history_win::menu_item_add(plugin, key, label)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn unmessage_menu_item(&self, plugin: &str, key: &str) {
+        crate::message_history_win::menu_item_remove(plugin, key);
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn mark_deleted(&self, id: &str, on: bool) -> bool {
         crate::message_tint::mark(id, on)

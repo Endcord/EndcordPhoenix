@@ -241,6 +241,7 @@ fn scan_process(prefix: &[u8], out: &mut Vec<String>) {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+    // SAFETY: GetCurrentProcess takes no arguments and always returns this process's pseudo handle.
     let process = unsafe { GetCurrentProcess() };
     let span = prefix.len() + 1 + MIDDLE + 1 + SIGNATURE;
     let overlap = span.saturating_sub(1).max(1);
