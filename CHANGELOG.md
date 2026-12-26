@@ -16,8 +16,9 @@ What the `architecture` branch adds over `main` (420c8b8).
 - Page builders and the serde hooks are measured for Phoenix 2.0: Windows Stable `cd130163-21f0d000-21f0b8cc` and
   PTB, Windows Canary `489db426-23ca9000-23ca8379`, and Linux Canary 2.0.102220/102221. The newer message and
   attachment serializers return through a hidden pointer on those builds, which the hooks detect and follow.
-- Windows Phoenix 2.0 has its own measured page tables, layout constants and Canary overrides; the checker reports all
-  15 checks passing on Stable, PTB and Canary. Linux Canary 102221 adds its relocated message menu layout and deleted
+- Windows Phoenix 2.0 has its own measured page tables, layout constants and Canary overrides; the base checker reports
+  all 15 checks passing on Stable, PTB and Canary, and `--full` also verifies the Message Logger menu, local update
+  receivers and deleted colour on all three. Linux Canary 102221 adds its relocated message menu layout and deleted
   colour builder.
 - `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
   workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
@@ -32,6 +33,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   kept out of JavaScript, logs and process arguments.
 - Ten more plugins from Endcord: RemindMe, MoreCommands, CustomCommands, Moyai, PingNotifications, PolishWording,
   VoiceJoinMessages, Client-Side Block, Sticker Blocker and Silent Message, plus Copy IDs.
+- FakeNitro sends stickers you can't use as links, takes their IDs out of the message and shows the links as stickers
+  again for you. When Embed Links is missing it shows a notification instead of Discord's permission dialog.
 - Plugins can add rows to Phoenix's native message context menu on Windows and Linux (`ui.messageMenu`), and Copy IDs
   uses it for Copy Message ID and Copy Channel ID.
 - Native Message Logger actions, deleted-message colour and received update delivery work on Windows and Linux, with

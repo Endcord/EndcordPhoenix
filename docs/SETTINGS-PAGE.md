@@ -20,7 +20,7 @@ None of this touches Discord's access checks.
 ## Checking a new build
 
 Run `endcord-check --full /path/to/discord-phoenix` against the exact executable you intend to launch.
-`--full` also verifies the native Message Logger menu, its local event receivers and deleted-text color on Linux x86-64. On Windows it checks the PE build and reports the Phoenix 2.0 builders, layouts and hooks.
+`--full` also verifies the native Message Logger menu, its local event receivers and deleted-text color on Windows and Linux x86-64, alongside the Phoenix 2.0 builders, layouts and hooks.
 Add `--json` for machine-readable results. A failed check exits with status 1.
 
 The measured Windows Stable/PTB table is in `crates/loader/src/native_map.rs`; the moving Linux builds are listed in
