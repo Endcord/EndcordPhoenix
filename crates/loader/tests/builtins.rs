@@ -706,7 +706,20 @@ fn fake_nitro_claims_nitro_and_sends_emojis_you_cant_use_as_links() {
     let (mut engine, host) = signed_in("1");
     start(&mut engine, "fake-nitro");
     assert_eq!(host.overrides(), vec![("@me".to_owned(), r#"{"premium_type":2}"#.to_owned())], "Discord is told you have Nitro");
-    let guild = json!({ "id": "10", "channels": [{ "id": "100" }], "emojis": [{ "id": "500", "name": "here", "animated": false }, { "id": "501", "name": "moving", "animated": true }] });
+    let guild = json!({
+        "id": "10", "owner_id": "2", "channels": [
+            { "id": "100", "permission_overwrites": [] },
+            { "id": "101", "permission_overwrites": [{ "id": "10", "type": 0, "allow": "0", "deny": "16384" }] }
+        ],
+        "roles": [{ "id": "10", "name": "@everyone", "permissions": "0" }],
+        "members": [{ "user": { "id": "1", "username": "me" }, "roles": [] }],
+        "emojis": [{ "id": "500", "name": "here", "animated": false }, { "id": "501", "name": "moving", "animated": true }],
+        "stickers": [
+            { "id": "800", "name": "party", "format_type": 1, "available": true, "guild_id": "10" },
+            { "id": "801", "name": "other", "format_type": 4, "available": true, "guild_id": "20" },
+            { "id": "802", "name": "gone", "format_type": 1, "available": false, "guild_id": "10" }
+        ]
+    });
     gateway(&mut engine, "GUILD_CREATE", guild);
     assert_eq!(send(&mut engine, "100", "hi <:here:500>"), None, "a still emoji of this server is yours to use");
     assert_eq!(
@@ -720,6 +733,38 @@ fn fake_nitro_claims_nitro_and_sends_emojis_you_cant_use_as_links() {
         "an emoji from elsewhere too"
     );
     assert_eq!(send(&mut engine, "100", r"\<:far:777>"), None, "an escaped one stays text");
+
+    let sticker_request = |channel: &str, content: &str, ids: &[&str]| {
+        json!({
+            "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {},
+            "body": { "content": content, "sticker_ids": ids }
+        })
+    };
+    assert_eq!(engine.request(&sticker_request("100", "", &["800"]).to_string()), Outcome::Pass, "an available sticker from your own server stays a sticker");
+    let Outcome::Replace(json) = engine.request(&sticker_request("100", "", &["801"]).to_string()) else {
+        panic!("a sticker from another server becomes a link");
+    };
+    let changed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        changed["body"],
+        json!({
+            "content": "[other](https://media.discordapp.net/stickers/801.gif?size=160&name=other&lossless=true)",
+            "sticker_ids": []
+        })
+    );
+    let Outcome::Replace(json) = engine.request(&sticker_request("100", "look", &["802"]).to_string()) else {
+        panic!("an unavailable sticker becomes a link");
+    };
+    let changed: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(changed["body"]["content"], "look [gone](https://media.discordapp.net/stickers/802.png?size=160&name=gone&lossless=true)");
+
+    assert!(send(&mut engine, "101", "<:far:777>").is_some());
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("can't embed links")), "a channel without Embed Links gets one notice");
+    set(&mut engine, "fake-nitro", "disableEmbedPermissionCheck", json!(true));
+    let before = host.toasts().len();
+    send(&mut engine, "101", "<:far:777>");
+    assert_eq!(host.toasts().len(), before, "the setting turns the notice off");
+
     set(&mut engine, "fake-nitro", "useHyperLinks", json!(false));
     assert_eq!(send(&mut engine, "999", "<:far:777>"), Some("https://cdn.discordapp.com/emojis/777.webp?size=48&name=far&lossless=true".to_owned()));
 
@@ -728,10 +773,17 @@ fn fake_nitro_claims_nitro_and_sends_emojis_you_cant_use_as_links() {
     fake["embeds"] = json!([{ "type": "image", "url": "https://cdn.discordapp.com/emojis/777.webp?size=48&name=far&lossless=true" }]);
     let (_, out) = json_of(gateway(&mut engine, "MESSAGE_CREATE", fake));
     assert_eq!((out["content"].as_str(), out["embeds"].as_array().unwrap().len()), (Some("<:far:777>"), 0));
+    let (_, sticker) = json_of(gateway(
+        &mut engine,
+        "MESSAGE_CREATE",
+        message("3", "2", "[other](https://media.discordapp.net/stickers/801.gif?size=160&name=other&lossless=true)"),
+    ));
+    assert_eq!(sticker["sticker_items"][0]["format_type"], 4, "a GIF sticker keeps its format");
     assert_eq!(gateway(&mut engine, "MESSAGE_CREATE", message("2", "2", "look https://cdn.discordapp.com/emojis/7.png")), Outcome::Pass, "not in a sentence");
     set(&mut engine, "fake-nitro", "enableEmojiBypass", json!(false));
+    set(&mut engine, "fake-nitro", "enableStickerBypass", json!(false));
     set(&mut engine, "fake-nitro", "enableStreamQualityBypass", json!(false));
-    assert!(host.overrides().is_empty(), "with both bypasses off, Discord sees your real Nitro");
+    assert!(host.overrides().is_empty(), "with every bypass off, Discord sees your real Nitro");
 }
 
 #[test]

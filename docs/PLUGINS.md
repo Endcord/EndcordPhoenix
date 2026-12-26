@@ -27,7 +27,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
 | EncryptedMessage | `encrypted-message` | Encrypts your messages with one of 400 techniques and decrypts the ones you receive | Privacy, Chat | gateway, requests |
 | FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway |
-| FakeNitro | `fake-nitro` | Send any emoji as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway, requests, users |
+| FakeNitro | `fake-nitro` | Send any emoji or sticker as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway, requests, users |
 | FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard |
 | GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance | requests, net, users |
 | GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility | none |
@@ -86,8 +86,8 @@ Phoenix is native Rust and GPUI. There is no DOM, no React and no webpack stores
 have no counterpart. A plugin works through what the loader hooks:
 
 - gateway events Discord receives (`gateway.on`, and `gateway.intercept` to change, drop or retype them)
-- the messages you send (`http.onRequest` on `POST /channels/:id/messages`, the content), text commands
-  (`commands.register`, "/name words") and the names of files you send (`gateway.onSend("ATTACHMENT")`)
+- the messages you send (`http.onRequest` on `POST /channels/:id/messages`, the content and sticker IDs), text
+  commands (`commands.register`, "/name words") and the names of files you send (`gateway.onSend("ATTACHMENT")`)
 - your voice state (`gateway.onSend("VOICE_STATE_UPDATE")`), your typing (Silent Typing) and the profiles you open
   (`http.onResponse` on `GET /users/:id/profile`)
 - users' fields (`ui.overrideUser`) and pictures (`ui.image`, a stand-in hash Phoenix builds its avatar, banner or badge
@@ -196,6 +196,9 @@ Phoenix and the Electron build.
   number. An encrypted message you receive shows its text under it (Endcord decrypts from the message menu). Your own
   shows it in a small card under it instead, since Discord puts a message's text in the edit box and an edit would send
   it in the clear. The ciphertext matches Endcord's byte for byte, so both versions read each other.
+- FakeNitro turns stickers you can't use into links and takes their IDs out of the message, then shows those links as
+  stickers again for you. When you lack Embed Links in the channel it shows a notification instead of Discord's
+  confirmation box, and the "Don't warn" setting turns that off.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel

@@ -32,6 +32,7 @@ static LAST_CHANNEL: AtomicU64 = AtomicU64::new(0);
 // runs, so a detour always finds its own pair set.
 static MESSAGE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static CONTENT_OFFSET: AtomicU32 = AtomicU32::new(0);
+static STICKER_OFFSET: AtomicU32 = AtomicU32::new(0);
 static MESSAGE_SELF_SECOND: AtomicBool = AtomicBool::new(false);
 static VOICE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static SELF_MUTE_OFFSET: AtomicU32 = AtomicU32::new(0);
@@ -66,6 +67,9 @@ pub struct Site {
     /// Which argument holds the struct: 0 is the first, 1 the second (a hidden result pointer comes first on newer builds)
     #[serde(default)]
     pub arg: u8,
+    /// The message serializer's `sticker_ids` Vec, 0 when the build has no such field
+    #[serde(default)]
+    pub sticker: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,7 +167,8 @@ fn derive_message(index: &LazyIndex<'_, '_>) -> Option<Site> {
     let code = instructions(image, &function);
     let (offset, base) = field_offset_base(image, &code, "content")?;
     let arg = argument_slot(image.format(), &code, base)?;
-    (arg < 2).then_some(Site { begin: function.begin, end: function.end, offset, arg })
+    let sticker = field_offset(image, &code, "sticker_ids").unwrap_or(0);
+    (arg < 2).then_some(Site { begin: function.begin, end: function.end, offset, arg, sticker })
 }
 
 /// The gateway's `VoiceStateUpdate` (op 4) serializer and its `self_mute` offset
@@ -192,7 +197,7 @@ fn derive_voice(index: &LazyIndex<'_, '_>) -> Option<Site> {
         })
         .collect();
     let [(function, offset, arg)] = found[..] else { return None };
-    Some(Site { begin: function.begin, end: function.end, offset, arg })
+    Some(Site { begin: function.begin, end: function.end, offset, arg, sticker: 0 })
 }
 
 /// The function that parses a profile's body: `deserialize_struct("UserProfile", …)` is called from a wrapper that sets
@@ -301,7 +306,7 @@ fn derive_profile(index: &LazyIndex<'_, '_>) -> Option<Site> {
         entries.dedup();
     }
     if let [entry] = entries[..] {
-        return Some(Site { begin: entry.begin, end: entry.end, offset: 0, arg: 0 });
+        return Some(Site { begin: entry.begin, end: entry.end, offset: 0, arg: 0, sticker: 0 });
     }
     if !entries.is_empty() {
         return None;
@@ -349,7 +354,7 @@ fn profile_adapter_102221(image: &Image<'_>) -> Option<Site> {
         && matches_pointer(image.pointer(0x1c91c920), 0x1a31ca83)
         && matches_pointer(image.pointer(0x1c8fd340), 0x1a325e0f)
     {
-        return Some(Site { begin: 0x1a2325ca, end: 0x1a2325e0, offset: 0x1c692318, arg: 0 });
+        return Some(Site { begin: 0x1a2325ca, end: 0x1a2325e0, offset: 0x1c692318, arg: 0, sticker: 0 });
     }
     None
 }
@@ -362,7 +367,7 @@ fn profile_adapter_windows_102221(image: &Image<'_>) -> Option<Site> {
     });
     let expected = u64::from(0x0dea1bb0u32).checked_add(image.image_base);
     if valid && expected.is_some_and(|address| image.pointer(0x19cc9960) == Some(address)) {
-        return Some(Site { begin: 0x0d76f270, end: 0x0d76f32c, offset: 0x19cc9948, arg: 0 });
+        return Some(Site { begin: 0x0d76f270, end: 0x0d76f32c, offset: 0x19cc9948, arg: 0, sticker: 0 });
     }
     None
 }
@@ -394,7 +399,7 @@ fn profile_adapter_102220(image: &Image<'_>) -> Option<Site> {
         && matches_pointer(image.pointer(0x1c6b37d0), 0x1a049c97)
         && matches_pointer(image.pointer(0x1c6943e0), 0x1a0528b8)
     {
-        return Some(Site { begin: 0x19f62812, end: 0x19f62828, offset: 0x1c428248, arg: 0 });
+        return Some(Site { begin: 0x19f62812, end: 0x19f62828, offset: 0x1c428248, arg: 0, sticker: 0 });
     }
     None
 }
@@ -426,7 +431,7 @@ fn profile_adapter_102203(image: &Image<'_>) -> Option<Site> {
         && matches_pointer(image.pointer(0x1c0dcbb0), 0x19a96ea7)
         && matches_pointer(image.pointer(0x1c0be4e8), 0x19a9fad6)
     {
-        return Some(Site { begin: 0x199aea52, end: 0x199aea68, offset: 0x1be53890, arg: 0 });
+        return Some(Site { begin: 0x199aea52, end: 0x199aea68, offset: 0x1be53890, arg: 0, sticker: 0 });
     }
     None
 }
@@ -458,7 +463,7 @@ fn profile_adapter_102219(image: &Image<'_>) -> Option<Site> {
         && matches_pointer(image.pointer(0x1c4d7758), 0x19e60127)
         && matches_pointer(image.pointer(0x1c4b8ea0), 0x19e68d48)
     {
-        return Some(Site { begin: 0x19d787c2, end: 0x19d787d8, offset: 0x1c24d188, arg: 0 });
+        return Some(Site { begin: 0x19d787c2, end: 0x19d787d8, offset: 0x1c24d188, arg: 0, sticker: 0 });
     }
     None
 }
@@ -499,7 +504,7 @@ fn derive_attachment(index: &LazyIndex<'_, '_>, message: Option<&Site>) -> Optio
         }
     }
     let [(function, offset, arg)] = found[..] else { return None };
-    Some(Site { begin: function.begin, end: function.end, offset, arg })
+    Some(Site { begin: function.begin, end: function.end, offset, arg, sticker: 0 })
 }
 /// The media loader copies the request from arg3 (`r8` on Win64, `rdx` on SysV) to a register first, then reads its
 /// URL as `(ptr, len)` at `X` and `X + 8`, so the `String` is at `X - 8`.
@@ -599,7 +604,7 @@ fn derive_media(index: &LazyIndex<'_, '_>) -> Option<Site> {
         }
     }
     let [(loader, offset)] = with_offset[..] else { return None };
-    Some(Site { begin: loader.begin, end: loader.end, offset, arg: 0 })
+    Some(Site { begin: loader.begin, end: loader.end, offset, arg: 0, sticker: 0 })
 }
 
 /// Every site this build has
@@ -637,14 +642,14 @@ fn locate(index: &LazyIndex<'_, '_>, fingerprint: &str, paths: &Paths) -> Sites 
     let image = index.image();
     let cache = paths.cache().join(format!("serde-{fingerprint}.json"));
     if let Some(cached) = std::fs::read(&cache).ok().and_then(|bytes| serde_json::from_slice::<Cached>(&bytes).ok())
-        && cached.version == 2
+        && cached.version == 3
         && heads(image, &cached.sites) == cached.heads
         && cached.sites.profile.is_none_or(|site| site.offset == 0 || measured_profile_adapter(image) == Some(site))
     {
         return cached.sites;
     }
     let sites = derive(index);
-    if let Ok(json) = serde_json::to_vec(&Cached { version: 2, heads: heads(image, &sites), sites: sites.clone() }) {
+    if let Ok(json) = serde_json::to_vec(&Cached { version: 3, heads: heads(image, &sites), sites: sites.clone() }) {
         _ = write_atomic(&cache, &json);
     }
     sites
@@ -692,6 +697,7 @@ pub unsafe fn install_at(
     };
     if let Some(site) = sites.message {
         MESSAGE_SELF_SECOND.store(site.arg == 1, Ordering::Relaxed);
+        STICKER_OFFSET.store(site.sticker, Ordering::Relaxed);
     }
     if let Some(site) = sites.voice {
         VOICE_SELF_SECOND.store(site.arg == 1, Ordering::Relaxed);
@@ -761,6 +767,32 @@ unsafe fn read_string<'a>(at: usize) -> Option<&'a str> {
     }
 }
 
+/// Like [`read_string`], but an empty message content is valid.
+///
+/// # Safety
+/// `at` is a `String` of the call in progress, which nothing frees or changes while the result is used.
+unsafe fn read_message_text<'a>(at: usize) -> Option<&'a str> {
+    // SAFETY: readable checks the exact range before each read.
+    unsafe {
+        if !crate::readable(at, 24) {
+            return None;
+        }
+        let capacity = std::ptr::read_unaligned(at as *const usize);
+        let pointer = std::ptr::read_unaligned((at + 8) as *const usize);
+        let length = std::ptr::read_unaligned((at + 16) as *const usize);
+        if capacity > isize::MAX as usize || length > capacity || length > MOST {
+            return None;
+        }
+        if length == 0 {
+            return Some("");
+        }
+        if pointer == 0 || !crate::readable(pointer, length) {
+            return None;
+        }
+        std::str::from_utf8(std::slice::from_raw_parts(pointer as *const u8, length)).ok()
+    }
+}
+
 /// Lends `text` to the `String` at `field` for one call of Discord's. Its pointer and length point at `text` until this
 /// drops and then get Discord's back, also if Discord's code unwinds. The capacity stays, so Discord never frees ours.
 struct Lent<'a> {
@@ -793,8 +825,126 @@ impl Drop for Lent<'_> {
     }
 }
 
-/// The content the plugins want instead, if any. The channel is the one last typed in.
-fn rewrite_content(original: &str) -> Option<String> {
+/// A message body's `sticker_ids` Vec, lent replacement elements for one serializer call.
+struct StickersPatch {
+    field: usize,
+    original: Vec<u64>,
+    original_len: usize,
+}
+
+impl StickersPatch {
+    /// # Safety
+    /// `field` is a live `Vec<u64>` of the serializer call in progress.
+    unsafe fn install(field: usize, replacement: &[u64]) -> Option<Self> {
+        // SAFETY: every read below is preceded by a readable check of its range.
+        unsafe {
+            if replacement.len() > 64 || !crate::readable(field, 24) {
+                return None;
+            }
+            let capacity = std::ptr::read_unaligned(field as *const usize);
+            let pointer = std::ptr::read_unaligned((field + 8) as *const usize);
+            let original_len = std::ptr::read_unaligned((field + 16) as *const usize);
+            if capacity > 64 || original_len > capacity || replacement.len() > capacity {
+                return None;
+            }
+            if !replacement.is_empty() && (pointer == 0 || !crate::readable(pointer, replacement.len() * 8)) {
+                return None;
+            }
+            let original = if original_len == 0 {
+                Vec::new()
+            } else {
+                if pointer == 0 || !crate::readable(pointer, original_len * 8) {
+                    return None;
+                }
+                let mut ids = Vec::with_capacity(original_len);
+                for index in 0..original_len {
+                    ids.push(std::ptr::read_unaligned((pointer + index * 8) as *const u64));
+                }
+                ids
+            };
+            if pointer != 0 {
+                for (index, &id) in replacement.iter().enumerate() {
+                    std::ptr::write_unaligned((pointer + index * 8) as *mut u64, id);
+                }
+            }
+            std::ptr::write_unaligned((field + 16) as *mut usize, replacement.len());
+            Some(Self { field, original, original_len })
+        }
+    }
+}
+
+impl Drop for StickersPatch {
+    fn drop(&mut self) {
+        // SAFETY: `field` is the same Vec of the call in progress, and `original` came from its own buffer.
+        unsafe {
+            let pointer = std::ptr::read_unaligned((self.field + 8) as *const usize);
+            if pointer != 0 {
+                for (index, &id) in self.original.iter().enumerate() {
+                    std::ptr::write_unaligned((pointer + index * 8) as *mut u64, id);
+                }
+            }
+            std::ptr::write_unaligned((self.field + 16) as *mut usize, self.original_len);
+        }
+    }
+}
+
+/// `sticker_ids` of a create-message body, as the numbers Discord sends. None when the Vec isn't readable.
+///
+/// # Safety
+/// `field` is a live `Vec<u64>` of the serializer call in progress.
+unsafe fn read_stickers(field: usize) -> Option<Vec<u64>> {
+    // SAFETY: every read is preceded by a readable check.
+    unsafe {
+        if !crate::readable(field, 24) {
+            return None;
+        }
+        let capacity = std::ptr::read_unaligned(field as *const usize);
+        let pointer = std::ptr::read_unaligned((field + 8) as *const usize);
+        let length = std::ptr::read_unaligned((field + 16) as *const usize);
+        if capacity > 64 || length > capacity {
+            return None;
+        }
+        if length == 0 {
+            return Some(Vec::new());
+        }
+        if pointer == 0 || !crate::readable(pointer, length * 8) {
+            return None;
+        }
+        let mut ids = Vec::with_capacity(length);
+        for index in 0..length {
+            ids.push(std::ptr::read_unaligned((pointer + index * 8) as *const u64));
+        }
+        Some(ids)
+    }
+}
+
+fn sticker_ids_from_json(value: &serde_json::Value) -> Option<Vec<u64>> {
+    let items = value.as_array()?;
+    if items.len() > 64 {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let id = match item {
+            serde_json::Value::String(text) => text.parse::<u64>().ok(),
+            serde_json::Value::Number(number) => number.as_u64(),
+            _ => None,
+        }?;
+        if id == 0 {
+            return None;
+        }
+        ids.push(id);
+    }
+    Some(ids)
+}
+
+struct Rewrite {
+    content: Option<String>,
+    stickers: Option<Vec<u64>>,
+}
+
+/// The content and stickers the plugins want instead, if any. The channel is the one last typed in.
+fn rewrite_message(original: &str, original_stickers: Option<Vec<u64>>) -> Option<Rewrite> {
     let channel = LAST_CHANNEL.load(Ordering::Relaxed);
     // A text command first ("/bold hi"), then what the plugins do to any message
     let mut content = original.to_owned();
@@ -804,21 +954,41 @@ fn rewrite_content(original: &str) -> Option<String> {
     {
         content = made;
     }
-    let request = serde_json::json!({ "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": { "content": content } });
+    let mut body = serde_json::Map::new();
+    body.insert("content".into(), serde_json::Value::String(content.clone()));
+    if let Some(stickers) = original_stickers.as_ref().filter(|stickers| !stickers.is_empty()) {
+        body.insert("sticker_ids".into(), serde_json::Value::Array(stickers.iter().map(|id| serde_json::Value::String(id.to_string())).collect()));
+    }
+    let request = serde_json::json!({
+        "method": "POST", "path": format!("/channels/{channel}/messages"), "query": {}, "body": serde_json::Value::Object(body)
+    });
     let wait = if crate::running::slow_requests() { SLOW_WAIT } else { WAIT };
+    let mut stickers = None;
     match crate::running::ask_request(request.to_string(), wait) {
         Some(Outcome::Replace(json)) => {
-            if let Some(text) = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|changed| changed["body"]["content"].as_str().map(str::to_owned))
-            {
-                content = text;
+            if let Ok(changed) = serde_json::from_str::<serde_json::Value>(&json) {
+                if let Some(text) = changed["body"]["content"].as_str() {
+                    content = text.to_owned();
+                }
+                if let Some(value) = changed["body"].get("sticker_ids")
+                    && let Some(ids) = sticker_ids_from_json(value)
+                    && original_stickers.as_deref() != Some(ids.as_slice())
+                {
+                    stickers = Some(ids);
+                }
             }
         }
         // A handler returned false, so hold it back as an empty message
-        Some(Outcome::Drop) => content = String::new(),
+        Some(Outcome::Drop) => {
+            content = String::new();
+            if original_stickers.as_ref().is_some_and(|stickers| !stickers.is_empty()) {
+                stickers = Some(Vec::new());
+            }
+        }
         _ => {}
     }
-    // Empty is valid. Discord refuses an empty message, which is how SecretGuard holds one back.
-    (content != original).then_some(content)
+    let changed_content = (content != original).then_some(content);
+    (changed_content.is_some() || stickers.is_some()).then_some(Rewrite { content: changed_content, stickers })
 }
 
 /// Detour for the create-message body's serializer `(body, serializer)`. The new text is lent to the body for this call
@@ -828,16 +998,30 @@ unsafe extern "C-unwind" fn message_detour(first: usize, second: usize, a: usize
     // SAFETY: MESSAGE_ORIGINAL holds this hook's trampoline, see the statics.
     let original: Call = unsafe { std::mem::transmute(MESSAGE_ORIGINAL.load(Ordering::Relaxed)) };
     let body = if MESSAGE_SELF_SECOND.load(Ordering::Relaxed) { second } else { first };
-    let field = body + CONTENT_OFFSET.load(Ordering::Relaxed) as usize;
+    let field = body.wrapping_add(CONTENT_OFFSET.load(Ordering::Relaxed) as usize);
+    let sticker_offset = STICKER_OFFSET.load(Ordering::Relaxed) as usize;
+    let sticker_field = (sticker_offset != 0).then(|| body.wrapping_add(sticker_offset));
     // SAFETY: `body` is the serializer's argument, held by Discord on this thread for the whole call.
-    let replacement = std::panic::catch_unwind(|| unsafe { read_string(field) }.and_then(rewrite_content)).ok().flatten();
-    let Some(text) = replacement else {
+    let replacement = std::panic::catch_unwind(|| unsafe {
+        let text = read_message_text(field)?;
+        let stickers = sticker_field.and_then(|field| read_stickers(field));
+        rewrite_message(text, stickers)
+    })
+    .ok()
+    .flatten();
+    let Some(rewrite) = replacement else {
         // SAFETY: the original, with the arguments it came with.
         return guard::discord(|| unsafe { original(first, second, a, b, c, d) });
     };
-    // SAFETY: read_string just read this String, which `body` holds until the call returns.
-    let _lent = unsafe { Lent::new(field, &text) };
-    // SAFETY: the original, with the content pointing at `text` until `_lent` drops.
+    let _lent = rewrite.content.as_deref().map(|text| {
+        // SAFETY: read_string just read this String, which `body` holds until the call returns.
+        unsafe { Lent::new(field, text) }
+    });
+    let _stickers = rewrite.stickers.as_deref().zip(sticker_field).and_then(|(ids, field)| {
+        // SAFETY: read_stickers just read this Vec, which `body` holds until the call returns.
+        unsafe { StickersPatch::install(field, ids) }
+    });
+    // SAFETY: the original, with the content and stickers pointing at the replacements until they drop.
     guard::discord(|| unsafe { original(first, second, a, b, c, d) })
 }
 

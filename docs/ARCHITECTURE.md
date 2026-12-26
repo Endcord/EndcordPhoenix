@@ -120,10 +120,10 @@ these hooks: the host sends that request as the signed-in user through its own H
 each found by its shape and cached per build:
 
 - `POST /channels/:id/typing`, asked from the function Phoenix's `typing` command calls (`typing.rs`).
-- `POST /channels/:id/messages`, the content only. The create-message body's `Serialize` impl is lent the plugins' text
-  for the call, and text commands ("/name words") are answered first (`serde_hooks.rs`). A route registered with
-  `{ slow: true }` makes the client wait up to 3 s instead of 250 ms, for a handler that fetches something with
-  `net.fetchSync`.
+- `POST /channels/:id/messages`, the content and sticker IDs. The create-message body's `Serialize` impl is lent the
+  plugins' text and sticker IDs for the call, and text commands ("/name words") are answered first (`serde_hooks.rs`).
+  A route registered with `{ slow: true }` makes the client wait up to 3 s instead of 250 ms, for a handler that
+  fetches something with `net.fetchSync`.
 - `@send:VOICE_STATE_UPDATE` (`self_mute`) and `@send:ATTACHMENT` (`filename`) through `gateway.onSend`, from the
   `Serialize` impls of the voice state update and of a message attachment.
 - `GET /users/:id/profile`, the answer, from the function that parses a profile's body. Users' overrides
