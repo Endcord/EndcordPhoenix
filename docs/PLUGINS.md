@@ -203,8 +203,7 @@ Phoenix and the Electron build.
 - GlobalBadges shows badges in profiles. There is no "see all" window.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
-- Copy IDs appears in the message menu on Windows and Linux. Message Logger's own two menu commands still need the
-  separate Linux menu hook.
+- Copy IDs appears in the message menu on Windows and Linux, where Message Logger's own two commands also sit.
 - Client-Side Block keeps the server filters, hides messages and typing from the users you list, and removes replies to
   hidden messages. Endcord also hides blocked Discord users, voice channels with hidden users and role headers, which
   Phoenix doesn't expose yet. It doesn't hide reactions or voice states.
@@ -214,8 +213,8 @@ Phoenix and the Electron build.
   stickers out of the message before Discord draws it.
 - Message Logger shows deleted messages in red by default, on Linux builds where its native colour hook is found,
   or marked, or crossed out. Elsewhere red falls back to a `-# (deleted)` label so the original markdown stays intact.
-  On Linux its two commands also sit in the message menu, and they wait for Discord to accept the frame before they
-  touch the saved history. Your own messages are logged too. A message you delete comes back as a message, because
+  Its two commands sit in the message menu on Windows and Linux, and they wait for Discord to accept the frame before
+  they touch the saved history. Your own messages are logged too. A message you delete comes back as a message, because
   Phoenix takes it off the screen before Discord says it was deleted. Earlier versions of your own edits go in a small
   card under the message, so the text Discord puts in the edit box stays yours.
 - MoreCommands' "uwuify every message" leaves commands, links, mentions and custom emoji alone, so a command another

@@ -335,6 +335,7 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
     {
         log.info(&format!("gateway detour entered {entered} time(s), loader set: {}", running::loader().is_some()));
     }
+    let mut delivery = None;
     let replacement = catch_unwind(AssertUnwindSafe(|| {
         let loader = running::loader()?;
         // SAFETY: the bytes are used only inside this call, before the original handler runs.
@@ -360,6 +361,10 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
             ));
         }
         let bytes = bytes?;
+        if let Some((event, ticket)) = crate::local_messages::take(bytes) {
+            delivery = Some(ticket);
+            return Some(event);
+        }
         let ready = matches!(gateway::peek(bytes), gateway::Peek::Event("READY"));
         if ready && let Some(user) = gateway::ready_user(bytes) {
             if let Some(id) = serde_json::from_str::<serde_json::Value>(&user).ok().and_then(|user| user["id"].as_str().map(str::to_owned)) {
@@ -384,6 +389,9 @@ unsafe extern "C-unwind" fn on_frame(out: usize, session: usize, data: *const Fr
             let view = FrameBytes { first: bytes.as_ptr() as usize, second: bytes.len() };
             // SAFETY: `view` has the direct shape and points at `bytes`, both kept alive until the handler returns.
             let result = guard::discord(|| unsafe { original(out, session, &view, a4, a5, a6) });
+            if let Some(ticket) = delivery {
+                crate::message_history_win::delivered(ticket);
+            }
             drop(bytes);
             result
         }

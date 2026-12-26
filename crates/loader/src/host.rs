@@ -253,6 +253,21 @@ impl Host for PhoenixHost {
         crate::local_messages::queue(delete, message).map(|ticket| ticket.to_string())
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn history_state(&self, id: &str, channel: &str, gone: bool, edited: bool) {
+        crate::message_history_win::publish(id, channel, gone, edited);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn clear_history_state(&self) {
+        crate::message_history_win::clear();
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn change_logged_message(&self, delete: bool, message: &str) -> Option<String> {
+        crate::local_messages::queue(delete, message).map(|ticket| ticket.to_string())
+    }
+
     fn override_user(&self, plugin: &str, user: &str, fields: &str) -> u32 {
         crate::overrides::add(plugin, user, fields)
     }

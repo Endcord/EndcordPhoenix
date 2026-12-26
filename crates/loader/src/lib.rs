@@ -32,7 +32,7 @@ pub mod cached;
 pub mod gif;
 #[cfg(any(windows, unix))]
 pub mod images;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(windows, target_arch = "x86_64")))]
 mod local_messages;
 #[cfg(any(windows, unix))]
 pub mod member_since;

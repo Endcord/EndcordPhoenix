@@ -1,7 +1,8 @@
 //! Adds plugin rows to Phoenix's native message context menu on Windows.
 
+use std::collections::HashMap;
 use std::mem::{align_of, size_of};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use endcord_common::HookStatus;
 use endcord_hook::Hook;
@@ -13,6 +14,8 @@ use crate::log::Log;
 use crate::shape;
 
 const NAME: &str = "message_logger.menu";
+const PLUGIN: &str = "message-logger";
+const ACTION: &str = "messageHistory";
 const MAX_ITEM_SIZE: usize = 0x280;
 const MAX_PLUGIN_ITEMS: usize = 32;
 const MAX_LABEL: usize = 80;
@@ -40,6 +43,7 @@ struct Build {
     props: Code,
     set_id: Code,
     grow: Code,
+    receive: [Code; 2],
     size: usize,
 }
 
@@ -53,6 +57,7 @@ const BUILDS: &[Build] = &[
         props: Code { rva: 0x0a0c6b23, len: 0xe2, hash: 0x47db630cb43a258f },
         set_id: Code { rva: 0x08b5f315, len: 0x98, hash: 0x0cbc42fdad3784a3 },
         grow: Code { rva: 0x08a33990, len: 0x36, hash: 0x2dd3f4acc33e6089 },
+        receive: [Code { rva: 0x0f22b570, len: 0x2db, hash: 0x22de4cf808b52b6a }, Code { rva: 0x0f22b930, len: 0x1cd, hash: 0x8fa7de8154fb3497 }],
         size: 0x220,
     },
     // Windows Canary 2.0.102221
@@ -63,6 +68,7 @@ const BUILDS: &[Build] = &[
         props: Code { rva: 0x0b1da625, len: 0xe4, hash: 0x6a2e5eecb42e8992 },
         set_id: Code { rva: 0x09597bf4, len: 0x98, hash: 0x462d68bb84b105e3 },
         grow: Code { rva: 0x09756db9, len: 0x36, hash: 0x0b4e5702b483fff9 },
+        receive: [Code { rva: 0x1064af60, len: 0x268, hash: 0x29e9c8b914dc90d2 }, Code { rva: 0x1064b2a0, len: 0x1cd, hash: 0x38d8230e244dda9f }],
         size: 0x270,
     },
 ];
@@ -97,22 +103,21 @@ fn measured(image: &Image<'_>) -> Result<Build, String> {
     BUILDS
         .iter()
         .copied()
-        .find(|build| [build.menu, build.alloc, build.string, build.props, build.set_id, build.grow].iter().all(|code| code.matches(image)))
+        .find(|build| {
+            [build.menu, build.alloc, build.string, build.props, build.set_id, build.grow, build.receive[0], build.receive[1]]
+                .iter()
+                .all(|code| code.matches(image))
+        })
         .ok_or_else(|| "the Windows message menu changed".into())
 }
 
 pub(crate) fn check(image: &Image<'_>) -> Result<String, String> {
     let build = measured(image)?;
-    let code = image.read(build.menu.rva, build.menu.len as usize).ok_or("the message menu is outside the image")?;
-    endcord_hook::plan(code, u64::from(build.menu.rva)).map_err(|error| error.to_string())?;
-    Ok(format!("menu verified at {:#x}", build.menu.rva))
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct Target {
-    id: u64,
-    channel: u64,
+    for code in [build.menu, build.receive[0], build.receive[1]] {
+        let body = image.read(code.rva, code.len as usize).ok_or("the hooked function is outside the image")?;
+        endcord_hook::plan(body, u64::from(code.rva)).map_err(|error| error.to_string())?;
+    }
+    Ok(format!("menu and both receivers verified at {:#x}", build.menu.rva))
 }
 
 #[derive(Clone)]
@@ -163,6 +168,9 @@ pub(crate) unsafe fn install(image: &Image<'_>, log: &Log, hooks: &mut Vec<Hook>
     }
     let result = (|| {
         let build = measured(image)?;
+        let base = usize::try_from(image.image_base).ok().filter(|&base| base != 0).ok_or("the image base isn't known")?;
+        // SAFETY: both receiver functions were verified by whole-body hash.
+        unsafe { crate::local_messages::install(image, base, build.alloc.rva as usize, build.receive.map(|code| (code.rva, code.rva + code.len)), hooks) }?;
         let code = image.read(build.menu.rva, build.menu.len as usize).ok_or("the message menu is not mapped")?;
         // SAFETY: the whole measured builder is in this slice and no thread runs it yet.
         let hook = unsafe { Hook::install(code, build_menu as *const () as usize) }.map_err(|error| error.to_string())?;
@@ -170,20 +178,21 @@ pub(crate) unsafe fn install(image: &Image<'_>, log: &Log, hooks: &mut Vec<Hook>
             // SAFETY: the trampoline has the builder's measured signature.
             original: unsafe { std::mem::transmute::<usize, BuildMenu>(hook.original()) },
             // SAFETY: the helpers were verified by whole-body hash.
-            alloc: unsafe { std::mem::transmute::<usize, Alloc>(image.image_base as usize + build.alloc.rva as usize) },
+            alloc: unsafe { std::mem::transmute::<usize, Alloc>(base + build.alloc.rva as usize) },
             // SAFETY: as above.
-            string: unsafe { std::mem::transmute::<usize, StringNew>(image.image_base as usize + build.string.rva as usize) },
+            string: unsafe { std::mem::transmute::<usize, StringNew>(base + build.string.rva as usize) },
             // SAFETY: as above.
-            props: unsafe { std::mem::transmute::<usize, PropsNew>(image.image_base as usize + build.props.rva as usize) },
+            props: unsafe { std::mem::transmute::<usize, PropsNew>(base + build.props.rva as usize) },
             // SAFETY: as above.
-            set_id: unsafe { std::mem::transmute::<usize, SetId>(image.image_base as usize + build.set_id.rva as usize) },
+            set_id: unsafe { std::mem::transmute::<usize, SetId>(base + build.set_id.rva as usize) },
             // SAFETY: as above.
-            grow: unsafe { std::mem::transmute::<usize, Grow>(image.image_base as usize + build.grow.rva as usize) },
+            grow: unsafe { std::mem::transmute::<usize, Grow>(base + build.grow.rva as usize) },
             size: build.size,
         };
         _ = MENU.set(builders);
         guard::trampoline(hook.original(), Feature::MessageHistory);
         hooks.push(hook);
+        crate::local_messages::enable();
         Ok(())
     })();
     match &result {
@@ -208,13 +217,18 @@ unsafe extern "C-unwind" fn build_menu(out: *mut Menu, input: *const u8, a2: usi
     if out.is_null() || !crate::readable(out as usize, size_of::<Menu>()) {
         return result;
     }
-    let items = plugin_items();
-    if items.is_empty() {
-        return result;
-    }
+    let Some(target) = target else { return result };
     // SAFETY: out is the Vec the original builder just initialized, and we are still on Discord's UI thread.
     unsafe {
-        for item in &items {
+        if let Some(actions) = actions_for(target) {
+            if actions.gone {
+                add(out, target, "Toggle Deleted Highlight", "endcord-ml-highlight", &TOGGLE, builders);
+            }
+            if actions.gone || actions.edited {
+                add(out, target, "Remove Message History", "endcord-ml-history", &REMOVE, builders);
+            }
+        }
+        for item in &plugin_items() {
             add_plugin_item(out, target, item, builders);
         }
     }
@@ -222,8 +236,59 @@ unsafe extern "C-unwind" fn build_menu(out: *mut Menu, input: *const u8, a2: usi
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct Target {
+    id: u64,
+    channel: u64,
+}
+
+impl Target {
+    fn request(self, action: &str) -> String {
+        format!(r#"{{"action":"{action}","id":"{}","channelId":"{}"}}"#, self.id, self.channel)
+    }
+
+    fn view(self) -> String {
+        format!(r#"{{"id":"{}","channelId":"{}"}}"#, self.id, self.channel)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Actions {
+    gone: bool,
+    edited: bool,
+}
+
+const MAX_ROWS: usize = 5000;
+static ROWS: Mutex<Option<HashMap<Target, Actions>>> = Mutex::new(None);
+
+pub(crate) fn publish(id: &str, channel: &str, gone: bool, edited: bool) {
+    let (Ok(id), Ok(channel)) = (id.parse::<u64>(), channel.parse::<u64>()) else { return };
+    if id == 0 || channel == 0 {
+        return;
+    }
+    let Ok(mut rows) = ROWS.lock() else { return };
+    let rows = rows.get_or_insert_with(HashMap::new);
+    let target = Target { id, channel };
+    if !gone && !edited {
+        rows.remove(&target);
+    } else if rows.len() < MAX_ROWS || rows.contains_key(&target) {
+        rows.insert(target, Actions { gone, edited });
+    }
+}
+
+pub(crate) fn clear() {
+    if let Ok(mut rows) = ROWS.lock() {
+        *rows = None;
+    }
+}
+
+fn actions_for(target: Target) -> Option<Actions> {
+    ROWS.try_lock().ok()?.as_ref()?.get(&target).copied()
+}
+
+#[repr(C)]
 struct PluginValue {
-    target: Option<Target>,
+    target: Target,
     plugin: [u8; MAX_PLUGIN],
     plugin_len: u16,
     key: [u8; MAX_KEY],
@@ -253,22 +318,60 @@ const fn vtable(call: Click, size: usize, align: usize) -> Vtable {
     Vtable { drop_value: 0, size, align, call_once: call, call_mut: call, call }
 }
 
+#[repr(C)]
+struct Capture {
+    strong: usize,
+    weak: usize,
+    target: Target,
+}
+
+static TOGGLE: Vtable = vtable(toggle, size_of::<Target>(), align_of::<Target>());
+static REMOVE: Vtable = vtable(remove, size_of::<Target>(), align_of::<Target>());
 static PLUGIN_MENU: Vtable = vtable(plugin_click, size_of::<PluginValue>(), align_of::<PluginValue>());
+
+unsafe extern "C" fn toggle(target: *const u8, _event: usize, _window: usize, _app: usize) {
+    let _scope = guard::enter(Feature::MessageHistory);
+    // SAFETY: the callback's capture was allocated and populated in add().
+    click(unsafe { *target.cast::<Target>() }, "toggle");
+}
+
+unsafe extern "C" fn remove(target: *const u8, _event: usize, _window: usize, _app: usize) {
+    let _scope = guard::enter(Feature::MessageHistory);
+    // SAFETY: the callback's capture was allocated and populated in add().
+    click(unsafe { *target.cast::<Target>() }, "remove");
+}
+
+fn click(target: Target, action: &'static str) {
+    if let Some(loader) = crate::running::loader()
+        && !loader.engine.try_post(move |engine| {
+            _ = engine.action_data(PLUGIN, ACTION, &target.request(action));
+        })
+    {
+        loader.host.toast(PLUGIN, "Message Logger is busy. Please try again.");
+    }
+}
+
+pub(crate) fn delivered(ticket: u64) {
+    if let Some(loader) = crate::running::loader()
+        && !loader.engine.try_post(move |engine| {
+            let confirmation = format!(r#"{{"action":"delivered","ticket":"{ticket}"}}"#);
+            _ = engine.action_data(PLUGIN, ACTION, &confirmation);
+        })
+    {
+        loader.log.warn("Message Logger: delivery confirmation rejected by plugin queue");
+    }
+}
 
 unsafe extern "C" fn plugin_click(value: *const u8, _event: usize, _window: usize, _app: usize) {
     let _scope = guard::enter(Feature::MessageHistory);
     // SAFETY: the callback's capture was allocated and filled in add_plugin_item().
     let value = unsafe { &*value.cast::<PluginValue>() };
-    let target = match value.target {
-        Some(target) => target,
-        None => return,
-    };
     let plugin = std::str::from_utf8(&value.plugin[..usize::from(value.plugin_len)]).unwrap_or("").to_owned();
     let key = std::str::from_utf8(&value.key[..usize::from(value.key_len)]).unwrap_or("").to_owned();
     if plugin.is_empty() || key.is_empty() {
         return;
     }
-    let target = format!(r#"{{"id":"{}","channelId":"{}"}}"#, target.id, target.channel);
+    let target = value.target.view();
     let Some(loader) = crate::running::loader() else { return };
     let post_plugin = plugin.clone();
     if !loader.engine.try_post(move |engine| {
@@ -281,7 +384,48 @@ unsafe extern "C" fn plugin_click(value: *const u8, _event: usize, _window: usiz
 #[repr(C, align(16))]
 struct RawItem([u8; MAX_ITEM_SIZE]);
 
-unsafe fn add_plugin_item(out: *mut Menu, target: Option<Target>, item: &PluginMenuItem, builders: &Builders) {
+unsafe fn build_item(out: *mut u8, capture: *mut u8, vtable: &'static Vtable, label: &str, id: &str, builders: &Builders) {
+    // SAFETY: the helpers follow the measured Win64 signatures, and all temporary strings stay alive for the calls.
+    unsafe {
+        let mut text = [0u8; 24];
+        (builders.string)(text.as_mut_ptr(), label.as_ptr(), label.len());
+        let mut raw = RawItem([0u8; MAX_ITEM_SIZE]);
+        let pointer = raw.0.as_mut_ptr();
+        pointer.cast::<u64>().write(2);
+        pointer.add(0x10).cast::<*mut u8>().write(capture);
+        pointer.add(0x18).cast::<*const Vtable>().write(vtable);
+        (builders.props)(pointer.add(0x20), text.as_ptr(), 0, 0);
+        (builders.set_id)(out, raw.0.as_ptr(), id.as_ptr(), id.len());
+    }
+}
+
+unsafe fn append(out: *mut Menu, item: *const u8, builders: &Builders) {
+    // SAFETY: out is Discord's menu Vec on the UI thread; grow preserves its allocation.
+    unsafe {
+        let menu = &mut *out;
+        if menu.length == menu.capacity {
+            (builders.grow)(out);
+        }
+        std::ptr::copy_nonoverlapping(item, menu.items.add(menu.length * builders.size), builders.size);
+        menu.length += 1;
+    }
+}
+
+unsafe fn add(out: *mut Menu, target: Target, label: &str, id: &str, vtable: &'static Vtable, builders: &Builders) {
+    // SAFETY: all buffers follow the verified Windows MenuItem layout. Discord owns and frees the Rc and Vec.
+    unsafe {
+        let capture = (builders.alloc)(size_of::<Capture>(), align_of::<Capture>()).cast::<Capture>();
+        if capture.is_null() {
+            return;
+        }
+        capture.write(Capture { strong: 1, weak: 1, target });
+        let mut built = RawItem([0u8; MAX_ITEM_SIZE]);
+        build_item(built.0.as_mut_ptr(), capture.cast(), vtable, label, id, builders);
+        append(out, built.0.as_ptr(), builders);
+    }
+}
+
+unsafe fn add_plugin_item(out: *mut Menu, target: Target, item: &PluginMenuItem, builders: &Builders) {
     let plugin = item.plugin.as_bytes();
     let key = item.key.as_bytes();
     if plugin.len() > MAX_PLUGIN || key.len() > MAX_KEY {
@@ -298,25 +442,10 @@ unsafe fn add_plugin_item(out: *mut Menu, target: Option<Target>, item: &PluginM
         value.key[..key.len()].copy_from_slice(key);
         capture.write(PluginCapture { strong: 1, weak: 1, value });
 
-        let mut label = [0u8; 24];
-        (builders.string)(label.as_mut_ptr(), item.label.as_ptr(), item.label.len());
-        let mut raw = RawItem([0u8; MAX_ITEM_SIZE]);
-        let pointer = raw.0.as_mut_ptr();
-        pointer.cast::<u64>().write(2);
-        pointer.add(0x10).cast::<*mut PluginCapture>().write(capture);
-        pointer.add(0x18).cast::<*const Vtable>().write(&PLUGIN_MENU);
-        (builders.props)(pointer.add(0x20), label.as_ptr(), 0, 0);
-
         let id = format!("endcord-menu-{}-{}", item.plugin, item.key);
         let mut built = RawItem([0u8; MAX_ITEM_SIZE]);
-        (builders.set_id)(built.0.as_mut_ptr(), raw.0.as_ptr(), id.as_ptr(), id.len());
-
-        let menu = &mut *out;
-        if menu.length == menu.capacity {
-            (builders.grow)(out);
-        }
-        std::ptr::copy_nonoverlapping(built.0.as_ptr(), menu.items.add(menu.length * builders.size), builders.size);
-        menu.length += 1;
+        build_item(built.0.as_mut_ptr(), capture.cast(), &PLUGIN_MENU, &item.label, &id, builders);
+        append(out, built.0.as_ptr(), builders);
     }
 }
 
@@ -341,5 +470,20 @@ mod tests {
             menu_item_remove(&item.plugin, &item.key);
         }
         assert!(plugin_items().is_empty());
+    }
+
+    #[test]
+    fn menu_state_is_scoped_to_the_channel_and_removed_on_stop() {
+        let target = Target { id: 11, channel: 22 };
+        publish("11", "22", true, false);
+        assert_eq!(actions_for(target), Some(Actions { gone: true, edited: false }));
+        assert_eq!(actions_for(Target { channel: 33, ..target }), None);
+        publish("11", "22", false, true);
+        assert_eq!(actions_for(target), Some(Actions { gone: false, edited: true }));
+        publish("11", "22", false, false);
+        assert_eq!(actions_for(target), None);
+        publish("11", "22", true, true);
+        clear();
+        assert_eq!(actions_for(target), None);
     }
 }
