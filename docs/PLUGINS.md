@@ -1,6 +1,6 @@
 # Plugins
 
-The 72 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
+The 76 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
 
@@ -25,6 +25,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
 | CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests |
 | CustomProfile | `custom-profile` | Customize your display profile and optionally share it with other Endcord users | popular, Customization, Appearance | gateway, requests, discord-api, net, users, clipboard, open |
+| DecodeBase64 | `decode-base64` | /decodebase64 copies valid UTF-8 text from base64 without posting it | Commands, Utility | clipboard |
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
 | Legacy Message Obfuscation | `encrypted-message` | Obscures messages for legacy compatibility; provides no encryption or confidentiality | Chat | gateway, requests |
 | FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway |
@@ -57,6 +58,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun | none |
 | SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat | requests |
 | SendTimestamps | `send-timestamps` | Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp. | Chat, Commands | requests |
+| ServerInfo | `server-info` | Shows reported server metadata from the message menu | Servers, Utility | state |
 | ShipCalc | `ship-calc` | /ship rates the love between two people | Commands, Fun | none |
 | ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customization | gateway |
 | Signature | `signature` | Adds a signature to the end of your messages | Appearance, Chat | requests |
@@ -74,10 +76,12 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | ToneIndicators | `tone-indicators` | Spells out tone indicators like /srs and /gen in messages you receive | Chat, Utility | gateway |
 | Translate | `translate` | Translate messages with Google Translate | Chat, Utility | gateway, requests, net, clipboard |
 | Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility | gateway, requests |
+| UnitConverter | `unit-converter` | /convert 10 km to mi shows the conversion locally | Commands, Utility | none |
 | VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun | none |
 | VoiceJoinMessages | `voice-join-messages` | Notifies you when a friend joins a voice channel, with who else is there | Servers, Utility, Voice | gateway |
 | WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications | gateway, net |
 | WhosWatching | `whos-watching` | See who is watching your stream | Activity | gateway, clipboard |
+| WordCount | `word-count` | Shows word and character counts for recent observed messages | Chat, Utility | gateway |
 | WriteUpperCase | `write-upper-case` | Capitalizes the first letter of each sentence you send | Appearance, Customization, Chat | requests |
 | ZeroWidthSanitizer | `zero-width-sanitizer` | Removes invisible zero-width characters from messages to prevent fingerprinting and tracking | Privacy, Chat, Utility | requests |
 
@@ -251,9 +255,20 @@ Phoenix and the Electron build.
   confirmation box, and the "Don't warn" setting turns that off.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
 - GlobalBadges shows badges in profiles. There is no "see all" window. Icons from unapproved HTTPS hosts are not loaded.
+  The refresh interval is 15–1440 minutes (default 30). Overlapping refreshes are combined; failed or invalid replies
+  retain the previous list and retry after one minute, doubling up to the configured interval.
+- KeywordNotify keeps its local match log for seven days by default. Setting retention to zero deletes and disables the
+  log without stopping notifications. Expired entries are removed at start, when retention changes, hourly and before copying.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
-- Copy IDs and Channel Details appear in the message menu on builds with the native menu hook. Channel Details uses only observed state.
+- Copy IDs, Channel Details, ServerInfo and WordCount appear in the message menu on builds with the native menu hook.
+  ServerInfo uses only reported server metadata, not the original server popout or fetched member lists. WordCount keeps
+  up to 1024 recent observed counts and no message text; it counts whitespace-separated words and Unicode code points,
+  not graphemes. Older messages may be unavailable, since there is no history hook.
+- UnitConverter uses `/convert 10 km to mi` (or `/convert 10 km` for its usual counterpart) and shows a local
+  notification. DecodeBase64 uses `/decodebase64 <encoded text>` to copy valid UTF-8 text without posting the result.
+  Use these commands only while the plugins are enabled and the message-send hook is available; avoid putting secrets
+  in the chat box. Neither needs a network.
 - Client-Side Block keeps the server filters, hides messages and typing from the users you list, and removes replies to
   hidden messages. Endcord also hides blocked Discord users, voice channels with hidden users and role headers, which
   Phoenix doesn't expose yet. It doesn't hide reactions or voice states.
