@@ -4,51 +4,105 @@ on:
   schedule:
     - cron: '17 */3 * * *'
   workflow_dispatch:
+    inputs:
+      pins:
+        description: 'Optional: contents of a previous phoenix-pins.json to scan exactly those builds'
+        type: string
+        required: false
   push:
-    branches: [architecture]
+    branches: [main, architecture]
     paths:
       - '.github/workflows/phoenix-compat.yml'
       - 'tools/phoenix-compat/**'
       - 'crates/**'
+      - 'manifests/**'
       - 'Cargo.*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: phoenix-canary-x64
+  group: phoenix-compat-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  canary:
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test pin and report verification
+        run: python3 -B tools/phoenix-compat/test_pins.py
+      - name: Pin official x64 packages
+        env:
+          INPUT_PINS: ${{ inputs.pins }}
+        run: |
+          if [[ -n "$INPUT_PINS" ]]; then
+            printf '%s\n' "$INPUT_PINS" > requested-pins.json
+          else
+            mkdir discovered
+            for channel in stable ptb canary; do
+              for platform in linux win; do
+                export PHOENIX_CHANNEL="$channel" PHOENIX_PLATFORM="$platform"
+                bash tools/phoenix-compat/check.sh manifest > manifest.json
+                bash tools/phoenix-compat/check.sh pin manifest.json > "discovered/$channel-$platform.json"
+              done
+            done
+            jq -s '.' discovered/*.json > requested-pins.json
+          fi
+          bash tools/phoenix-compat/check.sh matrix requested-pins.json > phoenix-pins.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-pins
+          path: phoenix-pins.json
+          if-no-files-found: error
+
+  compatibility:
+    needs: pins
     strategy:
       fail-fast: false
       matrix:
+        channel: [stable, ptb, canary]
+        platform: [linux, win]
         include:
-          - os: ubuntu-latest
-            platform: linux
+          - platform: linux
+            os: ubuntu-latest
             suffix: ''
-          - os: windows-latest
-            platform: win
+          - platform: win
+            os: windows-latest
             suffix: .exe
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     env:
+      PHOENIX_CHANNEL: ${{ matrix.channel }}
       PHOENIX_PLATFORM: ${{ matrix.platform }}
+      ENDCORD_VERIFY_RELOCATION: '1'
+      PHOENIX_REQUIRE_OFFICIAL_DOWNLOAD: '1'
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: architecture
           persist-credentials: false
-      - name: Discover the newest Canary
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: phoenix-pins
+      - name: Select pinned package
         id: phoenix
         run: |
-          tools/phoenix-compat/check.sh manifest > phoenix-manifest.json
-          digest=$(jq -er '.full.package_sha256 | select(test("^[a-f0-9]{64}$"))' phoenix-manifest.json)
-          echo "key=phoenix-canary-${{ matrix.platform }}-x64-v1-$digest-$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          bash tools/phoenix-compat/check.sh pinned phoenix-pins.json > phoenix-manifest.json
+          digest=$(jq -er '.full.package_sha256' phoenix-manifest.json)
+          version=$(jq -er '.full.host_version | join(".")' phoenix-manifest.json)
+          revision=$(git rev-parse HEAD)
+          echo "PHOENIX_CHECKER_REVISION=$revision" >> "$GITHUB_ENV"
+          echo "key=phoenix-$PHOENIX_CHANNEL-$PHOENIX_PLATFORM-x64-v2-$version-$digest-$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: report
         with:
@@ -58,13 +112,7 @@ jobs:
         if: steps.report.outputs.cache-hit != 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.report.outputs.cache-hit != 'true'
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Windows' && steps.report.outputs.cache-hit != 'true'
-        with:
-          python-version: '3.12'
-      - name: Scan the official Phoenix binary
-        env:
-          ENDCORD_VERIFY_RELOCATION: "1"
+      - name: Scan the pinned official Phoenix binary
         if: steps.report.outputs.cache-hit != 'true'
         run: |
           if [[ "$PHOENIX_PLATFORM" == win ]]; then
@@ -72,20 +120,26 @@ jobs:
           else
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends brotli
+            python3 -B tools/phoenix-compat/test_pins.py
           fi
           cargo build --locked --release -p endcord-loader --bin endcord-check
           status=0
-          tools/phoenix-compat/check.sh scan target/release/endcord-check${{ matrix.suffix }} phoenix-manifest.json phoenix-compat.json || status=$?
+          bash tools/phoenix-compat/check.sh scan target/release/endcord-check${{ matrix.suffix }} phoenix-manifest.json phoenix-compat.json || status=$?
           if (( status > 1 )); then exit "$status"; fi
+      - name: Verify the report matches the pin and checker commit
+        run: bash tools/phoenix-compat/check.sh verify phoenix-manifest.json phoenix-compat.json
       - uses: actions/cache/save@v4
         if: steps.report.outputs.cache-hit != 'true'
         with:
           path: phoenix-compat.json
           key: ${{ steps.phoenix.outputs.key }}
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: phoenix-canary-${{ matrix.platform }}-x64
-          path: phoenix-compat.json
+          name: phoenix-${{ matrix.channel }}-${{ matrix.platform }}-x64
+          path: |
+            phoenix-manifest.json
+            phoenix-compat.json
           if-no-files-found: error
       - name: Report compatibility
         run: |
