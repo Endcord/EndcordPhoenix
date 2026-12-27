@@ -227,6 +227,142 @@ impl Hook {
     }
 }
 
+/// One x86-64 call instruction patched to run a detour through a near stub. The call's arguments, stack and return
+/// address stay as they were; `original` is the address the call reached before.
+#[cfg(target_arch = "x86_64")]
+pub struct CallHook {
+    site: usize,
+    saved: Vec<u8>,
+    stub: usize,
+    original: usize,
+    active: bool,
+}
+
+// SAFETY: a CallHook is plain addresses. The code they name is process-wide and the stub is never freed.
+#[cfg(target_arch = "x86_64")]
+unsafe impl Send for CallHook {}
+// SAFETY: the only method that writes memory takes `&mut self`.
+#[cfg(target_arch = "x86_64")]
+unsafe impl Sync for CallHook {}
+
+#[cfg(target_arch = "x86_64")]
+impl CallHook {
+    /// Patches one `call rel32` (`E8`) or `call [rip+disp32]` (`FF 15`) instruction to call `detour` through a stub
+    /// within 2 GiB. `call` must be that complete call instruction in live code, `original` must be the function it
+    /// reached, and `detour` must take the same arguments and return the same result.
+    ///
+    /// # Safety
+    /// No thread may run `call` while it is patched, and all three addresses must be mapped executable code.
+    pub unsafe fn install(call: &[u8], detour: usize, original: usize) -> Result<Self, Error> {
+        let direct = call.len() == 5 && call.first() == Some(&0xE8);
+        let indirect = call.len() == 6 && call.get(..2) == Some(&[0xFF, 0x15]);
+        if (!direct && !indirect) || detour == 0 || original == 0 {
+            return Err(Error::Undecodable(0));
+        }
+        let site = call.as_ptr() as usize;
+        let stub = alloc_near(site, TRAMPOLINE_SIZE).ok_or(Error::Memory("mapping a call stub within 2 GiB of the call site"))?;
+        let code = crate::jump(detour as u64);
+        // SAFETY: `stub` is a fresh read-write mapping of TRAMPOLINE_SIZE bytes and `code` fits in it.
+        unsafe { ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len()) };
+        // SAFETY: changes the protection of our own stub mapping only.
+        if unsafe { mprotect(stub as *mut c_void, TRAMPOLINE_SIZE, PROT_READ | PROT_EXEC) } != 0 {
+            // SAFETY: the stub was mapped just now and no code has entered it.
+            return Err(unsafe { release(stub, Error::Memory("making the call stub executable")) });
+        }
+        // SAFETY: the stub mapping is readable and holds the code just written.
+        unsafe { flush(stub, code.len()) };
+        let displacement = stub as i64 - (site as i64 + 5);
+        let Ok(displacement) = i32::try_from(displacement) else {
+            // SAFETY: the stub was mapped just now and no code has entered it.
+            return Err(unsafe { release(stub, Error::Memory("the call stub is out of rel32 reach")) });
+        };
+        let saved = call.to_vec();
+        let mut patch = saved.clone();
+        patch[0] = 0xE8;
+        patch[1..5].copy_from_slice(&displacement.to_le_bytes());
+        for byte in &mut patch[5..] {
+            *byte = 0x90;
+        }
+        // SAFETY: the caller vouches for the call instruction's code and keeps threads out while it is patched.
+        if let Err(error) = unsafe { write_code(site, &patch) } {
+            // SAFETY: the stub was mapped for this attempt, no code entered it and the call site was not changed.
+            return Err(unsafe { release(stub, error) });
+        }
+        Ok(Self { site, saved, stub, original, active: true })
+    }
+
+    /// The function the call reached before patching
+    pub fn original(&self) -> usize {
+        self.original
+    }
+
+    /// The patched call instruction
+    pub fn site(&self) -> usize {
+        self.site
+    }
+
+    /// The near stub that jumps to the detour
+    pub fn stub(&self) -> usize {
+        self.stub
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Puts the original call bytes back. The stub stays mapped: a thread may still be inside it.
+    ///
+    /// # Safety
+    /// No thread may run the patched call bytes while they are restored.
+    pub unsafe fn uninstall(&mut self) -> Result<(), Error> {
+        if self.active {
+            // SAFETY: `saved` was read from `site` at install, so this writes back the same range, and the caller keeps threads out.
+            unsafe { write_code(self.site, &self.saved) }?;
+            self.active = false;
+        }
+        Ok(())
+    }
+}
+
+/// One call instruction patched to run a detour. AArch64 has no call patch backend yet.
+#[cfg(not(target_arch = "x86_64"))]
+pub struct CallHook {
+    site: usize,
+    stub: usize,
+    original: usize,
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+impl CallHook {
+    /// # Safety
+    /// None needed here; the signature matches the x86-64 backend.
+    pub unsafe fn install(_call: &[u8], _detour: usize, _original: usize) -> Result<Self, Error> {
+        Err(Error::Unsupported("no call hook backend on this target yet"))
+    }
+
+    pub fn original(&self) -> usize {
+        self.original
+    }
+
+    pub fn site(&self) -> usize {
+        self.site
+    }
+
+    pub fn stub(&self) -> usize {
+        self.stub
+    }
+
+    pub fn is_active(&self) -> bool {
+        false
+    }
+
+    /// # Safety
+    /// None needed here; the signature matches the x86-64 backend.
+    pub unsafe fn uninstall(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 /// # Safety
 /// `page` must come from `alloc_near` and nothing may use it afterwards.
 unsafe fn release(page: usize, error: Error) -> Error {

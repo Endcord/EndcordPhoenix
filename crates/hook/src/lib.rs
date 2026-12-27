@@ -1,8 +1,9 @@
 //! Inline hooks: x86-64 on Windows, Linux, Android and macOS, and AArch64 on Linux, Android and macOS. On x86-64 a hook
 //! writes `jmp [rip+0]` over a function's first instructions and moves them, re-encoded for their new address, to a
 //! trampoline within 2 GiB that jumps back; [`aarch64`] does the same with `LDR X16; BR X16`. [`plan`] and [`relocate`]
-//! work anywhere. Install only while no thread is running the target's first bytes. Elsewhere (Windows on ARM, other
-//! systems) `Hook::install` returns `Error::Unsupported`.
+//! work anywhere. [`CallHook`] patches one x86-64 call instruction through a near stub, leaving its arguments and return
+//! address untouched. Install only while no thread is running the target's first bytes. Elsewhere (Windows on ARM,
+//! other systems) `Hook::install` and `CallHook::install` return `Error::Unsupported`.
 
 use std::fmt;
 
@@ -109,19 +110,19 @@ pub mod aarch64;
 mod sys;
 
 #[cfg(windows)]
-pub use sys::Hook;
+pub use sys::{CallHook, Hook};
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod unix;
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub use unix::Hook;
+pub use unix::{CallHook, Hook};
 
 #[cfg(not(any(windows, all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))))]
 mod unsupported;
 
 #[cfg(not(any(windows, all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))))]
-pub use unsupported::Hook;
+pub use unsupported::{CallHook, Hook};
 
 #[cfg(test)]
 mod tests {

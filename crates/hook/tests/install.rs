@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use endcord_hook::{Error, Hook};
+use endcord_hook::{CallHook, Error, Hook};
 
 /// The functions below take their arguments in rcx and rdx, as Windows passes them
 type Add = unsafe extern "win64" fn(u64, u64) -> u64;
@@ -91,6 +91,81 @@ fn a_hooked_function_runs_the_detour_and_the_trampoline_runs_the_original() {
     // SAFETY: the original bytes are back, so this is the plain Add again.
     assert_eq!(unsafe { call(1, 2) }, 1003, "uninstalled, the original bytes are back");
     assert!(!hook.is_active());
+}
+
+#[cfg(target_arch = "x86_64")]
+type Unary = unsafe extern "win64" fn(u64) -> u64;
+
+#[cfg(target_arch = "x86_64")]
+static CALL_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "win64" fn call_detour(value: u64) -> u64 {
+    // SAFETY: the test stores the original call target as a Unary before calling through the patched call.
+    let original: Unary = unsafe { std::mem::transmute(CALL_ORIGINAL.load(Ordering::SeqCst)) };
+    // SAFETY: the original target is the hand-assembled `value + 1`, a Unary.
+    (unsafe { original(value + 1) }) + 100
+}
+
+#[cfg(target_arch = "x86_64")]
+fn call_caller(indirect: bool) -> &'static [u8] {
+    // mov ecx,21; call ...; ret; padding; lea eax,[rcx+1]; ret; ... pointer slot at +24 for the indirect call
+    let mut code = vec![0x90u8; 32];
+    code[0..5].copy_from_slice(&[0xB9, 21, 0, 0, 0]);
+    if indirect {
+        code[5..7].copy_from_slice(&[0xFF, 0x15]);
+        code[7..11].copy_from_slice(&(13i32).to_le_bytes());
+        code[11] = 0xC3;
+    } else {
+        code[5] = 0xE8;
+        code[6..10].copy_from_slice(&6i32.to_le_bytes());
+        code[10] = 0xC3;
+    }
+    code[16..20].copy_from_slice(&[0x8D, 0x41, 0x01, 0xC3]);
+    let page = executable(&code);
+    if indirect {
+        // SAFETY: `page` is a fresh read-write-execute mapping 32 bytes long and the pointer slot is at +24.
+        unsafe { *(page.as_ptr().add(24) as *mut u64) = page.as_ptr().add(16) as u64 };
+    }
+    page
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_call_hook(indirect: bool) {
+    let page = call_caller(indirect);
+    let call_len = if indirect { 6 } else { 5 };
+    let site = &page[5..5 + call_len];
+    let target = page.as_ptr() as usize + 16;
+    // SAFETY: the hand-assembled caller takes no arguments, returns u64 and is not running.
+    let run = || unsafe { std::mem::transmute::<usize, unsafe extern "win64" fn() -> u64>(page.as_ptr() as usize)() };
+    assert_eq!(run(), 22, "before the call is patched");
+    // SAFETY: `site` is the whole call instruction, `target` is what it reaches, and no other thread runs this page.
+    let mut hook = unsafe { CallHook::install(site, call_detour as *const () as usize, target) }.unwrap();
+    CALL_ORIGINAL.store(hook.original(), Ordering::SeqCst);
+    assert_eq!(run(), 123, "the detour calls the original and adds 100");
+    assert_eq!(hook.original(), target);
+    assert_eq!(hook.site(), site.as_ptr() as usize);
+    assert!(hook.stub().abs_diff(hook.site()) < 0x8000_0000, "the stub is within rel32 reach");
+    // SAFETY: only this thread runs `page`, and it is not inside the call.
+    unsafe { hook.uninstall() }.unwrap();
+    assert!(!hook.is_active());
+    assert_eq!(run(), 22, "the original call bytes are restored");
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_direct_call_runs_the_detour_and_keeps_its_arguments_and_return() {
+    check_call_hook(false);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_rip_relative_call_runs_the_detour_and_restores_six_bytes() {
+    check_call_hook(true);
+    // A non-call byte sequence is refused.
+    let not_a_call = [0x90u8; 6];
+    // SAFETY: the install refuses these bytes without patching anything.
+    assert!(unsafe { CallHook::install(&not_a_call, call_detour as *const () as usize, 1) }.is_err());
 }
 
 #[test]
