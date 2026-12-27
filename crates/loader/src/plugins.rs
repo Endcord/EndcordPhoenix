@@ -13,6 +13,14 @@ use serde_json::{Map, Value};
 
 use crate::log::Log;
 
+fn read_settings_text(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 struct Known {
     hash: String,
     name: String,
@@ -297,7 +305,13 @@ impl Plugins {
             if !capabilities_approved {
                 continue;
             }
-            let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
+            let settings_text = match read_settings_text(&self.paths.settings(id)) {
+                Ok(text) => text,
+                Err(_) => {
+                    // A read error is not a deleted settings file. Keep the last applied values.
+                    continue;
+                }
+            };
             if settings_text != known.settings_text {
                 // No file means defaults. An unreadable file is left alone, or the plugin would overwrite it with defaults.
                 let fresh = match settings_text.as_deref() {
@@ -446,4 +460,17 @@ mod network_tests {
         drop(engine);
         let _ = fs::remove_dir_all(root);
     }
+}
+
+#[test]
+fn settings_read_error_is_not_treated_as_removal() {
+    let dir = std::env::temp_dir().join(format!("endcord-settings-read-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    assert_eq!(read_settings_text(&path).unwrap(), None);
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(read_settings_text(&path).is_err());
+    std::fs::write(&path, "{}").unwrap();
+    assert_eq!(read_settings_text(&path).unwrap().as_deref(), Some("{}"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
