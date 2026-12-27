@@ -1,6 +1,6 @@
 # Roadmap
 
-Written 2026-11-27 against Discord Phoenix 0.1.0.2208 on Windows x86-64, updated 2026-12-25.
+Written 2026-11-27 against Discord Phoenix 0.1.0.2208 on Windows x86-64, updated 2026-12-27.
 
 Endcord Phoenix is not a port of Endcord, and the client forces that. Phoenix has no JavaScript engine and no CSS. Of
 Endcord's 482 plugins, 267 (55%) rewrite Discord's JavaScript and 173 (36%) more look its internals up through webpack,
@@ -89,12 +89,15 @@ and cached per build ([ARCHITECTURE.md](ARCHITECTURE.md#requests) lists them):
 
 - Typing. Phoenix's `typing` command calls one function in `client/src\ops\typing.rs`. The loader asks the plugins
   about `POST /channels/{id}/typing` there, and skips the function when they block it. Silent Typing is that plugin.
-- The content of messages you send, your voice state, attachment names, and the profiles you open.
+- The content of messages you send and edit, your voice state, attachment names, and the profiles you open. The edit
+  hook reads the channel and message IDs beside the update body's content and patches only the call that turns it into
+  JSON; returning false leaves an edit unchanged.
 - The profile parser, attachment serializer and message serializer are hooked on Linux and Windows. The serde hooks
   follow the struct argument even when newer builds pass a hidden result pointer first.
 
-What's left is broader interception: `http.onResponse` only reaches the hooked profile parser, and outgoing hooks only
-cover these sites. Arbitrary request and response interception still waits for a stable hook on Discord's HTTP client.
+What's left is broader interception: `http.onResponse` only reaches the hooked profile parser, message history responses
+are not hooked, and outgoing hooks only cover these sites. Arbitrary request and response interception still waits for a
+stable hook on Discord's HTTP client.
 
 ## Phase 4: settings in a separate window (retired)
 
@@ -148,7 +151,8 @@ channel filters; other surfaces still need measured builders.
 - Find and measure the native user/channel/server context menus, chat buttons and profile sections. Reuse the registration
   model instead of cloning platform code. Keep unavailable surfaces explicit.
 - Extend the observed state layer with selected channel, focus, draft and reply target only when there are reliable native
-  witnesses. Message history and edits require their own measured entry points; do not treat last typing as selection.
+  witnesses. Members, roles and layout metadata are observed now; message history needs its own measured entry point,
+  and last typing is not selection.
 - Native palette overrides and theme library: expose stable color tokens before allowing theme packs. Keep signed updates,
   rollback and compatibility checks intact. No arbitrary memory patches from third-party plugins.
 - The TypeScript SDK and bounded in-memory PNG codec are available. Add more media primitives only with the same limits, then add plugins that use them. Local preference

@@ -1,7 +1,8 @@
 //! Starts Discord Phoenix with Endcord. Discord starts suspended, `endcord.dll` goes in through a remote `LoadLibraryW`,
 //! and `endcord_init` runs before Discord's main thread does, so the hooks are in place before the gateway connects. If
 //! any step fails, Discord still resumes without Endcord.
-//! On Linux and macOS Discord starts with the loader preloaded instead, and the loader only reports (`unix.rs`).
+//! On Linux x86-64 Discord starts with the loader preloaded and it hooks the Linux sites; macOS and unsupported
+//! architectures stay report-only (`unix.rs`).
 
 use std::fmt;
 use std::path::{Path, PathBuf};

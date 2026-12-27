@@ -45,6 +45,7 @@ Docs:
 - [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
 - [ROADMAP.md](docs/ROADMAP.md): what the client turned out to be, and what comes next
 - [RELEASING.md](docs/RELEASING.md): publishing a release, and signing it
+- [TESTING.md](docs/TESTING.md): automated checks and the live release checklist
 - [CHANGELOG.md](CHANGELOG.md): what changed
 - [HOOKING-NOTES.md](docs/HOOKING-NOTES.md): finding the gateway and HTTP functions in a build
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and sending a change

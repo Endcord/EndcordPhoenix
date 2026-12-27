@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-What the `architecture` branch adds over `main` (420c8b8).
+## 0.1.0 - 2026-12-27
 
 ### Platforms
 
@@ -17,9 +15,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   PTB, Windows Canary `489db426-23ca9000-23ca8379`, and Linux Canary 2.0.102220/102221. The newer message and
   attachment serializers return through a hidden pointer on those builds, which the hooks detect and follow.
 - Windows Phoenix 2.0 has its own measured page tables, layout constants and Canary overrides; the base checker reports
-  all 15 checks passing on Stable, PTB and Canary, and `--full` also verifies the Message Logger menu, local update
-  receivers and deleted colour on all three. Linux Canary 102221 adds its relocated message menu layout and deleted
-  colour builder.
+  all 16 checks passing on Stable, PTB and Canary, and `--full` adds the Message Logger menu, local update receivers and
+  deleted colour checks. Linux Canary 102221 adds its relocated message menu layout and deleted colour builder.
 - `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
   workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
 
@@ -54,8 +51,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   New snapshots contain only plugin switches. Add confirmed cleanup on restart and optional Message Logger retention.
 - Rename the legacy EncryptedMessage display to Legacy Message Obfuscation and make its lack of confidentiality explicit.
   Mark Title and oneko unavailable on Linux until their native implementation exists.
-- Validated with synthetic tests and Linux/Windows compilation; no Windows live-session validation yet. PATCH and
-  GET message history hooks remain unsupported; arbitrary HTTP routes are not intercepted.
+- Validated with synthetic tests and Linux/Windows builds; live Windows Stable/PTB validation is still required before
+  publishing. GET message history and arbitrary HTTP routes are not intercepted.
 
 ### Plugins and settings
 
@@ -91,8 +88,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   kind.
 - Go back to the version before the last update, from the Updater page or `endcord-launch --rollback`. An update that
   keeps ending early, even with plugins held back, is undone on its own.
-- Signed updates: once release keys are set up ([RELEASING.md](docs/RELEASING.md)), nothing is installed unless
-  `SHA256SUMS` is signed, and the signature covers the version.
+- Signed updates: the release keys are built into Endcord ([RELEASING.md](docs/RELEASING.md)), so nothing is installed
+  unless `SHA256SUMS` carries a valid signature that covers the version.
 - A Safety section on the Updater page says what was checked, and "waiting" for what wasn't yet.
 - `--check-update` respects offline mode like every other request Endcord makes.
 

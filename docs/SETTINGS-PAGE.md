@@ -401,8 +401,8 @@ Run these in order. Use `ENDCORD_CRASH_PROBE=1` for any step that could crash: i
      "Position in the settings sidebar" says.
    - Log: `settings: Endcord Settings group added at … as group 1`.
 2. Layout.
-   - Click "Endcord": a header (title, version line, Relaunch Discord), then General, Developer, Troubleshooting
-     and About. Every card has room inside, and no text runs out of its card.
+   - Click "Endcord": a header (title, version line, Relaunch Discord), then General, Privacy, Files and plugins,
+     Developer, Troubleshooting and About. Every card has room inside, and no text runs out of its card.
    - If it crashes, the probe names the builder. Check it against the table above.
    - If the status line or the tags aren't coloured, the text refinement's colour is off. Nothing else depends on it.
    - Click "Plugins": the counts in the header, then on the page the search box and the two drop-downs, then

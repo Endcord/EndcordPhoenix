@@ -1,7 +1,12 @@
 # Releasing
 
 1. Run **Release** manually on the candidate commit. The workflow builds the Windows and Linux x64 archives, tests an extracted archive with a signed test update and rollback, and runs its checker against official Stable and PTB Phoenix packages. Review all four compatibility reports.
-2. On each release platform, install the candidate archive into a clean test directory. Launch Stable and PTB with separate Endcord homes. Confirm Discord reaches its main window, then open Endcord and Plugins, open and dismiss a dropdown and plugin modal, and check a locally customized profile. On Linux, test both Message Logger actions with disposable data and verify the deleted-text color changes and the row disappears after removal. Keep another channel running while testing restart. Record the OS, Phoenix channel and version, Endcord commit, and outcomes in the draft notes.
+2. On each release platform, install the candidate archive into a clean test directory. Follow the live checklist in
+   [TESTING.md](TESTING.md), covering Stable and PTB with separate Endcord homes, settings pages, edits, privacy
+   activity, observed state, Message Logger and a locally customized profile. On Linux, test both Message Logger actions
+   with disposable data and verify the deleted-text color changes and the row disappears after removal. Keep another
+   channel running while testing restart. Record the OS, Phoenix channel and version, Endcord commit, and outcomes in the
+   draft notes.
 3. Set the workspace version, commit, and push a matching `vX.Y.Z` tag. The workflow repeats the automated checks and creates a draft release.
 4. Sign and upload the draft's `SHA256SUMS` from the offline signing machine. Verify the signed package and exercise an update from the last published release and rollback on each platform before publishing the draft.
 
@@ -34,8 +39,10 @@ Endcord's (its `docs/adr/0001-signed-updates.md`).
 Signing happens on your own machine, never in the workflow, since a workflow can be changed to send its secrets
 anywhere.
 
-Make two keys, the one every release uses and a backup, and keep both offline (a USB stick, a password manager). Losing
-both ends updates: a new key then needs a release people install by hand.
+The current primary and backup public keys are already embedded in `SIGNING_KEYS`. Before the first release, confirm the
+offline private key matches the first entry with the command below. Keep both private keys offline (a USB stick, a
+password manager). For a future rotation make two new keys the same way; losing both ends updates, and a new key then
+needs a release people install by hand.
 
 ```
 openssl ecparam -name prime256v1 -genkey -noout -out endcord-release.pem

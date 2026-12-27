@@ -575,7 +575,7 @@ impl Config {
     }
 }
 
-/// The state on Linux and macOS, where the loader finds what it can and runs plugins but hooks nothing
+/// The state when `ENDCORD_REPORT_ONLY` is set, or where the loader can't hook this platform yet
 pub const REPORT_ONLY: &str = "report-only";
 
 /// What the loader reports about itself. The launcher and the Endcord page show it. Nothing decides anything from it.

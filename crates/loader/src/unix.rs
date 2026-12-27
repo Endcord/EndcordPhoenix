@@ -1,7 +1,7 @@
 //! Linux and macOS. The library is preloaded into Discord Phoenix (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`) and its
-//! constructor starts a thread that reads Discord's executable from disk, reports what the lookups find there, and runs
-//! the plugin engine. On Linux x86-64 it hooks `gateway.frame` when found (unless `ENDCORD_REPORT_ONLY` is set); on
-//! macOS and AArch64 it stays report-only.
+//! constructor starts a thread that reads Discord's executable from disk, resolves and hooks the measured sites, and
+//! runs the plugin engine. Linux x86-64 hooks all measured sites unless `ENDCORD_REPORT_ONLY` is set; macOS and AArch64
+//! stay report-only and are not release targets.
 
 use std::ffi::{CStr, OsString, c_char, c_int, c_void};
 use std::io::Write;

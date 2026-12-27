@@ -1,5 +1,6 @@
 //! Linux and macOS: Discord starts with the loader added to its preload list. Nothing is injected into a running
-//! process, and the loader there only reports, so this waits for its `status.json` instead of an init call.
+//! process; the loader initializes itself from its library constructor, so the launcher waits for its `status.json`
+//! instead of calling an init entry point.
 
 use std::ffi::{OsString, c_int};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
