@@ -26,6 +26,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
+      - name: Build test fixtures
+        run: cargo build --locked --workspace --all-targets
       - name: Test
         run: cargo test --locked --workspace --all-targets
       - name: Clippy
@@ -34,3 +36,23 @@ jobs:
         if: runner.os == 'Linux'
         # Since Node 21, --test doesn't search a folder, so name the file
         run: node --test tools/profiles-mirror/mirror.test.mjs
+
+  plugin-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/plugin-sdk/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: tools/plugin-sdk
+      - run: npm run check && npm test && npm run build -- examples/id-time.ts dist/id-time.js
+        working-directory: tools/plugin-sdk
+      - name: Run the bundled plugin in QuickJS
+        env:
+          ENDCORD_SDK_PLUGIN: ${{ github.workspace }}/tools/plugin-sdk/dist/id-time.js
+        run: cargo test --locked -p endcord-runtime --test sdk_bundle -- --ignored

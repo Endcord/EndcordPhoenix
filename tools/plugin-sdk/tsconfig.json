@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noEmit": true,
+    "types": [],
+    "paths": {
+      "@endcord/api": ["./src/api.ts"],
+      "@endcord/utils": ["./src/utils.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "examples/**/*.ts", "../../types/endcord.d.ts"]
+}
