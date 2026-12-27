@@ -97,12 +97,12 @@ pub fn ready_payload(bytes: &[u8]) -> Option<String> {
         #[serde(borrow)]
         d: &'a RawValue,
     }
-    serde_json::from_slice::<Whole<'_>>(bytes).ok().map(|frame| frame.d.get().to_owned())
+    serde_json::from_slice::<Whole<'_>>(bytes).ok().and_then(|frame| endcord_runtime::clean_plugin_ready(frame.d.get()))
 }
 
 /// The signed-in user's JSON, if this frame is READY. Scans the whole payload, which is fine once per session.
 pub fn ready_user(bytes: &[u8]) -> Option<String> {
-    serde_json::from_slice::<ReadyFrame<'_>>(bytes).ok().map(|frame| frame.d.user.get().to_owned())
+    serde_json::from_slice::<ReadyFrame<'_>>(bytes).ok().and_then(|frame| endcord_runtime::plugin_public_user(frame.d.user.get()))
 }
 
 /// The replacement frame, or None to pass the original
@@ -224,5 +224,10 @@ mod tests {
         let ready = br#"{"t":"READY","s":1,"op":0,"d":{"v":10,"user":{"id":"42","username":"rootpoi"},"guilds":[{"id":"1"}]}}"#;
         assert_eq!(ready_user(ready).as_deref(), Some(r#"{"id":"42","username":"rootpoi"}"#));
         assert_eq!(ready_user(CREATE), None);
+        let private =
+            br#"{"t":"READY","d":{"user":{"id":"1","email":"private","token":"private"},"session_id":"secret","private_new_field":"secret","guilds":[]}}"#;
+        assert_eq!(ready_user(private).as_deref(), Some(r#"{"id":"1"}"#));
+        let cached: serde_json::Value = serde_json::from_str(&ready_payload(private).unwrap()).unwrap();
+        assert!(cached.get("session_id").is_none() && cached.get("private_new_field").is_none() && cached["user"].get("email").is_none());
     }
 }

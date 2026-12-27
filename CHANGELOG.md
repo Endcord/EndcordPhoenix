@@ -23,11 +23,28 @@ What the `architecture` branch adds over `main` (420c8b8).
 - `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
   workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
 
+### Security and privacy hardening
+
+- Separate `discord-api` from passive/interceptor permissions; allow only the approved built-in profiles-channel
+  operations after explicit consent, with rate and concurrency limits. Filter structured sensitive fields at the plugin
+  boundary and restrict user overrides to supported display fields.
+- Turn automatic updates and Custom Profile network sharing/read options off by default. Constrain plugin destinations,
+  native picture hosts, sound URLs, request headers and link schemes; authenticated requests do not follow redirects.
+  Linux curl receives sensitive request content through stdin and cancels in-flight requests when offline mode changes.
+- Require SHA-256 approval of third-party source before execution, reject built-in ID shadowing, and prevent silent
+  replacement of linked plugins or executing disabled unapproved scripts. Show risky plugin warnings on their cards.
+- Protect Unix data and log files, omit plugin-supplied log text and raw diagnostics, and write cached pet images atomically.
+  New snapshots contain only plugin switches. Add confirmed cleanup on restart and optional Message Logger retention.
+- Rename the legacy EncryptedMessage display to Legacy Message Obfuscation and make its lack of confidentiality explicit.
+  Mark Title and oneko unavailable on Linux until their native implementation exists.
+- Validated with synthetic tests and Linux/Windows compilation; no Windows live-session validation yet. PATCH and
+  GET message history hooks remain unsupported; arbitrary HTTP routes are not intercepted.
+
 ### Plugins and settings
 
 - CustomProfile reads the whole #profiles channel as the signed-in user instead of only live messages and a mirror,
   pages through every message, applies thousands of profiles in batches, and has a "Refresh shared profiles" action.
-  The mirror stays as a fallback when the channel can't be read. Sharing posts to #profiles directly and falls back to
+  The optional mirror can serve as a fallback; network sharing and reads now require opt-in. Sharing posts to #profiles directly and falls back to
   copying; channel and mirror reads retry after 429/5xx with the API's `retry_after`.
 - `ctx.discord.request` works on Windows and Linux, answered asynchronously by the host with Discord's session token
   kept out of JavaScript, logs and process arguments.
@@ -40,12 +57,12 @@ What the `architecture` branch adds over `main` (420c8b8).
 - Native Message Logger actions, deleted-message colour and received update delivery work on Windows and Linux, with
   the history kept when delivery is not confirmed. Elsewhere it falls back to marking deleted messages in the text.
 - Each plugin runs in its own JavaScript runtime with its own time and memory limits, storage cap (16 MB) and
-  request slots, and reaches only what it declares in `permissions`. Secrets are redacted from logs and errors.
+  request slots, and reaches only what it declares in `permissions`. Plugin-provided log text is omitted.
 - `minEndcord`, `platforms`, `conflicts` and `warning` in a plugin's definition; `ctx.platform`, `ctx.endcordVersion`
   and `ctx.language` at runtime.
 - Privacy settings: block Discord telemetry, strip tracking parameters from opened links, and an offline mode that
   stops Endcord's own network requests.
-- Plugins can be installed from a copied link and updated from it, settings snapshots can be restored, and diagnostics
+- Plugins can be installed from a copied link and checked for updates, plugin-switch snapshots can be restored, and diagnostics
   can be copied for a bug report.
 - The plugin settings modal, filters, layout and text were reworked, and the native page code was split by concern.
 

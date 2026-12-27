@@ -82,6 +82,7 @@ static VIEW: Mutex<View> = Mutex::new(View {
     picker: None,
     find: String::new(),
     finding: false,
+    privacy_confirmation: None,
 });
 /// Mirrors `VIEW.searching` without the lock
 static SEARCHING: AtomicBool = AtomicBool::new(false);
@@ -815,7 +816,7 @@ fn install_from_link() {
         // Read the clipboard off Discord's UI thread so Wayland/X11 selection IPC cannot deadlock when Discord owns it.
         let link = endcord_common::tab::raw_link(clipboard_text().lines().next().unwrap_or_default());
         let result = endcord_common::tab::plugin_id_from_link(&link).and_then(|_| {
-            let (status, bytes) = crate::net::get_bytes(&link)?;
+            let (status, bytes) = crate::net::get_bytes(&link).map_err(|_| "download failed".to_owned())?;
             if !(200..300).contains(&status) {
                 return Err(format!("the link answered {status}"));
             }
@@ -823,11 +824,11 @@ fn install_from_link() {
         });
         match result {
             Ok((id, replaced)) => {
-                log_info(&format!("settings page: installed {id} from {}", endcord_common::tab::shown_link(&link)));
+                log_info(&format!("settings page: installed {id}"));
                 let text = if replaced {
-                    format!("Updated {id}.")
+                    format!("Updated {id}. Review its new source in the plugins folder before re-enabling it.")
                 } else {
-                    format!("Installed {id}. It's in Plugins, turned off, with what it may reach in its settings.")
+                    format!("Installed {id}. Review its source in the plugins folder before enabling it.")
                 };
                 notify_user("Endcord", &text);
             }
@@ -839,60 +840,37 @@ fn install_from_link() {
     });
 }
 
-/// Downloads every plugin installed from a link again, on its own thread. A copy asking for permissions the installed
-/// one didn't have is left out: installing it from its link again accepts them.
+/// Check for changed linked-plugin bytes, without evaluating or replacing them. Reinstalling a reviewed link saves it
+/// disabled. The user must then enable the exact SHA-256 shown on its card.
 fn update_linked() {
     let Some(paths) = PATHS.get().cloned() else { return };
-    _ = std::thread::Builder::new().name("endcord-update-plugins".into()).spawn(move || {
-        let Some(loader) = crate::running::loader() else { return };
-        // A background thread can wait for a sync in progress, rather than see no catalog and refuse every plugin
-        let catalog = loader.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).catalog();
-        let (mut updated, mut refused, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    _ = std::thread::Builder::new().name("endcord-check-plugins".into()).spawn(move || {
+        let (mut updates, mut failed) = (Vec::new(), Vec::new());
         for (id, link) in endcord_common::tab::linked_plugins(&paths) {
-            let fetched = crate::net::get_bytes(&link)
-                .and_then(|(status, bytes)| if (200..300).contains(&status) { Ok(bytes) } else { Err(format!("the link answered {status}")) });
-            let bytes = match fetched {
-                Ok(bytes) => bytes,
-                Err(problem) => {
-                    failed.push(format!("{id} ({problem})"));
-                    continue;
+            match crate::net::get_bytes(&link) {
+                Ok((status, bytes)) if (200..300).contains(&status) && bytes.len() <= endcord_common::tab::MAX_PLUGIN_FILE => {
+                    if std::fs::read(paths.plugins().join(format!("{id}.js"))).is_ok_and(|current| current == bytes) {
+                        continue;
+                    }
+                    let hash = endcord_common::sha256::hex(&bytes);
+                    updates.push(format!("{id} (SHA-256 {hash})"));
                 }
-            };
-            if std::fs::read(paths.plugins().join(format!("{id}.js"))).is_ok_and(|current| current == bytes) {
-                continue;
-            }
-            // Read the new copy's definition in a runtime of its own, never started
-            let probe = format!("{id}-update-check");
-            let source = String::from_utf8_lossy(&bytes).into_owned();
-            let info = loader.engine.load(probe.clone(), source);
-            _ = loader.engine.unload(probe);
-            let wanted: Vec<String> = match info {
-                Ok(info) => info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
-                Err(error) => {
-                    failed.push(format!("{id} ({error})"));
-                    continue;
-                }
-            };
-            let had = catalog.get(&id).map(|meta| meta.permissions.clone()).unwrap_or_default();
-            let more = endcord_common::tab::more_permissions(&had, &wanted);
-            if !more.is_empty() {
-                refused.push(format!("{id} (now asks for {})", more.join(", ")));
-                continue;
-            }
-            match endcord_common::tab::install_plugin(&paths, &link, &bytes) {
-                Ok(_) => updated.push(id),
-                Err(problem) => failed.push(format!("{id} ({problem})")),
+                _ => failed.push(id),
             }
         }
         let mut lines = Vec::new();
-        lines.push(if updated.is_empty() { "No plugin had an update.".to_owned() } else { format!("Updated {}.", updated.join(", ")) });
-        if !refused.is_empty() {
-            lines.push(format!("Not updated, install again from the link to allow it: {}.", refused.join(", ")));
+        if updates.is_empty() {
+            lines.push("No changed plugin was found.".to_owned());
+        } else {
+            lines.push(format!(
+                "Updates available; nothing installed: {}. Review the source and reinstall its link before approving the new file.",
+                updates.join(", ")
+            ));
         }
         if !failed.is_empty() {
-            lines.push(format!("Couldn't update {}.", failed.join(", ")));
+            lines.push(format!("Couldn't check {}.", failed.join(", ")));
         }
-        log_info(&format!("settings page: plugin updates: {}", lines.join(" ")));
+        log_info(&format!("settings page: plugin update checks: {}", lines.join(" ")));
         notify_user("Endcord", &lines.join(" "));
     });
 }

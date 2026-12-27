@@ -29,6 +29,7 @@ pub mod guard;
 pub mod p256;
 pub mod page;
 pub mod pe;
+pub mod privacy_data;
 pub mod sha256;
 pub mod snapshot;
 pub mod tab;
@@ -180,7 +181,22 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     }
     let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = path.with_extension(format!("{}.{write}.tmp", std::process::id()));
-    fs::write(&temporary, contents).inspect_err(|_| _ = fs::remove_file(&temporary))?;
+    // Set owner-only permissions at creation, not after writing potentially sensitive bytes.
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    use std::io::Write;
+    if let Err(error) = file.write_all(contents) {
+        drop(file);
+        _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    drop(file);
     restrict_file(&temporary);
     fs::rename(&temporary, path).inspect_err(|_| _ = fs::remove_file(&temporary))
 }
@@ -189,7 +205,9 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
 #[cfg(unix)]
 pub fn restrict_dir(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink()) {
+        _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
 }
 
 #[cfg(not(unix))]
@@ -199,11 +217,35 @@ pub fn restrict_dir(_path: &Path) {}
 #[cfg(unix)]
 pub fn restrict_file(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink()) {
+        _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
 }
 
 #[cfg(not(unix))]
 pub fn restrict_file(_path: &Path) {}
+
+/// Approved generic HTTPS endpoint for each built-in that uses the network bridge.
+pub fn plugin_fetch_host(id: &str) -> Option<&'static str> {
+    match id {
+        "clear-urls" | "custom-profile" => Some("raw.githubusercontent.com"),
+        "translate" => Some("translate.googleapis.com"),
+        "global-badges" => Some("badges.equicord.org"),
+        _ => None,
+    }
+}
+
+/// Restrict URL schemes given to the OS shell. Game launcher schemes are explicitly supported by HopOn.
+pub fn link_allowed(url: &str) -> bool {
+    if url.len() > 2000 || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && ["https", "http", "steam", "com.epicgames.launcher"].iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+}
 
 /// Strips common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `si`, `igsh`, etc.) from an HTTP(S) URL
 /// while keeping non-tracking parameters and any `#fragment` intact.
@@ -314,7 +356,9 @@ fn field_by_field<T: Default + Serialize + serde::de::DeserializeOwned>(bytes: &
 fn keep_copy(path: &Path) {
     let mut kept = path.as_os_str().to_owned();
     kept.push(".unreadable");
-    _ = fs::copy(path, PathBuf::from(kept));
+    if let Ok(bytes) = fs::read(path) {
+        _ = write_atomic(&PathBuf::from(kept), &bytes);
+    }
 }
 
 /// A plugin id is a file name: lowercase letters, digits and dashes
@@ -349,6 +393,10 @@ pub struct Config {
     pub skip_version: Option<String>,
     /// Plugins installed from a link, by id, to update from it
     pub plugin_links: BTreeMap<String, String>,
+    /// User-approved SHA-256 by third-party plugin id; exact bytes only.
+    pub plugin_approvals: BTreeMap<String, String>,
+    /// User-confirmed capabilities for the exact approved third-party source.
+    pub plugin_permission_approvals: BTreeMap<String, Vec<String>>,
     /// Block Discord's native `/science`, `/metrics`, `/track`, and crash-report telemetry requests
     pub block_telemetry: bool,
     /// Strip tracking parameters (`utm_*`, `fbclid`, `si`, etc.) from links opened in the browser
@@ -364,7 +412,7 @@ impl Default for Config {
             discord: None,
             update_repository: None,
             prerelease_updates: false,
-            auto_update: true,
+            auto_update: false,
             start_on_login: false,
             start_minimized: false,
             settings_location: SettingsLocation::default(),
@@ -372,6 +420,8 @@ impl Default for Config {
             crash_probe: false,
             skip_version: None,
             plugin_links: BTreeMap::new(),
+            plugin_approvals: BTreeMap::new(),
+            plugin_permission_approvals: BTreeMap::new(),
             block_telemetry: true,
             clean_links: true,
             offline_mode: false,
@@ -446,12 +496,16 @@ impl Config {
     pub fn load(paths: &Paths) -> Self {
         let Ok(bytes) = fs::read(paths.config()) else { return Self::default() };
         let bytes = without_bom(&bytes);
-        serde_json::from_slice(bytes).ok().or_else(|| field_by_field(bytes)).unwrap_or_default()
+        let mut config: Self = serde_json::from_slice(bytes).ok().or_else(|| field_by_field(bytes)).unwrap_or_default();
+        config.plugin_links.retain(|_, link| tab::persistable_link(link));
+        config
     }
 
     /// Writes the config; one on disk that doesn't parse is kept as `config.json.unreadable` first
     pub fn save(&self, paths: &Paths) -> io::Result<()> {
-        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let mut safe = self.clone();
+        safe.plugin_links.retain(|_, link| tab::persistable_link(link));
+        let json = serde_json::to_vec_pretty(&safe).map_err(io::Error::other)?;
         if fs::read(paths.config()).is_ok_and(|bytes| serde_json::from_slice::<Config>(without_bom(&bytes)).is_err()) {
             keep_copy(&paths.config());
         }
@@ -460,6 +514,20 @@ impl Config {
 
     pub fn enabled(&self, plugin: &str) -> bool {
         self.plugins.get(plugin).copied().unwrap_or(false)
+    }
+
+    /// Only run third-party code whose exact bytes the user approved.
+    pub fn source_enabled(&self, plugin: &str, source: &str, builtin: bool) -> bool {
+        self.enabled(plugin) && (builtin || self.plugin_approvals.get(plugin).is_some_and(|approved| *approved == sha256::hex(source.as_bytes())))
+    }
+
+    /// Third-party plugins with declared capabilities need a second, explicit permission review before start.
+    pub fn permissions_approved(&self, plugin: &str, permissions: &[String]) -> bool {
+        permissions.is_empty()
+            || self
+                .plugin_permission_approvals
+                .get(plugin)
+                .is_some_and(|approved| approved.len() == permissions.len() && permissions.iter().all(|permission| approved.contains(permission)))
     }
 
     /// Writes a config with every built-in off when none exists. Returns whether it wrote one.
@@ -689,8 +757,8 @@ pub const BUILTIN: &[Builtin] = builtin![
 /// Built-ins that went by another id in an earlier release: (old, new)
 pub const RENAMED: &[(&str, &str)] = &[("hide-typing", "silent-typing")];
 
-/// Every plugin the loader should know: the built-ins, then `plugins\*.js` (a user file replaces a built-in of the same
-/// id). Unreadable files and invalid ids are skipped.
+/// Every plugin the loader should know. A local file never shadows a built-in.
+/// Unreadable files and invalid ids are skipped.
 pub fn plugin_sources(paths: &Paths) -> Vec<(String, String, bool)> {
     let mut sources: BTreeMap<String, (String, bool)> = BUILTIN.iter().map(|b| (b.id.to_owned(), (b.source.to_owned(), true))).collect();
     if let Ok(entries) = fs::read_dir(paths.plugins()) {
@@ -700,7 +768,7 @@ pub fn plugin_sources(paths: &Paths) -> Vec<(String, String, bool)> {
                 continue;
             }
             let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else { continue };
-            if !valid_plugin_id(&id) {
+            if !valid_plugin_id(&id) || sources.contains_key(&id) || RENAMED.iter().any(|(old, _)| *old == id) {
                 continue;
             }
             if let Ok(source) = fs::read_to_string(&path) {
@@ -792,6 +860,26 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_explicitly_supported_link_schemes() {
+        assert!(link_allowed("https://discord.com/channels/@me"));
+        assert!(link_allowed("steam://rungameid/730"));
+        assert!(link_allowed("com.epicgames.launcher://apps/foo?action=launch"));
+        for url in [
+            "file:///etc/passwd",
+            "smb://server/share",
+            "ftp://host/file",
+            "mailto://x@example.com",
+            "https://user@host/path",
+            "blob://example.com",
+            "https://",
+            "https://some host/a",
+        ] {
+            assert!(!link_allowed(url), "{url}");
+        }
+        assert!(!Config::default().auto_update, "network updates require opt-in");
+    }
+
+    #[test]
     fn strips_tracking_query_params_and_keeps_real_ones() {
         assert_eq!(strip_url_tracking("https://youtu.be/abc123?si=trackme&t=42#top"), "https://youtu.be/abc123?t=42#top");
         assert_eq!(strip_url_tracking("https://example.com/post?utm_source=x&fbclid=y"), "https://example.com/post");
@@ -830,7 +918,7 @@ mod tests {
     }
 
     #[test]
-    fn user_plugins_join_and_override_the_builtins() {
+    fn user_plugins_join_but_never_override_the_builtins() {
         let paths = scratch("sources");
         fs::create_dir_all(paths.plugins()).unwrap();
         fs::write(paths.plugins().join("mine.js"), "// mine").unwrap();
@@ -839,7 +927,8 @@ mod tests {
         let sources = plugin_sources(&paths);
         let find = |id: &str| sources.iter().find(|(found, _, _)| found == id).cloned();
         assert_eq!(find("mine"), Some(("mine".into(), "// mine".into(), false)));
-        assert_eq!(find("silent-typing").unwrap().1, "// replaced");
+        assert_eq!(find("silent-typing").unwrap().1, BUILTIN.iter().find(|b| b.id == "silent-typing").unwrap().source);
+        assert!(find("silent-typing").unwrap().2);
         assert!(find("message-logger").unwrap().2);
         assert_eq!(sources.len(), BUILTIN.len() + 1);
         _ = fs::remove_dir_all(&paths.root);

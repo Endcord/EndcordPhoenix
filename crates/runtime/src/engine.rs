@@ -472,7 +472,8 @@ impl Engine {
         if let Ok(index) = self.index(id)
             && self.plugins[index].running()
         {
-            self.dispatch(index, "apiAnswered", (request, status, body, error));
+            let body = crate::privacy::clean_json(body).unwrap_or_else(|| "null".into());
+            self.dispatch(index, "apiAnswered", (request, status, body.as_str(), error));
         }
     }
 
@@ -500,7 +501,9 @@ impl Engine {
             && self.plugins[index].running()
             && self.plugins[index].subscriptions.borrow().on.contains(event)
         {
-            self.dispatch_within(index, "observe", (event, payload), self.budget_for(event));
+            if let Some(clean) = crate::privacy::event_json(event, payload) {
+                self.dispatch_within(index, "observe", (event, clean.as_str()), self.budget_for(event));
+            }
         }
     }
 
@@ -641,22 +644,32 @@ impl Engine {
     /// Runs a gateway event through every intercept, then every listener. A retype ends the intercepts, like a drop,
     /// and the new event's listeners see it.
     pub fn gateway(&mut self, event: &str, payload: &str) -> Outcome {
+        let Some(clean) = crate::privacy::event_json(event, payload) else { return Outcome::Pass };
         let mut changed: Option<String> = None;
         let budget = self.budget_for(event);
-        for index in self.wanting(|subscriptions| subscriptions.intercept.contains(event)) {
-            let data = changed.as_deref().unwrap_or(payload);
-            match json_only(self.dispatch_within(index, "intercept", (event, data), budget)) {
-                Some(Reply::Drop) => return Outcome::Drop,
-                Some(Reply::Text(json)) => changed = Some(json),
-                Some(Reply::Retype(new_event, json)) => {
-                    self.observe(&new_event, &json);
-                    return Outcome::Retype { event: new_event, payload: json };
+        // Session initialization is always delivered to Discord unchanged. Plugins can still observe it.
+        if !event.starts_with("READY") && event != "USER_UPDATE" {
+            for index in self.wanting(|subscriptions| subscriptions.intercept.contains(event)) {
+                let data = changed.as_deref().unwrap_or(&clean);
+                match json_only(self.dispatch_within(index, "intercept", (event, data), budget)) {
+                    Some(Reply::Drop) if !crate::privacy::private_payload(payload) => return Outcome::Drop,
+                    Some(Reply::Text(json)) => changed = crate::privacy::clean_json(&json).or(changed),
+                    Some(Reply::Retype(new_event, json)) if !crate::privacy::private_payload(payload) => {
+                        if !new_event.starts_with("READY")
+                            && new_event != "USER_UPDATE"
+                            && let Some(clean) = crate::privacy::event_json(&new_event, &json)
+                        {
+                            self.observe(&new_event, &clean);
+                            return Outcome::Retype { event: new_event, payload: clean };
+                        }
+                    }
+                    _ => {}
                 }
-                Some(Reply::Same) | None => {}
             }
         }
-        self.observe(event, changed.as_deref().unwrap_or(payload));
-        changed.map_or(Outcome::Pass, Outcome::Replace)
+        let replacement = changed.as_ref().and_then(|json| crate::privacy::native_replacement(payload, json));
+        self.observe(event, if replacement.is_some() { changed.as_deref().unwrap_or(&clean) } else { &clean });
+        replacement.map_or(Outcome::Pass, Outcome::Replace)
     }
 
     fn observe(&self, event: &str, payload: &str) {
@@ -673,28 +686,30 @@ impl Engine {
 
     /// `request_json` is `{ method, path, query, body }`. Drop means: don't send it.
     pub fn request(&mut self, request_json: &str) -> Outcome {
+        let Some(clean) = crate::privacy::clean_json(request_json) else { return Outcome::Pass };
         let mut changed: Option<String> = None;
         for index in self.wanting(|subscriptions| subscriptions.request) {
-            let data = changed.as_deref().unwrap_or(request_json);
+            let data = changed.as_deref().unwrap_or(&clean);
             match json_only(self.dispatch(index, "request", (data,))) {
-                Some(Reply::Drop) => return Outcome::Drop,
-                Some(Reply::Text(json)) => changed = Some(json),
-                Some(Reply::Same | Reply::Retype(..)) | None => {}
+                Some(Reply::Drop) if !crate::privacy::private_payload(request_json) => return Outcome::Drop,
+                Some(Reply::Text(json)) => changed = crate::privacy::clean_json(&json).or(changed),
+                _ => {}
             }
         }
-        changed.map_or(Outcome::Pass, Outcome::Replace)
+        changed.and_then(|json| crate::privacy::native_replacement(request_json, &json)).map_or(Outcome::Pass, Outcome::Replace)
     }
 
     /// `response_json` is `{ status, body, request: { method, path } }`. Never Drop.
     pub fn response(&mut self, response_json: &str) -> Outcome {
+        let Some(clean) = crate::privacy::clean_json(response_json) else { return Outcome::Pass };
         let mut changed: Option<String> = None;
         for index in self.wanting(|subscriptions| subscriptions.response) {
-            let data = changed.as_deref().unwrap_or(response_json);
+            let data = changed.as_deref().unwrap_or(&clean);
             if let Some(Reply::Text(json)) = json_only(self.dispatch(index, "response", (data,))) {
-                changed = Some(json);
+                changed = crate::privacy::clean_json(&json).or(changed);
             }
         }
-        changed.map_or(Outcome::Pass, Outcome::Replace)
+        changed.and_then(|json| crate::privacy::native_replacement(response_json, &json)).map_or(Outcome::Pass, Outcome::Replace)
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -882,7 +897,7 @@ impl Engine {
         )?;
 
         let host = self.host.clone();
-        native.set("me", Function::new(ctx.clone(), move || host.me().map(|json| without_private(&json)))?)?;
+        native.set("me", Function::new(ctx.clone(), move || host.me().and_then(|json| crate::privacy::public_user(&json)))?)?;
         native.set("platform", Function::new(ctx.clone(), platform)?)?;
         native.set("version", Function::new(ctx.clone(), || ENDCORD_VERSION)?)?;
         let host = self.host.clone();
@@ -902,12 +917,14 @@ impl Engine {
         native.set(
             "api",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, request_id: u32, json: String| -> rquickjs::Result<Option<String>> {
-                check(&ctx, &allowed, Permission::Requests, "discord.request")?;
+                check(&ctx, &allowed, Permission::DiscordApi, "discord.request")?;
                 let request: ApiRequest = serde_json::from_str(&json).map_err(|error| Exception::throw_type(&ctx, &format!("discord.request: {error}")))?;
+                request.validate_profiles_route().map_err(|message| Exception::throw_message(&ctx, message))?;
                 if host.api_async(&plugin, request_id, &request) {
                     return Ok(None);
                 }
-                let response = host.api(&plugin, &request).map_err(|message| Exception::throw_message(&ctx, &message))?;
+                let mut response = host.api(&plugin, &request).map_err(|message| Exception::throw_message(&ctx, &message))?;
+                crate::privacy::sanitize(&mut response.body);
                 serde_json::to_string(&response).map(Some).map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
             })?,
         )?;
@@ -1123,17 +1140,4 @@ fn check(ctx: &Ctx<'_>, granted: &[Permission], permission: Permission, api: &st
         return Ok(());
     }
     Err(Exception::throw_message(ctx, &format!("{api} needs \"{}\" in the plugin's permissions", permission.name())))
-}
-
-/// The signed-in user as plugins see it: no email or phone, which READY carries and no plugin needs
-fn without_private(json: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(json) {
-        Ok(serde_json::Value::Object(mut user)) => {
-            for key in ["email", "phone"] {
-                user.remove(key);
-            }
-            serde_json::Value::Object(user).to_string()
-        }
-        _ => json.to_owned(),
-    }
 }

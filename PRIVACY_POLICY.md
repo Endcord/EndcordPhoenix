@@ -1,29 +1,50 @@
 # Privacy
 
-Endcord Phoenix runs on your computer inside Discord. It has no account system, no analytics and no telemetry of its
-own.
+Endcord Phoenix runs locally inside Discord. Endcord has no separate account system, analytics service or telemetry
+endpoint of its own. Plugins can still process the events and message text that their declared capabilities expose;
+only enable code you trust. Discord's own networking is not controlled by Endcord's offline mode.
 
-Endcord itself contacts:
+## Network access
 
-- GitHub releases, to check for and download updates. This can be turned off in the Updater settings, and offline mode
-  stops it along with everything else below.
-- #profiles on the Endcord server, as your signed-in account, to show other users' shared profiles. If that read
-  fails, CustomProfile may read your profile mirror URL instead (the repository's `profiles-mirror` branch by default;
-  it can be cleared in the plugin's settings).
-- The Endcord server link only when you click it.
+Endcord-managed destinations depend on features you enable:
 
-Plugins you turn on can contact the services they name:
+- GitHub releases: manual update checks and optionally automatic checks. Automatic checks are off for new configurations.
+- Custom Profile: if you opt in to its Discord API setting, the built-in plugin may read and post in the Endcord
+  server's #profiles channel as your account. Showing other profiles is off by default. An optional mirror on
+  raw.githubusercontent.com is blank by default; enabling it sends a request to that host. Shared profiles may cause
+  picture loads from Discord's approved CDN hosts.
+- ClearURLs downloads its rule list from raw.githubusercontent.com.
+- Translate sends selected or automatically translated message text, and language settings, to translate.googleapis.com.
+- GlobalBadges downloads its badge list from badges.equicord.org; it may load approved badge-service and Discord CDN images.
+- Moyai and WebcamStartNotifier download their declared sound effects from raw.githubusercontent.com when first played;
+  AntiSnitch downloads its declared alarm from www.myinstants.com. The oneko cat sprite on Windows is fetched from a
+  pinned GitHub commit when not cached. Cached media stays on disk until cleared.
+- Installing a linked third-party plugin downloads its source from the URL you choose. Updating it requires approving
+  the replacement source; the saved link must not contain credentials or query tokens.
+- A link is opened in your own browser or approved game launcher when a plugin explicitly requests it. That application
+  has its own networking and privacy policy.
 
-- ClearURLs downloads its rule list from GitHub.
-- Translate sends the selected text to Google Translate.
-- AntiSnitch plays its alarm from a sound URL, and GlobalBadges asks `badges.equicord.org` for badges. Both addresses
-  are in their settings.
-- CustomProfile reads profile pictures and banners from the addresses in shared profiles.
-- Any plugin using `net` can reach an HTTPS address it names. Those requests never carry Discord's cookies or token.
-- Any plugin with the `requests` permission can send Discord API requests as your signed-in account through
-  `ctx.discord.request`. The host adds Discord's session token outside the plugin; plugins cannot read your Discord
-  token, email or phone number.
+Plugin HTTPS calls are restricted to the built-in plugin's approved destinations. They don't carry Discord's session
+credentials. `discord.request` is distinct from HTTP interception: it is approved only for the built-in Custom Profile
+and the specific profiles channel, with request limits. The host adds the account authorization privately. It does not
+expose the authorization header to JavaScript. Plugin-facing gateway objects and API responses are filtered for known
+sensitive fields, and `discord.me()` exposes a limited set of public display fields. This is not a guarantee that message
+text, free-form data or other user-supplied content contains no personal information.
 
-Everything Endcord stores stays in its data folder: `%APPDATA%\EndcordPhoenix` on Windows or
-`~/.local/share/EndcordPhoenix` on Linux. Removing that folder removes all of it. Logs stay there too, and secrets
-marked in plugin settings are redacted.
+Offline mode stops new Endcord-managed fetches and cancels in-flight network work where supported; synchronous native
+network calls may only stop at a blocking-call boundary. Native Discord traffic, already-open external applications,
+and already-cached local media are separate.
+
+## Local storage and diagnostics
+
+Endcord keeps settings, plugin storage, snapshots, logs, caches and update data in `%APPDATA%\EndcordPhoenix` on Windows
+or `~/.local/share/EndcordPhoenix` (or `$XDG_DATA_HOME/EndcordPhoenix`) on Linux. Plugin storage may include shared profiles
+or logged messages. Message Logger can optionally expire saved history after a chosen number of days. Those files are not encrypted at rest; on Unix known data is restricted to the owning user. New
+snapshots preserve plugin switches rather than secret settings. Logs omit plugin-provided text and toast bodies;
+Copy diagnostics does not attach raw log lines or plugin error text. On Linux, notification bodies are passed through
+the session D-Bus service when the required system Python/Gio bindings are present; otherwise the notification is generic.
+Your operating system's notification service can retain its own history.
+
+The Privacy actions can queue deletion of plugin storage or all known Endcord user data on restart (with confirmation).
+Deliberate deletion is irreversible. Existing backups and ordinary installation files are not silently removed. Discord's
+own data and unrelated files are not removed by Endcord's data cleanup.

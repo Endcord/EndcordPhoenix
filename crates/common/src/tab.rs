@@ -4,6 +4,19 @@ use std::io;
 
 use crate::{Config, Paths, plugin_sources, valid_plugin_id};
 
+/// Why a built-in plugin cannot run on the current platform, if applicable.
+/// Keep its saved setting intact so moving the configuration to a supported platform still works.
+pub fn plugin_platform_reason(id: &str) -> Option<&'static str> {
+    if cfg!(windows) {
+        return None;
+    }
+    match id {
+        "title" => Some("Window title hooks are only available on Windows."),
+        "oneko" => Some("The pet overlay is only available on Windows."),
+        _ => None,
+    }
+}
+
 /// One plugin row in the tab
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRow {
@@ -11,6 +24,8 @@ pub struct PluginRow {
     /// Shipped with Endcord, not a user's `plugins\*.js` file
     pub builtin: bool,
     pub enabled: bool,
+    /// Third-party plugins need explicit approval of the exact source shown.
+    pub approval_hash: Option<String>,
 }
 
 /// Every plugin the loader knows, sorted by id, with its switch state from the config
@@ -18,9 +33,10 @@ pub fn plugin_rows(paths: &Paths) -> Vec<PluginRow> {
     let config = Config::load(paths);
     plugin_sources(paths)
         .into_iter()
-        .map(|(id, _source, builtin)| {
-            let enabled = config.enabled(&id);
-            PluginRow { id, builtin, enabled }
+        .map(|(id, source, builtin)| {
+            let enabled = config.source_enabled(&id, &source, builtin) && plugin_platform_reason(&id).is_none();
+            let approval_hash = (!builtin).then(|| crate::sha256::hex(source.as_bytes()));
+            PluginRow { id, builtin, enabled, approval_hash }
         })
         .collect()
 }
@@ -31,7 +47,50 @@ pub fn set_plugin(paths: &Paths, id: &str, enabled: bool) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plugin id"));
     }
     let mut config = Config::load(paths);
+    if enabled && !crate::BUILTIN.iter().any(|b| b.id == id) && paths.plugins().join(format!("{id}.js")).is_file() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "approve the plugin source before enabling"));
+    }
     config.plugins.insert(id.to_owned(), enabled);
+    if !enabled {
+        config.plugin_approvals.remove(id);
+        config.plugin_permission_approvals.remove(id);
+    }
+    config.save(paths)
+}
+
+/// The enable action must carry the hash of the source displayed to the user. If it changed since drawing, refuse.
+pub fn set_plugin_source(paths: &Paths, id: &str, hash: &str, enabled: bool) -> io::Result<()> {
+    if !enabled {
+        return set_plugin(paths, id, false);
+    }
+    let source = plugin_sources(paths)
+        .into_iter()
+        .find(|(source_id, _, builtin)| source_id == id && !builtin)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "third-party plugin not found"))?;
+    if crate::sha256::hex(source.1.as_bytes()) != hash {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "plugin changed since it was displayed; review and try again"));
+    }
+    let mut config = Config::load(paths);
+    if config.plugin_approvals.get(id).is_none_or(|approved| approved != hash) {
+        config.plugin_permission_approvals.remove(id);
+    }
+    config.plugin_approvals.insert(id.to_owned(), hash.to_owned());
+    config.plugins.insert(id.to_owned(), true);
+    config.save(paths)
+}
+
+/// Approve exactly the permissions displayed for this already-approved source. The runtime compares the actual
+/// definition against the grant before it starts a plugin; dynamic declarations cannot expand this grant.
+pub fn set_plugin_permissions(paths: &Paths, id: &str, hash: &str, permissions: &[String]) -> io::Result<()> {
+    let source = plugin_sources(paths)
+        .into_iter()
+        .find(|(source_id, _, builtin)| source_id == id && !builtin)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "third-party plugin not found"))?;
+    let mut config = Config::load(paths);
+    if !config.source_enabled(id, &source.1, false) || crate::sha256::hex(source.1.as_bytes()) != hash {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "plugin changed since it was displayed; review and try again"));
+    }
+    config.plugin_permission_approvals.insert(id.to_owned(), permissions.to_vec());
     config.save(paths)
 }
 
@@ -52,11 +111,33 @@ pub fn shown_link(link: &str) -> &str {
     link.split(['?', '#']).next().unwrap_or_default()
 }
 
-/// A plugin's id from the link to its file: the file name without `.js`, made a valid id
+/// Only a plain HTTPS URL is saved for later update checks. Query/fragment links are one-time installs.
+pub fn persistable_link(link: &str) -> bool {
+    !link.contains(['?', '#']) && plugin_id_from_link(link).is_ok()
+}
+
+/// Remove previously saved credential-bearing URLs from an existing, readable config without rewriting other values.
+pub fn scrub_saved_links(paths: &Paths) -> io::Result<()> {
+    let Ok(bytes) = std::fs::read(paths.config()) else { return Ok(()) };
+    let Ok(mut config) = serde_json::from_slice::<serde_json::Value>(crate::without_bom(&bytes)) else { return Ok(()) };
+    let Some(links) = config.get_mut("plugin_links").and_then(serde_json::Value::as_object_mut) else { return Ok(()) };
+    let count = links.len();
+    links.retain(|_, link| link.as_str().is_some_and(persistable_link));
+    if links.len() != count {
+        crate::write_atomic(&paths.config(), &serde_json::to_vec_pretty(&config).map_err(io::Error::other)?)?;
+    }
+    Ok(())
+}
+
+/// A plugin's id from the link to its file: the file name without `.js`, made a valid id.
 pub fn plugin_id_from_link(link: &str) -> Result<String, String> {
     let link = link.trim();
     let Some(rest) = link.strip_prefix("https://") else { return Err("only https links are installed".into()) };
     let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, _) = path.split_once('/').ok_or("the link needs a host and file path")?;
+    if authority.is_empty() || authority.contains(['@', '%']) || link.contains(char::from(92)) || link.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("the link has an invalid or credential-bearing host".into());
+    }
     let file = path.rsplit('/').next().unwrap_or_default();
     let Some(stem) = file.strip_suffix(".js") else { return Err("the link isn't to a .js file".into()) };
     let mut id = String::new();
@@ -80,7 +161,7 @@ pub const MAX_PLUGIN_FILE: usize = 1 << 20;
 /// Writes a downloaded plugin into the plugins folder, turned off. Returns its id and whether it replaced one.
 pub fn install_plugin(paths: &Paths, link: &str, source: &[u8]) -> Result<(String, bool), String> {
     let id = plugin_id_from_link(link)?;
-    if crate::BUILTIN.iter().any(|builtin| builtin.id == id) {
+    if crate::BUILTIN.iter().any(|builtin| builtin.id == id) || crate::RENAMED.iter().any(|(old, _)| *old == id) {
         return Err(format!("{id} is a built-in plugin's name"));
     }
     if source.len() > MAX_PLUGIN_FILE {
@@ -95,23 +176,35 @@ pub fn install_plugin(paths: &Paths, link: &str, source: &[u8]) -> Result<(Strin
     }
     let file = paths.plugins().join(format!("{id}.js"));
     let replaced = file.exists();
-    if replaced && !Config::load(paths).plugin_links.contains_key(&id) {
-        return Err(format!("you already have a plugin named {id} that didn't come from a link"));
+    let mut config = Config::load(paths);
+    if replaced {
+        let existing = config.plugin_links.get(&id).ok_or_else(|| format!("you already have a plugin named {id} that didn't come from a saved link"))?;
+        if existing != shown_link(link.trim()) {
+            return Err(format!("{id} is pinned to a different source link"));
+        }
     }
+    // Revoke prior approval before replacing bytes. Next approval must use the new source hash.
+    config.plugins.insert(id.clone(), false);
+    config.plugin_approvals.remove(&id);
+    config.plugin_permission_approvals.remove(&id);
+    if persistable_link(link.trim()) {
+        config.plugin_links.insert(id.clone(), link.trim().to_owned());
+    } else {
+        config.plugin_links.remove(&id);
+    }
+    config.save(paths).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(paths.plugins()).map_err(|error| error.to_string())?;
     crate::write_atomic(&file, source).map_err(|error| error.to_string())?;
-    let mut config = Config::load(paths);
-    if !replaced {
-        config.plugins.insert(id.clone(), false);
-    }
-    config.plugin_links.insert(id.clone(), link.trim().to_owned());
-    config.save(paths).map_err(|error| error.to_string())?;
     Ok((id, replaced))
 }
 
 /// Plugins installed from a link that are still in the plugins folder, with their link
 pub fn linked_plugins(paths: &Paths) -> Vec<(String, String)> {
-    Config::load(paths).plugin_links.into_iter().filter(|(id, _)| valid_plugin_id(id) && paths.plugins().join(format!("{id}.js")).is_file()).collect()
+    Config::load(paths)
+        .plugin_links
+        .into_iter()
+        .filter(|(id, link)| valid_plugin_id(id) && persistable_link(link) && paths.plugins().join(format!("{id}.js")).is_file())
+        .collect()
 }
 
 /// The permissions in `new` that `old` didn't have. An update asking for any is refused until it is installed again.
@@ -161,6 +254,24 @@ mod tests {
     }
 
     #[test]
+    fn platform_gated_plugins_are_off_without_losing_their_preferences() {
+        let paths = scratch("platform");
+        let mut config = Config::load(&paths);
+        for id in ["title", "oneko"] {
+            config.plugins.insert(id.to_owned(), true);
+        }
+        config.save(&paths).unwrap();
+        for id in ["title", "oneko"] {
+            let row = plugin_rows(&paths).into_iter().find(|row| row.id == id).unwrap();
+            assert_eq!(row.enabled, cfg!(windows));
+            assert_eq!(plugin_platform_reason(id).is_none(), cfg!(windows));
+            assert!(Config::load(&paths).enabled(id));
+        }
+        assert!(plugin_platform_reason("silent-typing").is_none());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn every_builtin_is_listed_and_starts_off() {
         let paths = scratch("off");
         let rows = plugin_rows(&paths);
@@ -184,14 +295,14 @@ mod tests {
     }
 
     #[test]
-    fn a_user_file_with_a_builtin_id_replaces_it_and_is_not_builtin() {
+    fn a_user_file_with_a_builtin_id_cannot_replace_it() {
         let paths = scratch("replace");
         fs::create_dir_all(paths.plugins()).unwrap();
         let id = BUILTIN[0].id;
         fs::write(paths.plugins().join(format!("{id}.js")), "export default definePlugin({});").unwrap();
         let row = plugin_rows(&paths).into_iter().find(|row| row.id == id).unwrap();
-        assert!(!row.builtin);
-        assert_eq!(plugin_rows(&paths).len(), BUILTIN.len(), "replacing adds no row");
+        assert!(row.builtin);
+        assert_eq!(plugin_rows(&paths).len(), BUILTIN.len(), "a shadowing file adds no row");
     }
 
     #[test]
@@ -200,6 +311,54 @@ mod tests {
         fs::create_dir_all(paths.plugins()).unwrap();
         fs::write(paths.plugins().join("bad name.js"), "x").unwrap();
         assert!(!plugin_rows(&paths).iter().any(|row| row.id.contains(' ')));
+    }
+
+    #[test]
+    fn third_party_source_approval_is_exact_and_replacement_revokes_it() {
+        let paths = scratch("approval");
+        let source = b"export default definePlugin({ name: 'first' });";
+        let newer = b"export default definePlugin({ name: 'second', permissions: ['net'] });";
+        let link = "https://example.com/third-party.js";
+        let (id, _) = install_plugin(&paths, link, source).unwrap();
+        let original = crate::sha256::hex(source);
+        assert!(set_plugin(&paths, &id, true).is_err());
+        set_plugin_source(&paths, &id, &original, true).unwrap();
+        assert!(plugin_rows(&paths).into_iter().find(|row| row.id == id).unwrap().enabled);
+        fs::write(paths.plugins().join(format!("{id}.js")), newer).unwrap();
+        assert!(!plugin_rows(&paths).into_iter().find(|row| row.id == id).unwrap().enabled);
+        assert!(set_plugin_source(&paths, &id, &original, true).is_err());
+        let hash = crate::sha256::hex(newer);
+        set_plugin_source(&paths, &id, &hash, true).unwrap();
+        let permissions = vec!["net".to_owned()];
+        assert!(!Config::load(&paths).permissions_approved(&id, &permissions));
+        set_plugin_permissions(&paths, &id, &hash, &permissions).unwrap();
+        assert!(Config::load(&paths).permissions_approved(&id, &permissions));
+        assert!(!Config::load(&paths).permissions_approved(&id, &["net".into(), "gateway".into()]));
+        assert!(install_plugin(&paths, "https://other.example/third-party.js", source).is_err());
+        install_plugin(&paths, link, source).unwrap();
+        let config = Config::load(&paths);
+        assert!(!config.enabled(&id) && !config.plugin_approvals.contains_key(&id) && !config.plugin_permission_approvals.contains_key(&id));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn secret_source_link_is_not_stored() {
+        let paths = scratch("secret-link");
+        let source = b"export default definePlugin({});";
+        install_plugin(&paths, "https://example.com/signed.js?token=secret", source).unwrap();
+        assert!(linked_plugins(&paths).is_empty());
+        assert!(!fs::read_to_string(paths.config()).unwrap().contains("secret"));
+        assert!(plugin_id_from_link("https://user:password@example.com/x.js").is_err());
+        fs::write(
+            paths.config(),
+            r#"{"plugin_links":{"signed":"https://example.com/signed.js?token=secret","public":"https://example.com/public.js"},"other":true}"#,
+        )
+        .unwrap();
+        scrub_saved_links(&paths).unwrap();
+        let scrubbed = fs::read_to_string(paths.config()).unwrap();
+        assert!(!scrubbed.contains("secret"));
+        assert!(scrubbed.contains("public.js") && scrubbed.contains("other"));
+        _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]

@@ -21,6 +21,27 @@ pub struct PhoenixHost {
     errors: RwLock<HashMap<String, u32>>,
 }
 
+// The authenticated capability belongs to a single built-in plugin. Admission is before spawning a worker,
+// so neither rapid requests nor never-ending in-flight requests can create unbounded threads.
+static API_GATE: std::sync::Mutex<(bool, Option<std::time::Instant>)> = std::sync::Mutex::new((false, None));
+struct ApiPermit;
+impl ApiPermit {
+    fn acquire() -> Option<Self> {
+        let mut gate = API_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        if gate.0 || gate.1.is_some_and(|previous| now.duration_since(previous) < std::time::Duration::from_millis(450)) {
+            return None;
+        }
+        *gate = (true, Some(now));
+        Some(Self)
+    }
+}
+impl Drop for ApiPermit {
+    fn drop(&mut self) {
+        API_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0 = false;
+    }
+}
+
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
         Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default() }
@@ -48,11 +69,13 @@ impl PhoenixHost {
 }
 
 impl Host for PhoenixHost {
-    fn log(&self, plugin: &str, level: Level, message: &str) {
+    fn log(&self, plugin: &str, level: Level, _message: &str) {
         if level == Level::Error {
             *self.errors.write().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(plugin.to_owned()).or_default() += 1;
         }
-        self.log.write(plugin, level, message);
+        // Arbitrary strings from plugins (including thrown errors) can contain DM text, secrets and account data.
+        // The level and count remain useful, without persisting the potentially private message itself.
+        self.log.write(plugin, level, "plugin log (details omitted for privacy)");
     }
 
     fn read(&self, plugin: &str, area: Area) -> Option<String> {
@@ -78,7 +101,7 @@ impl Host for PhoenixHost {
     }
 
     fn toast(&self, plugin: &str, text: &str) {
-        self.log.write(plugin, Level::Info, &format!("toast: {text}"));
+        self.log.write(plugin, Level::Info, "toast shown (content omitted)");
         #[cfg(any(windows, unix))]
         {
             let title = self.names.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(plugin).cloned().unwrap_or_else(|| plugin.to_owned());
@@ -94,12 +117,34 @@ impl Host for PhoenixHost {
     }
 
     fn api_async(&self, plugin: &str, request: u32, data: &ApiRequest) -> bool {
+        let reject = |message: &str| {
+            crate::running::api_answered(plugin.to_owned(), request, Err(message.to_owned()));
+            true
+        };
+        if plugin != "custom-profile" {
+            return reject("discord.request: only the built-in Custom Profile can use this capability");
+        }
+        if !self
+            .read(plugin, Area::Settings)
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+            .is_some_and(|settings| settings.get("allowDiscordApi").and_then(serde_json::Value::as_bool) == Some(true))
+        {
+            return reject("discord.request: enable Allow Discord API for profiles in Custom Profile settings first");
+        }
+        if let Err(message) = data.validate_profiles_route() {
+            return reject(message);
+        }
+        let Some(permit) = ApiPermit::acquire() else {
+            crate::running::api_answered(plugin.to_owned(), request, Ok(ApiResponse { status: 429, body: serde_json::json!({"retry_after": 1}) }));
+            return true;
+        };
         let plugin = plugin.to_owned();
         let data = data.clone();
         std::thread::Builder::new()
             .name("endcord-api".into())
             .spawn(move || {
                 let answer = crate::api::call(&data);
+                drop(permit);
                 crate::running::api_answered(plugin, request, answer);
             })
             .is_ok()
@@ -161,7 +206,11 @@ impl Host for PhoenixHost {
         }
     }
 
-    fn play_sound(&self, _plugin: &str, url: &str, volume: f64) -> bool {
+    fn play_sound(&self, plugin: &str, url: &str, volume: f64) -> bool {
+        if !allowed_sound(plugin, url) {
+            self.log.write(plugin, Level::Warn, "ui.playSound: unapproved sound URL");
+            return false;
+        }
         #[cfg(windows)]
         return crate::sound::play(url, volume);
         #[cfg(unix)]
@@ -183,11 +232,11 @@ impl Host for PhoenixHost {
     fn open(&self, plugin: &str, url: &str) {
         #[cfg(windows)]
         if !crate::window::open_link(url) {
-            self.log.write(plugin, Level::Warn, "ui.open: only http and https links open");
+            self.log.write(plugin, Level::Warn, "ui.open: URL scheme refused or could not open");
         }
         #[cfg(unix)]
         if !crate::unix::open_link(url) {
-            self.log.write(plugin, Level::Warn, "ui.open: only http and https links open");
+            self.log.write(plugin, Level::Warn, "ui.open: URL scheme refused or could not open");
         }
         #[cfg(not(any(windows, unix)))]
         let _ = (plugin, url);
@@ -307,6 +356,34 @@ impl Host for PhoenixHost {
     }
 }
 
+/// Only media endpoints declared by these shipped plugins are approved. Remote sounds are never a generic fetch API.
+fn allowed_sound(plugin: &str, url: &str) -> bool {
+    match plugin {
+        "moyai" => matches!(
+            url,
+            "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/moyai/moyai.mp3"
+                | "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/moyai/moyai.wav"
+        ),
+        "anti-snitch" => url == "https://www.myinstants.com/media/sounds/nextel-walkie-talkie.mp3",
+        "webcam-start-notifier" => matches!(
+            url,
+            "https://raw.githubusercontent.com/redbaron2k7/videoStartNotifier/117738bff76699a89531a067e321b6406bffbc88/start.mp3"
+                | "https://raw.githubusercontent.com/redbaron2k7/videoStartNotifier/117738bff76699a89531a067e321b6406bffbc88/stop.mp3"
+        ),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn remote_sounds_are_explicitly_approved() {
+    let url = "https://www.myinstants.com/media/sounds/nextel-walkie-talkie.mp3";
+    assert!(allowed_sound("anti-snitch", url));
+    assert!(!allowed_sound("other", url));
+    assert!(!allowed_sound("anti-snitch", "https://www.myinstants.com/other.mp3"));
+    assert!(!allowed_sound("moyai", "https://127.0.0.1/test.mp3"));
+}
+
 /// F-keys a plugin asked to hold back on Linux, index n for F(n+1)
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 static HELD_KEYS: [AtomicU32; 12] = [const { AtomicU32::new(0) }; 12];
@@ -370,4 +447,26 @@ pub(crate) fn copy_to_clipboard(text: &str) -> bool {
         CloseClipboard();
     }
     done
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_log_keeps_error_count_but_not_private_text() {
+        let folder = std::env::temp_dir().join(format!("endcord-private-host-{}", std::process::id()));
+        let paths = Paths::at(&folder);
+        let log = Arc::new(Log::open(&paths.log()));
+        let host = PhoenixHost::new(paths.clone(), log);
+        host.log("test-plugin", Level::Info, "synthetic private message");
+        host.log("test-plugin", Level::Error, "synthetic secret from a thrown error");
+        assert_eq!(host.errors("test-plugin"), 1);
+        let log_text = fs::read_to_string(paths.log()).unwrap();
+        assert!(log_text.contains("test-plugin"));
+        assert!(log_text.contains("ERROR"));
+        assert!(!log_text.contains("synthetic"));
+        drop(host);
+        _ = fs::remove_dir_all(folder);
+    }
 }

@@ -3,7 +3,7 @@
 //! `--dry-run` loads Endcord into a Discord that never runs, and `--exe`, `--dll` and `--home` take paths.
 //! `--check-update` only downloads a newer release, for the Updater page's button. `--reset-guard` turns back on what
 //! the crash guard turned off, on every Discord build. `--rollback` puts back the version the last update replaced and
-//! never installs the one it went back from again.
+//! never installs the one it went back from again. `--uninstall --purge-data` also erases known Endcord user data (Discord must be closed).
 //! On Linux the same flags work, with the loader preloaded through `LD_PRELOAD`. macOS takes `--exe` and the same
 //! preload, but a Discord signed with the hardened runtime ignores it.
 
@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let (mut restart, mut plain, mut dry_run, mut no_update, mut check_only, mut minimized) = (false, false, false, false, false, false);
     let (mut reset_guard, mut roll_back) = (false, false);
-    let (mut install_menu, mut uninstall_menu) = (false, false);
+    let (mut install_menu, mut uninstall_menu, mut purge_data) = (false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -34,6 +34,7 @@ fn main() -> ExitCode {
             "--rollback" => roll_back = true,
             "--install" => install_menu = true,
             "--uninstall" => uninstall_menu = true,
+            "--purge-data" => purge_data = true,
             // Absolute, since Discord runs from its own folder
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
@@ -45,6 +46,24 @@ fn main() -> ExitCode {
         }
     }
     let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    if purge_data {
+        if !uninstall_menu || install_menu {
+            eprintln!("--purge-data requires --uninstall, not --install");
+            return ExitCode::from(2);
+        }
+        if let Some(discord) = exe.clone().or_else(phoenix_exe)
+            && !running(&discord).is_empty()
+        {
+            eprintln!("close Discord Phoenix before uninstalling its Endcord data");
+            return ExitCode::from(1);
+        }
+        if let Err(error) = endcord_common::privacy_data::purge_closed(&paths, endcord_common::privacy_data::Purge::All) {
+            eprintln!("couldn't erase Endcord data: {error}");
+            return ExitCode::from(1);
+        }
+        println!("erased known Endcord user data");
+    }
+
     if check_only {
         check_now(&paths);
         return ExitCode::SUCCESS;
@@ -97,6 +116,11 @@ fn main() -> ExitCode {
         endcord_common::boot::forget(&paths);
         std::thread::sleep(Duration::from_millis(500));
     }
+    if !dry_run && let Err(error) = endcord_common::privacy_data::apply_pending(&paths) {
+        eprintln!("couldn't complete the confirmed Endcord data deletion: {error}");
+        return ExitCode::from(1);
+    }
+    endcord_common::privacy_data::protect_existing(&paths);
     if plain {
         return match std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(&exe)).spawn() {
             Ok(child) => {
@@ -232,7 +256,7 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args().skip(1);
     let (mut restart, mut plain, mut no_update, mut check_only) = (false, false, false, false);
-    let (mut reset_guard, mut roll_back, mut install_menu, mut uninstall_menu) = (false, false, false, false);
+    let (mut reset_guard, mut roll_back, mut install_menu, mut uninstall_menu, mut purge_data) = (false, false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -245,6 +269,7 @@ fn main() -> ExitCode {
             "--rollback" => roll_back = true,
             "--install" => install_menu = true,
             "--uninstall" => uninstall_menu = true,
+            "--purge-data" => purge_data = true,
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(absolute),
             "--home" => home = args.next().map(absolute),
@@ -255,6 +280,24 @@ fn main() -> ExitCode {
         }
     }
     let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    if purge_data {
+        if !uninstall_menu || install_menu {
+            eprintln!("--purge-data requires --uninstall, not --install");
+            return ExitCode::from(2);
+        }
+        if let Some(discord) = exe.clone().or_else(phoenix_exe)
+            && !running(&discord).is_empty()
+        {
+            eprintln!("close Discord Phoenix before uninstalling its Endcord data");
+            return ExitCode::from(1);
+        }
+        if let Err(error) = endcord_common::privacy_data::purge_closed(&paths, endcord_common::privacy_data::Purge::All) {
+            eprintln!("couldn't erase Endcord data: {error}");
+            return ExitCode::from(1);
+        }
+        println!("erased known Endcord user data");
+    }
+
     if install_menu || uninstall_menu {
         return handle_desktop_install(&paths, install_menu);
     }
@@ -302,6 +345,11 @@ fn main() -> ExitCode {
         endcord_common::boot::forget(&paths);
         std::thread::sleep(Duration::from_millis(500));
     }
+    if let Err(error) = endcord_common::privacy_data::apply_pending(&paths) {
+        eprintln!("couldn't complete the confirmed Endcord data deletion: {error}");
+        return ExitCode::from(1);
+    }
+    endcord_common::privacy_data::protect_existing(&paths);
     if plain {
         return match std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(&exe)).spawn() {
             Ok(child) => {

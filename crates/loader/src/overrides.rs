@@ -26,9 +26,52 @@ struct Override {
 static OVERRIDES: RwLock<Vec<Override>> = RwLock::new(Vec::new());
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
+/// A user override is local display data, never an identity/account or auth setting. Nested fields must also match
+/// the cosmetic schema so a plugin cannot inject arbitrary Discord structures through a permitted key.
+fn string_or_null(value: &Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(|text| text.len() <= 300)
+}
+fn integer(value: &Value) -> bool {
+    value.is_i64() || value.is_u64()
+}
+fn cosmetic_object(value: &Value, fields: &[(&str, fn(&Value) -> bool)]) -> bool {
+    value.is_null()
+        || value
+            .as_object()
+            .is_some_and(|object| object.iter().all(|(key, value)| fields.iter().find(|(allowed, _)| *allowed == key).is_some_and(|(_, valid)| valid(value))))
+}
+fn decoration(value: &Value) -> bool {
+    cosmetic_object(value, &[("asset", string_or_null), ("sku_id", string_or_null), ("expires_at", string_or_null)])
+}
+fn nameplate(value: &Value) -> bool {
+    cosmetic_object(
+        value,
+        &[("asset", string_or_null), ("sku_id", string_or_null), ("label", string_or_null), ("palette", string_or_null), ("expires_at", string_or_null)],
+    )
+}
+fn colors(value: &Value) -> bool {
+    value.as_array().is_some_and(|values| values.len() <= 2 && values.iter().all(integer))
+}
+fn cosmetic_field(key: &str, value: &Value) -> bool {
+    match key {
+        "username" | "global_name" | "avatar" | "banner" => string_or_null(value),
+        "accent_color" => value.is_null() || integer(value),
+        "public_flags" | MEMBER_SINCE => integer(value),
+        // FakeNitro changes only the local appearance; never touch account flags or any signed-in credentials.
+        "premium_type" => value.as_u64().is_some_and(|value| value <= 3),
+        "avatar_decoration_data" => decoration(value),
+        "collectibles" => cosmetic_object(value, &[("nameplate", nameplate)]),
+        "display_name_styles" => cosmetic_object(value, &[("font_id", integer), ("effect_id", integer), ("colors", colors)]),
+        _ => false,
+    }
+}
+
 /// `user` is an id or `@me`. Returns a handle, or 0 if `fields` isn't a JSON object or `user` isn't an id.
 pub fn add(plugin: &str, user: &str, fields: &str) -> u32 {
     let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(fields) else { return 0 };
+    if !fields.iter().all(|(key, value)| cosmetic_field(key, value)) {
+        return 0;
+    }
     if user != ME && (user.is_empty() || user.len() > 24 || !user.bytes().all(|b| b.is_ascii_digit())) {
         return 0;
     }
@@ -175,6 +218,23 @@ mod tests {
         remove("custom-profile", handle);
         remove("fake-nitro", me);
         assert!(apply(frame, Some("7")).is_none());
+    }
+
+    #[test]
+    fn account_and_identity_fields_cannot_be_overridden() {
+        for field in [
+            r#"{"id":"2"}"#,
+            r#"{"email":"private"}"#,
+            r#"{"phone":"private"}"#,
+            r#"{"flags":1}"#,
+            r#"{"username":"ok","token":"private"}"#,
+            r#"{"collectibles":{"nameplate":{"token":"private"}}}"#,
+        ] {
+            assert_eq!(add("x", "42", field), 0, "{field}");
+        }
+        let handle = add("x", "42", r#"{"username":"display","collectibles":{"nameplate":{"asset":"cosmetic","expires_at":null}}}"#);
+        assert_ne!(handle, 0);
+        remove("x", handle);
     }
 
     #[test]

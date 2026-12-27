@@ -4,24 +4,29 @@
 
 Please use GitHub's private vulnerability reporting for this repository instead of opening a public issue. Include the
 Endcord version, the Discord Phoenix build and platform, and enough steps to reproduce it. If the report is about a
-downloaded update, keep the archive and `SHA256SUMS` around.
+downloaded update, keep the archive and `SHA256SUMS` around. Don't attach raw logs, messages, credentials or profile data.
 
 ## What matters here
 
-Endcord runs inside Discord and can see what Discord sends and what you type before it is sent. The parts that keep
-that safe are:
+Endcord runs inside Discord and can see what Discord sends and what you type before it is sent. Its protections include:
 
-- Plugins never receive your Discord token or cookies. `ctx.net` requests carry neither, and `ctx.discord.me()` leaves
-  out your email and phone.
-- Each plugin has its own QuickJS runtime, declared permissions, time and memory limits, and capped storage.
-- Endcord's own downloads are checked against the release's `SHA256SUMS`, the signature once release keys are set up,
-  and the binary headers. Nothing downloaded is run as a program.
+- The session authorization header stays in the native host; `ctx.net` calls do not carry Discord credentials. Direct
+  `ctx.discord.request` requires the separate `discord-api` permission, explicit Custom Profile opt-in, a narrow endpoint
+  allowlist and request limits. Structured plugin-facing event and API data has a sensitive-field filter, and
+  `ctx.discord.me()` returns public display fields only. Free-form message content may still contain private information.
+- Plugins have separate QuickJS runtimes, declared permissions, time and memory limits and bounded storage. Third-party
+  source is approved by exact SHA-256 before evaluation, and its declared permissions are approved separately before start. It cannot replace a built-in ID; changed bytes revoke prior approvals.
+- The network client restricts destinations, headers and redirects. On Linux the authorization secret does not go in
+  a temporary curl configuration file or command-line argument. Offline mode prevents new Endcord requests.
+- Data files use owner-only permissions on Unix; this is not encryption at rest. Logs and diagnostics omit plugin text.
+- Updates are checked against signed `SHA256SUMS` and binary headers. The release signing keys are not in the repository;
+  see `docs/RELEASING.md`.
 - Locators resolve to one function or fail. Discord builds Endcord does not recognise are left alone rather than
   patched at a guessed address.
-- The release signing keys are not in the repository. See `docs/RELEASING.md`.
 
-Out of scope: crashes or data loss inside Discord Phoenix itself, and plugins contacting services you turned on.
+No third-party plugin should be treated as trusted with confidential message content solely because it declares
+permissions. Existing installed data and Windows live-hook behavior are separate from synthetic tests.
 
 ## Supported versions
 
-Only the latest release and the current `architecture` branch get fixes. There is no older-version backport policy.
+Only the latest release and the current development branch get fixes. There is no older-version backport policy.

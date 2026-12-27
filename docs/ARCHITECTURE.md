@@ -35,7 +35,7 @@ Everything lives under `%APPDATA%\EndcordPhoenix` on Windows or `$XDG_DATA_HOME/
 | `plugins/` | Your own plugins, as `.js` files |
 | `settings/<id>.json` | Each plugin's options |
 | `storage/` | Data plugins keep, at most 16 MB each |
-| `snapshots/` | Copies of `config.json` and every plugin's settings: one a day, and one before a profile switch, a pack or a restore; fourteen at most, seven of them daily. The Endcord page restores them |
+| `snapshots/` | Plugin enabled/disabled states only: one a day, and one before a profile switch, a pack or a restore. Secret settings, plugin links and storage are not snapshotted |
 | `status.json` | What the loader found, hooked and runs |
 | `starting.json`, `last-good.json` | Starts that ended early, and the plugins of the last one that stayed up |
 | `crash.json` | A fault inside one of Endcord's hooks, written as it happens and read at the next start |
@@ -66,10 +66,10 @@ section back before Discord's load path runs.
 
 ## Rules
 
-- Plugins never see the token. Requests reach plugins as `{ method, path, query, body }` without headers.
-  `ctx.discord.request` is sent by the host on Windows and Linux: it finds Discord's signed-in session token in the
-  client's own memory, adds the Authorization header outside JavaScript, and answers asynchronously. The token never
-  reaches JavaScript, logs or process arguments. `ctx.discord.me()` leaves out your email and phone.
+- Requests reach plugins as `{ method, path, query, body }` without authorization headers. Structured events and responses
+  are filtered for sensitive fields, and `ctx.discord.me()` is a public display-field projection. Message text may still
+  carry personal information. The host's `ctx.discord.request` only accepts the built-in Custom Profile's approved
+  profiles-channel operations after explicit consent, and adds session authorization outside JavaScript.
 - One QuickJS runtime per plugin, made when it starts and freed when it stops. Each plugin has its own global scope,
   memory limit (64 MB by default), interrupt deadline and promise job queue, so it can't read, change, starve or break
   another. The engine's entry points (`__endcord`) can't be overwritten from plugin code.
@@ -77,17 +77,17 @@ section back before Discord's load path runs.
   passes on unchanged. Promise jobs a call leaves waiting run in later turns of the engine thread, at most 10 ms per
   plugin per turn. A plugin whose jobs fill every turn for ten seconds is stopped and says so in a toast.
 - A plugin's storage and settings files hold at most 16 MB each, and it has at most 6 of the 16 web requests that can
-  be in flight at once. A secret setting's value is cut out of its log lines.
+  be in flight at once. Plugin-provided log text is omitted, while plugin IDs and error counts support diagnostics.
 - Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
-  timers and commands: `gateway`, `requests`, `net`, `users`, `clipboard` and `open`
+  timers and commands: `gateway`, `requests`, `discord-api`, `net`, `users`, `clipboard` and `open`
   ([PLUGINS.md](PLUGINS.md#permissions) lists what each covers). The bridge refuses the rest in Rust, so patching
   JavaScript's built-ins doesn't get past it, and holds a plugin to what it declared when it loaded, which is what its
   settings show.
 - Errors stay with their plugin. A hook that throws is logged under the plugin's id, and the rest keep running.
 - Stopping a plugin removes everything it registered through its `ctx`.
-- Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text.
+- Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text. Plugin-facing payloads are sanitized separately from the native Discord data; private native fields are not rewritten.
 - Endcord's own updates come as separate files checked against the release's `SHA256SUMS` and for being whole x86-64
-  binaries of the right kind, over WinHTTP on Windows and curl elsewhere. Once release keys are pinned, `SHA256SUMS` itself must carry a signature
+  binaries of the right kind, over WinHTTP on Windows and curl elsewhere. With the release keys pinned, `SHA256SUMS` itself must carry a signature
   made off GitHub ([RELEASING.md](RELEASING.md)). Nothing downloaded is ever run as a program.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
@@ -116,7 +116,7 @@ allocator are never touched.
 
 Requests go through `http.onRequest` the same way (`false` or `null` blocks one), and answers through
 `http.onResponse`. Paths have no `/api/vN` prefix: `/channels/123/messages`. `ctx.discord.request` is separate from
-these hooks: the host sends that request as the signed-in user through its own HTTPS client. These sites are hooked,
+these hooks: the host only sends the approved profiles-channel operations through its own HTTPS client. These sites are hooked,
 each found by its shape and cached per build:
 
 - `POST /channels/:id/typing`, asked from the function Phoenix's `typing` command calls (`typing.rs`).

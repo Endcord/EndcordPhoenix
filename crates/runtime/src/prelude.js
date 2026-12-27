@@ -39,7 +39,7 @@
     globalThis.definePlugin = definition => definition;
 
     // As in permission.rs. The engine enforces them; this only names a mistake early.
-    const PERMISSIONS = ["gateway", "requests", "net", "users", "clipboard", "open"];
+    const PERMISSIONS = ["gateway", "requests", "discord-api", "net", "users", "clipboard", "open"];
 
     // What ctx.gateway.retype returns. Only the prelude can make one, so a plugin can't forge the marker.
     const retyped = new WeakSet();

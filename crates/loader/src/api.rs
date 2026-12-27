@@ -3,7 +3,8 @@
 //! the token to plugins.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use endcord_runtime::{ApiRequest, ApiResponse};
 use serde_json::Value;
@@ -17,14 +18,59 @@ const MOST_SCAN_MAP: usize = 512 << 20;
 
 struct Session {
     user: Option<String>,
-    tokens: Vec<String>,
-    active: usize,
+    tokens: Vec<Arc<SecretToken>>,
+    last_used: Option<Instant>,
 }
 
-static SESSION: Mutex<Session> = Mutex::new(Session { user: None, tokens: Vec::new(), active: 0 });
+static SESSION: Mutex<Session> = Mutex::new(Session { user: None, tokens: Vec::new(), last_used: None });
+const SESSION_IDLE: Duration = Duration::from_secs(300);
+
+/// Avoid proliferating plaintext copies while requests share the cached credential. The last owner
+/// wipes the initialized bytes before dropping its allocation.
+struct SecretToken(String);
+
+impl SecretToken {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for SecretToken {
+    fn drop(&mut self) {
+        // SAFETY: the string stays valid UTF-8 (zero bytes); volatile writes must not be optimized away.
+        unsafe {
+            for byte in self.0.as_mut_vec() {
+                std::ptr::write_volatile(byte, 0);
+            }
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn clear(session: &mut Session) {
+    session.tokens.clear();
+    session.user = None;
+    session.last_used = None;
+}
+
+pub(crate) fn clear_session() {
+    let mut session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    clear(&mut session);
+}
+
+/// Called from the regular loader tick, never while a credential lookup is holding the lock.
+pub(crate) fn expire_idle() {
+    if let Ok(mut session) = SESSION.try_lock()
+        && session.last_used.is_some_and(|last| last.elapsed() >= SESSION_IDLE)
+    {
+        clear(&mut session);
+    }
+}
 
 /// Sends one request. The token lookup and network call always happen on a worker thread.
 pub(crate) fn call(request: &ApiRequest) -> Result<ApiResponse, String> {
+    let online = crate::net::Online::current()?;
+    request.validate_profiles_route().map_err(str::to_owned)?;
     let user = crate::running::me_id().ok_or_else(|| "discord.request: Discord isn't signed in yet".to_owned())?;
     let method = method(request)?;
     let url = url(request)?;
@@ -33,23 +79,27 @@ pub(crate) fn call(request: &ApiRequest) -> Result<ApiResponse, String> {
     let mut refreshed = false;
     let mut last_unauthorized = None;
     loop {
-        let tokens = tokens_for(&user, refreshed);
+        online.check()?;
+        let tokens = tokens_for(&user, refreshed, online)?;
+        online.check()?;
         if tokens.is_empty() {
             return Err("discord.request: couldn't find the signed-in Discord session token".into());
         }
         for token in &tokens {
-            let (status, bytes) = crate::net::api(token, &method, &url, body.as_deref()).map_err(|error| format!("discord.request: {error}"))?;
+            let (status, bytes) =
+                crate::net::api(token.as_str(), &method, &url, body.as_deref(), online).map_err(|error| format!("discord.request: {error}"))?;
             if status == 401 {
                 last_unauthorized = Some(parse_response(status, bytes));
                 continue;
             }
-            set_active(&user, token);
+            set_active(&user, token.as_str());
             return Ok(parse_response(status, bytes));
         }
         if !refreshed {
             refreshed = true;
             continue;
         }
+        clear_session();
         return Ok(last_unauthorized.unwrap_or(ApiResponse { status: 401, body: Value::Null }));
     }
 }
@@ -74,38 +124,43 @@ fn url(request: &ApiRequest) -> Result<String, String> {
 }
 
 fn parse_response(status: u16, bytes: Vec<u8>) -> ApiResponse {
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-    };
+    let mut body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        // Retry metadata, never arbitrary error strings or account data.
+        if let Some(object) = body.as_object_mut() {
+            object.retain(|key, value| matches!(key.as_str(), "retry_after" | "global" | "code") && (value.is_number() || value.is_boolean()));
+        } else {
+            body = Value::Null;
+        }
+    }
+    endcord_runtime::sanitize_plugin_value(&mut body);
     ApiResponse { status, body }
 }
 
-fn tokens_for(user: &str, refresh: bool) -> Vec<String> {
+fn tokens_for(user: &str, refresh: bool, online: crate::net::Online) -> Result<Vec<Arc<SecretToken>>, String> {
     let mut session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if refresh || session.user.as_deref() != Some(user) || session.tokens.is_empty() {
-        let tokens = candidates_for(user);
+    online.check()?;
+    let expired = session.last_used.is_some_and(|last| last.elapsed() >= SESSION_IDLE);
+    if refresh || expired || session.user.as_deref() != Some(user) || session.tokens.is_empty() {
+        clear(&mut session);
+        let tokens: Vec<_> = candidates_for(user).into_iter().map(|token| Arc::new(SecretToken(token))).collect();
+        online.check()?;
         session.user = Some(user.to_owned());
         session.tokens = tokens;
-        session.active = 0;
     }
-    let mut tokens = session.tokens.clone();
-    let active = session.active.min(tokens.len().saturating_sub(1));
-    if active > 0 {
-        let token = tokens.remove(active);
-        tokens.insert(0, token);
-    }
-    tokens
+    session.last_used = Some(Instant::now());
+    Ok(session.tokens.clone())
 }
 
 fn set_active(user: &str, token: &str) {
     let mut session = SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if session.user.as_deref() != Some(user) {
+    if session.user.as_deref() != Some(user) || crate::net::is_offline() {
         return;
     }
-    if let Some(index) = session.tokens.iter().position(|known| known == token) {
-        session.active = index;
+    // Keep only the successful candidate; the rest wipe when the worker releases its copies.
+    if let Some(active) = session.tokens.iter().find(|known| known.as_str() == token).cloned() {
+        session.tokens = vec![active];
+        session.last_used = Some(Instant::now());
     }
 }
 
@@ -329,9 +384,10 @@ mod tests {
     }
 
     #[test]
-    fn responses_parse_as_json_or_keep_their_text() {
+    fn responses_filter_sensitive_fields_and_non_json_errors() {
         assert_eq!(parse_response(200, br#"{"ok":true}"#.to_vec()).body, json!({ "ok": true }));
         assert_eq!(parse_response(204, Vec::new()).body, Value::Null);
-        assert_eq!(parse_response(502, b"bad gateway".to_vec()).body, json!("bad gateway"));
+        assert_eq!(parse_response(502, b"bad gateway".to_vec()).body, Value::Null);
+        assert_eq!(parse_response(200, br#"{"email":"hidden","nested":{"token":"hidden","id":"1"}}"#.to_vec()).body, json!({"nested":{"id":"1"}}));
     }
 }

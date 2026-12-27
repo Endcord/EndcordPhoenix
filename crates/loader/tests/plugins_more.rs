@@ -253,11 +253,11 @@ fn encrypted_messages_match_endcords_and_read_back() {
     assert_eq!(send(&mut engine, "hello there, çağrı 🔐").as_deref(), Some(endcord));
     set(&mut engine, "encrypted-message", "technique", json!(399));
     assert_eq!(send(&mut engine, "x").as_deref(), Some("\u{200b}\u{200c}\u{200d}59a4a8cc"));
-    assert_eq!(received(&mut engine, endcord).as_deref(), Some(format!("{endcord}\nhello there, çağrı 🔐\n-# (decrypted, technique 5)").as_str()));
+    assert_eq!(received(&mut engine, endcord).as_deref(), Some(format!("{endcord}\nhello there, çağrı 🔐\n-# (decoded, not secure, technique 5)").as_str()));
     assert_eq!(received(&mut engine, "\u{200b}\u{200c}\u{200d}zz"), None, "not one of ours");
     let long = "a".repeat(1500);
     assert_eq!(send(&mut engine, &long).as_deref(), Some(""), "too long: held back");
-    assert!(host.toasts().iter().any(|(_, text)| text.contains("too long to encrypt")));
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("too long to obfuscate")));
     set(&mut engine, "encrypted-message", "decryptIncoming", json!(false));
     assert_eq!(received(&mut engine, endcord), None);
     no_errors(&host);
@@ -456,6 +456,7 @@ fn messages_other_plugins_stop_stay_stopped_and_emoji_stay_whole() {
 #[test]
 fn a_profile_deleted_while_message_logger_is_on_goes_too() {
     let (mut engine, host) = with(&["custom-profile", "message-logger"]);
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
     let post = json!({
         "id": "70", "channel_id": "1575191153672986694", "guild_id": "1543323763695820942", "content": r#"ecp1 {"username":"gone_soon"}"#,
         "author": { "id": "7", "username": "o" }, "mentions": [], "attachments": [], "embeds": []
@@ -488,6 +489,7 @@ fn laid_over(host: &StandIn, user: &str) -> Option<Value> {
 #[test]
 fn the_profiles_mirror_follows_deletions_edits_and_size() {
     let (mut engine, host) = with(&["custom-profile"]);
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
     let channel = "1575191153672986694";
     // v1, then v2 live; v2 deleted while this computer was away: the copy has v1 as their newest, so v1 shows
     _ = event(&mut engine, "MESSAGE_CREATE", profile_post("400", "7", r#"ecp1 {"username":"v1"}"#));
@@ -534,6 +536,25 @@ fn the_profiles_mirror_follows_deletions_edits_and_size() {
 }
 
 #[test]
+fn custom_profile_network_and_other_profiles_are_opt_in() {
+    let (mut engine, host) = with(&["custom-profile"]);
+    let _ = event(&mut engine, "READY", json!({"user":{"id":"1","username":"me"},"guilds":[{"id":"1543323763695820942"}]}));
+    let _ = event(&mut engine, "MESSAGE_CREATE", profile_post("70", "7", r#"ecp1 {"username":"other"}"#));
+    assert!(laid_over(&host, "7").is_none());
+    engine.action("custom-profile", "refresh");
+    assert!(host.api_calls().is_empty() && host.fetches().is_empty());
+    set(&mut engine, "custom-profile", "bio", json!("hello"));
+    engine.action("custom-profile", "share");
+    assert!(host.api_calls().is_empty());
+    assert!(host.copied().last().unwrap().starts_with("ecp1 "));
+    host.answer("POST", endcord_runtime::PROFILES_ROUTE, ApiResponse { status: 201, body: json!({"id":"77"}) });
+    set(&mut engine, "custom-profile", "allowDiscordApi", json!(true));
+    engine.action("custom-profile", "share");
+    assert_eq!(host.api_calls().len(), 1);
+    assert_eq!(host.api_calls()[0].1.method, "POST");
+}
+
+#[test]
 fn custom_profile_reads_the_profiles_channel_as_the_user() {
     let (mut engine, host) = with(&["custom-profile"]);
     let channel = "1575191153672986694";
@@ -545,7 +566,8 @@ fn custom_profile_reads_the_profiles_channel_as_the_user() {
         profile_post("500", "8", r#"ecp1 {"username":"older_eight"}"#)
     ]);
     host.answer("GET", &format!("/channels/{channel}/messages?limit=100"), ApiResponse { status: 200, body: page });
-    engine.action("custom-profile", "refresh");
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
+    set(&mut engine, "custom-profile", "allowDiscordApi", json!(true));
     for _ in 0..8 {
         engine.run_jobs();
         engine.run_timers();
@@ -590,7 +612,8 @@ fn custom_profile_pages_through_the_profiles_channel() {
     let second = json!([profile_post("1000", "2", "older chatter"), profile_post("900", "8", r#"ecp1 {"username":"second_page"}"#)]);
     host.answer("GET", &format!("/channels/{channel}/messages?limit=100"), ApiResponse { status: 200, body: Value::Array(first) });
     host.answer("GET", &format!("/channels/{channel}/messages?limit=100&before=1901"), ApiResponse { status: 200, body: second });
-    engine.action("custom-profile", "refresh");
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
+    set(&mut engine, "custom-profile", "allowDiscordApi", json!(true));
     std::thread::sleep(std::time::Duration::from_millis(650));
     for _ in 0..12 {
         engine.run_jobs();
@@ -606,7 +629,9 @@ fn custom_profile_pages_through_the_profiles_channel() {
 #[test]
 fn custom_profile_falls_back_to_the_mirror_when_the_channel_cannot_be_read() {
     let (mut engine, host) = with(&["custom-profile"]);
-    engine.action("custom-profile", "refresh");
+    set(&mut engine, "custom-profile", "mirror", json!("https://raw.githubusercontent.com/Endcord/Endcord/profiles-mirror/profiles.json"));
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
+    set(&mut engine, "custom-profile", "allowDiscordApi", json!(true));
     for _ in 0..8 {
         engine.run_jobs();
         engine.run_timers();

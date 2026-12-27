@@ -56,13 +56,14 @@ export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]:
  * What a plugin may reach beyond settings, storage, the log, toasts, timers, commands, pets, buttons, the title, keys and
  * `discord.me`/`currentChannel`. A call it didn't declare throws an error naming the permission.
  * - `gateway`: `gateway.on`, `gateway.intercept`, `gateway.onSend`
- * - `requests`: `http.onRequest`, `http.onResponse`, `discord.request`
+ * - `requests`: `http.onRequest`, `http.onResponse`
+ * - `discord-api`: `discord.request` (built-in Custom Profile, explicit opt-in, #profiles only)
  * - `net`: `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound)
  * - `users`: `ui.overrideUser`, `ui.image`
  * - `clipboard`: `ui.copy`
  * - `open`: `ui.open`
  */
-export type Permission = "gateway" | "requests" | "net" | "users" | "clipboard" | "open";
+export type Permission = "gateway" | "requests" | "discord-api" | "net" | "users" | "clipboard" | "open";
 
 export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility" | "appearance";
 
@@ -282,7 +283,7 @@ export interface DiscordApi {
     me(): User | null;
     /** The channel you last typed in, Endcord's best guess at the one you're looking at */
     currentChannel(): string | null;
-    /** Needs `requests`. Sent as the signed-in user; the host adds the token outside JavaScript */
+    /** Needs `discord-api`, limited to the built-in Custom Profile and the Endcord #profiles channel with explicit consent */
     request(request: { method?: string; path: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
 }
 
@@ -327,7 +328,7 @@ export interface Ui {
     /** Keeps F1 to F12 from reaching Discord's window while the plugin runs. Throws for any other key */
     blockKey(key: string): Dispose;
     /**
-     * Needs `users`. Overrides fields on every user object with this id ("@me" for you) that Discord receives, and on profiles.
+     * Needs `users`. Overrides only allowlisted cosmetic fields on each user object with this id ("@me" for you) that Discord receives, and on profiles.
      * `member_since` (Unix ms) isn't a Discord field: it changes the Member Since date on the user's profile.
      */
     overrideUser(user: string, fields: Record<string, unknown> & { member_since?: number }): Dispose;

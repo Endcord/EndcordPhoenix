@@ -45,13 +45,16 @@ pub fn key_for(url: &str) -> String {
 /// https, plain ASCII, no spaces, quotes or control characters
 fn acceptable(url: &str) -> bool {
     url.len() <= LONGEST
-        && url.strip_prefix("https://").is_some_and(|rest| rest.split('/').next().is_some_and(|host| !host.is_empty() && !host.contains('@')))
+        && url.strip_prefix("https://").is_some_and(|rest| {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            ["cdn.discordapp.com", "media.discordapp.net", "badges.equicord.org"].contains(&host)
+        })
         && url.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`'))
 }
 
 /// Returns the stand-in hash for `url`, or None if the URL isn't acceptable
 pub fn add(plugin: &str, url: &str) -> Option<String> {
-    if !acceptable(url) {
+    if crate::net::is_offline() || !acceptable(url) {
         return None;
     }
     let key = key_for(url);
@@ -77,6 +80,9 @@ pub fn release(plugin: &str) {
 
 /// The real URL behind a Phoenix-built URL that holds a stand-in
 pub fn target(url: &[u8]) -> Option<String> {
+    if crate::net::is_offline() {
+        return None;
+    }
     let mark = MARK.as_bytes();
     let pictures = PICTURES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     let map = pictures.as_ref()?;
@@ -138,6 +144,10 @@ mod tests {
         assert!(add("t", "https://user@x.example/a.png").is_none());
         assert!(add("t", "https://x.example/a b.png").is_none());
         assert!(add("t", "javascript:alert(1)").is_none());
+        assert!(add("t", "https://127.0.0.1/image.png").is_none());
+        assert!(add("t", "https://cdn.discordapp.com.evil.example/image.png").is_none());
+        assert!(add("t", "https://cdn.discordapp.com:444/image.png").is_none());
+        assert!(add("t", "https://x.example/a.png").is_none());
         assert!(add("t", &format!("https://x.example/{}", "a".repeat(1000))).is_none());
     }
 
@@ -179,9 +189,9 @@ mod tests {
 
     #[test]
     fn a_picture_too_long_for_the_buffer_is_left_alone() {
-        let picture = format!("https://x.example/{}", "p".repeat(300));
+        let picture = format!("https://cdn.discordapp.com/{}", "p".repeat(300));
         // A stand-in from a shorter address: the built one can't hold the picture
-        let key = add("test-long", "https://x.example/short.png").unwrap();
+        let key = add("test-long", "https://cdn.discordapp.com/short.png").unwrap();
         PICTURES.write().unwrap().as_mut().unwrap().get_mut(&key).unwrap().url = picture;
         let mut buffer = format!("https://c.example/{key}").into_bytes();
         buffer.shrink_to_fit();

@@ -478,7 +478,7 @@ fn undeclared_apis_throw_naming_their_permission() {
         assert_eq!(stored["refused"][api], format!("{api} needs \"{permission}\" in the plugin's permissions"));
     }
     assert_eq!(stored["net.fetch"], "net.fetch needs \"net\" in the plugin's permissions");
-    assert_eq!(stored["discord.request"], "discord.request needs \"requests\" in the plugin's permissions");
+    assert_eq!(stored["discord.request"], "discord.request needs \"discord-api\" in the plugin's permissions");
 
     let wants = engine.wants();
     assert!(!wants.event("A") && !wants.event("@send:ATTACHMENT") && !wants.requests() && !wants.responses(), "nothing refused was registered");
@@ -509,7 +509,7 @@ fn declared_permissions_open_only_their_apis() {
 fn permissions_must_be_known_names_and_are_fixed_when_loaded() {
     let (mut engine, host) = engine();
     let error = engine.load("typo", &permitted(r#"["gatway"]"#, "")).unwrap_err().to_string();
-    assert!(error.contains("gatway isn't a permission. They are gateway, requests, net, users, clipboard, open"), "{error}");
+    assert!(error.contains("gatway isn't a permission. They are gateway, requests, discord-api, net, users, clipboard, open"), "{error}");
     assert!(engine.load("text", &permitted(r#""net""#, "")).unwrap_err().to_string().contains("must be a list"));
 
     // A module that declares more by the time it starts still gets what it showed when it loaded
@@ -536,21 +536,25 @@ fn plugins_cant_see_or_break_each_other_or_the_engine() {
 }
 
 #[test]
-fn discord_requests_go_through_the_host_without_headers() {
+fn discord_requests_are_restricted_to_profiles_and_cleaned() {
     let (mut engine, host) = engine();
-    host.answer("GET", "/users/@me", ApiResponse { status: 200, body: json!({ "id": "1", "username": "rootpoi" }) });
+    let route = endcord_runtime::PROFILES_ROUTE;
+    host.answer("GET", route, ApiResponse { status: 200, body: json!({ "id": "1", "username": "rootpoi", "email": "private" }) });
     running(
         &mut engine,
         "me",
-        r#"ctx.discord.request({ path: "/users/@me" }).then(r => ctx.log.info(`${r.status} ${r.body.username}`));
-           ctx.discord.request({ method: "DELETE", path: "/nope" }).catch(e => ctx.log.warn(e.message));"#,
+        &format!(
+            r#"ctx.discord.request({{ path: "{route}" }}).then(r => ctx.log.info(`${{r.status}} ${{r.body.username}} ${{"email" in r.body}}`));
+           ctx.discord.request({{ method: "DELETE", path: "/nope" }}).catch(e => ctx.log.warn(e.message));
+           ctx.discord.request({{ path: "/users/@me" }}).catch(e => ctx.log.warn(e.message));"#
+        ),
     );
     let calls = host.api_calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!((calls[0].1.method.as_str(), calls[0].1.path.as_str()), ("GET", "/users/@me"));
+    assert_eq!(calls.len(), 1);
+    assert_eq!((calls[0].1.method.as_str(), calls[0].1.path.as_str()), ("GET", route));
     let said: Vec<String> = host.logs().into_iter().filter(|line| line.plugin == "me").map(|line| line.message).collect();
-    assert!(said.contains(&"200 rootpoi".to_string()), "{said:?}");
-    assert!(said.iter().any(|message| message.contains("no answer for DELETE /nope")), "{said:?}");
+    assert!(said.contains(&"200 rootpoi false".to_string()), "{said:?}");
+    assert_eq!(said.iter().filter(|message| message.contains("endpoint is not allowed")).count(), 2);
 }
 
 #[test]
@@ -560,20 +564,47 @@ fn async_discord_requests_resolve_when_the_host_answers() {
     running(
         &mut engine,
         "async",
-        r#"ctx.discord.request({ path: "/channels/1/messages" })
+        r#"ctx.discord.request({ path: "/channels/1575191153672986694/messages?limit=100" })
                .then(r => ctx.storage.set("a", [r.status, r.body[0].content]))
                .catch(e => ctx.storage.set("a", e.message));
-           ctx.discord.request({ path: "/fail" }).catch(e => ctx.storage.set("b", e.message));"#,
+           ctx.discord.request({ path: "/channels/1575191153672986694/messages?limit=1" }).catch(e => ctx.storage.set("b", e.message));"#,
     );
     let pending = host.deferred_api();
     assert_eq!(pending.len(), 2);
-    assert_eq!(pending[0].2.path, "/channels/1/messages");
+    assert_eq!(pending[0].2.path, "/channels/1575191153672986694/messages?limit=100");
     engine.api_answered("async", pending[0].1, 200, r#"[{"content":"hi"}]"#, "");
     engine.api_answered("async", pending[1].1, 0, "null", "network down");
     let stored: Value = serde_json::from_str(&host.stored("async", Area::Data).unwrap()).unwrap();
     assert_eq!(stored["a"], json!([200, "hi"]));
     assert_eq!(stored["b"], "network down");
     assert!(errors(&host, "async").is_empty());
+}
+
+#[test]
+fn gateway_plugins_see_clean_data_and_native_secrets_survive_replacements() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "p",
+        r#"
+        ctx.gateway.on("READY", d => ctx.storage.set("ready", d));
+        ctx.gateway.intercept("PRIVATE_EXAMPLE", d => {
+            ctx.storage.set("seen", d);
+            return {...d, content: "changed", email: "fake", nested: {...d.nested, token: "fake"}};
+        });
+    "#,
+    );
+    let ready = r#"{"user":{"id":"7","username":"me","email":"private","phone":"private","internal_key":"private"},"guilds":[],"session_id":"secret","arbitrary_private":"secret"}"#;
+    assert_eq!(engine.gateway("READY", ready), Outcome::Pass);
+    let state: Value = serde_json::from_str(&host.stored("p", Area::Data).unwrap()).unwrap();
+    assert_eq!(state["ready"], json!({"user":{"id":"7","username":"me"},"guilds":[]}));
+    engine.replay("p", "READY", ready);
+    let state: Value = serde_json::from_str(&host.stored("p", Area::Data).unwrap()).unwrap();
+    assert!(state["ready"].get("arbitrary_private").is_none());
+    let out = parse(engine.gateway("PRIVATE_EXAMPLE", r#"{"id":"7","content":"original","email":"private","nested":{"token":"original-secret","ok":true}}"#));
+    assert_eq!(out, json!({"id":"7","content":"changed","email":"private","nested":{"token":"original-secret","ok":true}}));
+    let state: Value = serde_json::from_str(&host.stored("p", Area::Data).unwrap()).unwrap();
+    assert_eq!(state["seen"], json!({"id":"7","content":"original","nested":{"ok":true}}));
 }
 
 #[test]

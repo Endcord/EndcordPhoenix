@@ -73,3 +73,40 @@ fn only_plugins_that_are_on_load_while_discord_waits() {
     drop(engine);
     _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn disabled_and_changed_third_party_code_is_never_loaded() {
+    let root = std::env::temp_dir().join(format!("endcord-source-approval-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&root);
+    let paths = Paths::at(&root);
+    std::fs::create_dir_all(paths.plugins()).unwrap();
+    let plugin = paths.plugins().join("local.js");
+    let source = r#"export default definePlugin({ name: 'Local', description: 'test', authors: [], permissions: ['gateway'], start() {} });"#;
+    std::fs::write(&plugin, source).unwrap();
+    let log = Arc::new(Log::open(&root.join("endcord.log")));
+    let engine = EngineThread::spawn(Arc::new(PhoenixHost::new(paths.clone(), log.clone())), Options::default()).unwrap();
+    let mut folder = Plugins::new(paths.clone());
+    folder.sync(&engine, &log);
+    assert!(!folder.names().iter().any(|(id, _)| id == "local"), "disabled source wasn't evaluated to list its metadata");
+    turn(&paths, "local", true);
+    folder.sync(&engine, &log);
+    assert!(!folder.running().contains(&"local".to_owned()), "an old on/off setting is not source approval");
+    let hash = endcord_common::sha256::hex(source.as_bytes());
+    endcord_common::tab::set_plugin_source(&paths, "local", &hash, true).unwrap();
+    folder.sync(&engine, &log);
+    assert!(!folder.running().contains(&"local".to_owned()), "source approval alone does not grant capabilities");
+    let permissions = folder.catalog()["local"].permissions.clone();
+    assert_eq!(permissions, ["gateway"]);
+    endcord_common::tab::set_plugin_permissions(&paths, "local", &hash, &permissions).unwrap();
+    folder.sync(&engine, &log);
+    assert!(folder.running().contains(&"local".to_owned()));
+    std::fs::write(&plugin, "throw new Error('must never evaluate changed source');").unwrap();
+    folder.sync(&engine, &log);
+    assert!(!folder.names().iter().any(|(id, _)| id == "local"), "unapproved changed bytes were not loaded");
+    assert!(!folder.running().contains(&"local".to_owned()), "the prior version is stopped");
+    endcord_common::tab::set_plugin(&paths, "local", false).unwrap();
+    folder.sync(&engine, &log);
+    assert!(!folder.names().iter().any(|(id, _)| id == "local"));
+    drop(engine);
+    _ = std::fs::remove_dir_all(&root);
+}

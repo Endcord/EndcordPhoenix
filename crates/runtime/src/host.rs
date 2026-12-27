@@ -47,6 +47,59 @@ pub struct ApiRequest {
     pub body: Option<Value>,
 }
 
+/// The only authenticated API capability currently needed by built-in plugins. Never allow arbitrary guilds or DMs.
+pub const PROFILES_ROUTE: &str = "/channels/1575191153672986694/messages";
+
+impl ApiRequest {
+    pub fn validate_profiles_route(&self) -> Result<(), &'static str> {
+        let method = self.method.trim().to_ascii_uppercase();
+        let method = if method.is_empty() { "GET" } else { method.as_str() };
+        let (route, query) = self.path.split_once('?').map_or((self.path.as_str(), None), |(path, query)| (path, Some(query)));
+        if route != PROFILES_ROUTE {
+            return Err("discord.request: endpoint is not allowed");
+        }
+        match method {
+            "GET" if self.body.is_none() => {
+                let mut limit = false;
+                let mut cursor = false;
+                if let Some(query) = query {
+                    for entry in query.split('&') {
+                        let (key, value) = entry.split_once('=').ok_or("discord.request: invalid profiles query")?;
+                        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return Err("discord.request: invalid profiles query");
+                        }
+                        match key {
+                            "limit" if !limit && value.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n)) => limit = true,
+                            "before" | "after" if !cursor && value.len() <= 20 && value.parse::<u64>().is_ok_and(|n| n > 0) => cursor = true,
+                            _ => return Err("discord.request: invalid profiles query"),
+                        }
+                    }
+                }
+                Ok(())
+            }
+            "POST" if query.is_none() => {
+                let Some(object) = self.body.as_ref().and_then(Value::as_object) else {
+                    return Err("discord.request: expected a profile message");
+                };
+                let Some(content) = object.get("content").and_then(Value::as_str) else {
+                    return Err("discord.request: expected a profile message");
+                };
+                if object.len() != 1 || content.encode_utf16().count() > 2000 {
+                    return Err("discord.request: expected a profile message");
+                }
+                let Some(mut profile) = content.strip_prefix("ecp1 ").and_then(|json| serde_json::from_str::<Value>(json).ok()) else {
+                    return Err("discord.request: expected a profile message");
+                };
+                if !profile.is_object() || crate::privacy::sanitize(&mut profile) {
+                    return Err("discord.request: private fields are not allowed in shared profiles");
+                }
+                Ok(())
+            }
+            _ => Err("discord.request: method or body is not allowed"),
+        }
+    }
+}
+
 fn get() -> String {
     "GET".into()
 }
@@ -154,4 +207,37 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Forgets a stopped plugin's pictures
     fn unimage(&self, _plugin: &str) {}
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn authenticated_api_is_not_a_general_discord_rest_client() {
+        let get = |path: &str| ApiRequest { method: "GET".into(), path: path.into(), body: None };
+        assert!(get(PROFILES_ROUTE).validate_profiles_route().is_ok());
+        assert!(get(&format!("{PROFILES_ROUTE}?limit=100&before=42")).validate_profiles_route().is_ok());
+        for path in [
+            "/users/@me",
+            "/channels/1/messages",
+            "/users/@me/settings",
+            "/channels/1575191153672986694/messages/42",
+            "/channels/1575191153672986694/messages?limit=101",
+            "/channels/1575191153672986694/messages?limit=10&limit=1",
+            "/channels/1575191153672986694/messages?after=1&before=2",
+            "/channels/1575191153672986694/messages?limit=10%26after=1",
+        ] {
+            assert!(get(path).validate_profiles_route().is_err(), "{path}");
+        }
+        let mut post = ApiRequest { method: "POST".into(), path: PROFILES_ROUTE.into(), body: Some(json!({"content":"ecp1 {\"username\":\"profile\"}"})) };
+        assert!(post.validate_profiles_route().is_ok());
+        post.body = Some(json!({"content":"ecp1 {\"email\":\"private\"}"}));
+        assert!(post.validate_profiles_route().is_err());
+        post.body = Some(json!({"content":"arbitrary message"}));
+        assert!(post.validate_profiles_route().is_err());
+        post.body = Some(json!({"content":"ecp1 {}", "other":true}));
+        assert!(post.validate_profiles_route().is_err());
+    }
 }

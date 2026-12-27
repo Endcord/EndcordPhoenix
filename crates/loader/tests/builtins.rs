@@ -186,7 +186,8 @@ fn every_builtin_declares_the_permissions_it_uses() {
     let calls = |permission: Permission| -> &[&str] {
         match permission {
             Permission::Gateway => &["ctx.gateway.on(", "ctx.gateway.intercept(", "ctx.gateway.onSend("],
-            Permission::Requests => &["ctx.http.onRequest(", "ctx.http.onResponse(", "ctx.discord.request("],
+            Permission::Requests => &["ctx.http.onRequest(", "ctx.http.onResponse("],
+            Permission::DiscordApi => &["ctx.discord.request("],
             Permission::Net => &["ctx.net.fetch(", "ctx.net.fetchSync(", "ctx.ui.playSound("],
             Permission::Users => &["ctx.ui.overrideUser(", "ctx.ui.image("],
             Permission::Clipboard => &["ctx.ui.copy("],
@@ -402,6 +403,24 @@ fn message_logger_keeps_deleted_messages_marked() {
     gateway(&mut engine, "MESSAGE_CREATE", message("12", "2", "```\ncode\n```"));
     let (_, code) = json_of(gateway(&mut engine, "MESSAGE_DELETE", json!({ "id": "12", "channel_id": "100" })));
     assert_eq!(code["content"], "```\ncode\n```\n-# (deleted)", "a code block isn't crossed out");
+}
+
+#[test]
+fn message_logger_retention_is_opt_in_and_removes_expired_records() {
+    let host = StandIn::new();
+    let seed = json!({"deleted": [
+        {"id":"1", "deletedAt":"2000-01-01T00:00:00Z"},
+        {"id":"2", "deletedAt":"2999-01-01T00:00:00Z"}
+    ]});
+    endcord_runtime::Host::write(host.as_ref(), "message-logger", Area::Data, &seed.to_string());
+    let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+    engine.load("message-logger", BUILTIN.iter().find(|p| p.id == "message-logger").unwrap().source).unwrap();
+    engine.start("message-logger").unwrap();
+    let stored = || serde_json::from_str::<Value>(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
+    assert_eq!(stored()["deleted"].as_array().unwrap().len(), 2);
+    set(&mut engine, "message-logger", "retentionDays", json!(30));
+    assert_eq!(stored()["deleted"].as_array().unwrap().len(), 1);
+    assert_eq!(stored()["deleted"][0]["id"], "2");
 }
 
 #[test]
@@ -811,12 +830,12 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     set(&mut engine, "custom-profile", "staff", json!(true));
     set(&mut engine, "custom-profile", "nitroLevel", json!(3));
     set(&mut engine, "custom-profile", "bio", json!("hello"));
-    set(&mut engine, "custom-profile", "email", json!("panda@example.com"));
+    assert!(engine.set_setting("custom-profile", "email", r#""panda@example.com""#).is_err());
     let overrides = host.overrides();
     let (_, mine) = overrides.iter().find(|(user, _)| user == "@me").unwrap();
     let mine: Value = serde_json::from_str(mine).unwrap();
     assert_eq!((mine["global_name"].clone(), mine["accent_color"].clone(), mine["public_flags"].clone()), (json!("Panda"), json!(0x9ccbff), json!(1)));
-    assert_eq!(mine["email"], "panda@example.com", "shown to you only");
+    assert!(mine.get("email").is_none(), "account fields cannot be overridden");
 
     // Your real badges go while custom ones are set, as in Endcord; a badge another plugin added stays after them
     let response = json!({ "status": 200, "body": {
@@ -895,6 +914,7 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
     engine.action("custom-profile", "saved");
     assert_eq!(host.toasts().last().unwrap().1, "Saved. Other Endcord users see it as you last shared it.");
 
+    set(&mut engine, "custom-profile", "showOthers", json!(true));
     // A message written by Endcord's Electron version reads the same
     let electron = r#"ecp1 {"username":"44444","globalName":"44444","nitro":true,"accentColor":5330928,"accentColor2":4545005,"decorationAsset":"1513660143726760126","tieredBadges":{"game_variety":5,"game_time":5,"streaming":5,"account_age":9},"boostMonths":8,"customBadgeIds":["gift_patron"],"nitroLevel":4,"badgeFlags":0,"bio":"?","pronouns":"he/him","createdAt":"2015-11-12","profileEffectId":"1574557822639804446","profileFrameId":"1526698360080306276","nameplate":{"skuId":"1574557542804095046","asset":"nameplates/snow_day/1574557542804095046/","label":"Glittering streams of blue snow swirl and sparkle across a deep cobalt background.","palette":"cobalt"}}"#;
     let mut post = message("48", "8", electron);
@@ -984,7 +1004,6 @@ fn custom_profile_shows_yours_and_the_ones_shared_on_endcords_server() {
         "staff",
         "nitroLevel",
         "bio",
-        "email",
         "boostLevel",
         "oldName",
         "gift",

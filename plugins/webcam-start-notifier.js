@@ -7,6 +7,7 @@ export default definePlugin({
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
+    warning: "Downloads the notification sounds from GitHub when they first play.",
     tags: ["Voice", "Notifications"],
     permissions: ["gateway", "net"],
     settings: {

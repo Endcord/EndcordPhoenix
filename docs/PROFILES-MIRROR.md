@@ -1,8 +1,8 @@
 # The profiles mirror
 
 CustomProfile shares profiles through #profiles on the Endcord server, one message per Endcord user. On Windows and
-Linux, CustomProfile reads that channel's whole history with your signed-in account through `ctx.discord.request`, like
-Endcord's Electron version does.
+Linux, CustomProfile may read that channel's history with your signed-in account through `ctx.discord.request` only
+when both "Show other Endcord users' custom profiles" and "Allow Discord API for profiles" are enabled. Both are off by default.
 
 The mirror is the fallback for when that channel read fails (for example, when you aren't in the Endcord server, or a
 build has no request support). A GitHub Action reads #profiles with a bot every ten minutes and publishes what it found
@@ -36,10 +36,9 @@ on GitHub too. Say so in #profiles, so people sharing a profile know.
 4. Run it once. Open Actions, Profiles mirror, Run workflow. After it finishes, the `profiles-mirror` branch has
    `profiles.json`, and the schedule takes over from there.
 
-The plugin's default address is
-`https://raw.githubusercontent.com/Endcord/Endcord/profiles-mirror/profiles.json`. If the repository is somewhere
-else, or private (raw.githubusercontent.com can't serve a private file to the plugin), put the right address in
-CustomProfile's "Profiles mirror" setting. Leave the setting empty to turn the mirror off.
+The plugin's mirror setting is empty by default. To explicitly use the public Endcord mirror, enter
+`https://raw.githubusercontent.com/Endcord/Endcord/profiles-mirror/profiles.json` in CustomProfile's "Profiles mirror"
+setting. Only the approved raw.githubusercontent.com host is accepted. Leave the setting empty to keep it off.
 
 ## Running it by hand
 

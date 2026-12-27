@@ -32,11 +32,13 @@ fn the_loader_reports_from_inside_and_hooks_nothing() {
 
     let status = status.expect("the loader wrote its status");
     assert_eq!(status.state, REPORT_ONLY);
-    assert!(status.problem.unwrap().starts_with("report only"));
-    assert!(status.hooks.is_empty(), "nothing was hooked");
+    let problem = status.problem.unwrap();
+    assert!(problem.starts_with("report only") || problem.contains("no hooks installed"), "{problem}");
+    // Linux x86-64 scans for native locators; reporting unavailable hooks is not installing them.
+    assert!(status.hooks.iter().all(|hook| !hook.active), "nothing was hooked");
     assert!(status.discord.path.ends_with("target_app"), "{}", status.discord.path);
     assert!(alive, "the program kept running");
     let log = std::fs::read_to_string(Paths::at(&home).log()).unwrap();
-    assert!(log.contains("hooks aren't measured"));
+    assert!(log.contains("hooks aren't measured") || log.contains("located 0 of"));
     _ = std::fs::remove_dir_all(&home);
 }

@@ -115,6 +115,8 @@ pub struct View {
     /// The open drop-down's search text, and whether keys go there
     pub find: String,
     pub finding: bool,
+    /// A data deletion request waiting for a second, explicit confirmation.
+    pub privacy_confirmation: Option<crate::privacy_data::Purge>,
 }
 
 /// A plugin setting being typed into
@@ -203,10 +205,28 @@ impl View {
 pub enum Action {
     /// Turn a plugin on or off
     Plugin(String),
+    /// Enable/disable a third-party plugin; the approval is tied to the exact source shown.
+    PluginSource {
+        id: String,
+        hash: String,
+    },
+    /// Allow a reviewed third-party source to start with the listed capabilities.
+    PluginPermissions {
+        id: String,
+        hash: String,
+        permissions: Vec<String>,
+    },
     /// A plugin's on/off option
-    Flag { plugin: String, key: String },
+    Flag {
+        plugin: String,
+        key: String,
+    },
     /// One choice of a plugin's select option. Switching it on picks it.
-    Choice { plugin: String, key: String, value: Value },
+    Choice {
+        plugin: String,
+        key: String,
+        value: Value,
+    },
     /// Update when `endcord-launch` starts Discord
     AutoUpdate,
     /// Count pre-releases as updates
@@ -214,7 +234,9 @@ pub enum Action {
     /// Open a folder, file or page
     Open(Place),
     /// Restart Discord through `endcord-launch`. `plain` starts it without Endcord.
-    Relaunch { plain: bool },
+    Relaunch {
+        plain: bool,
+    },
     /// Load every plugin again from its file
     Reload,
     /// List only some plugins
@@ -238,9 +260,19 @@ pub enum Action {
     /// Pick or unpick a tag in the tag filter. The list stays open.
     Tag(String),
     /// Start typing into a text or number setting. A number is clamped to `min` and `max`.
-    Edit { plugin: String, key: String, number: bool, from: String, min: Option<serde_json::Number>, max: Option<serde_json::Number> },
+    Edit {
+        plugin: String,
+        key: String,
+        number: bool,
+        from: String,
+        min: Option<serde_json::Number>,
+        max: Option<serde_json::Number>,
+    },
     /// A plugin's own button (`actions` in its definition)
-    PluginAction { plugin: String, key: String },
+    PluginAction {
+        plugin: String,
+        key: String,
+    },
     /// Write every event plugins see to the log
     DebugLog,
     /// Log where Discord crashes, from the next start
@@ -253,6 +285,10 @@ pub enum Action {
     OfflineMode,
     /// Delete the locator cache so the next start scans Discord again
     ClearCache,
+    /// Ask for confirmation before scheduling a data purge.
+    PrivacyRequest(crate::privacy_data::Purge),
+    PrivacyConfirm(crate::privacy_data::Purge),
+    PrivacyCancel,
     /// Forget this build's crashes, so what they turned off comes back at the next start
     TurnBackOn,
     /// Install the plugin whose link is on the clipboard
@@ -266,7 +302,10 @@ pub enum Action {
     /// Download the plugins installed from links again
     UpdateLinked,
     /// Put these settings of a plugin back to their defaults
-    Reset { plugin: String, keys: Vec<String> },
+    Reset {
+        plugin: String,
+        keys: Vec<String>,
+    },
     /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates`
     Page(String),
     /// Holds the inner change unsaved until the page's Save. A plugin's own button inside saves first.
@@ -276,17 +315,34 @@ pub enum Action {
     /// Drop a plugin's unsaved changes
     Discard(String),
     /// Open or close a colour setting's picker
-    Picker { plugin: String, key: String },
+    Picker {
+        plugin: String,
+        key: String,
+    },
     /// A colour from the picker's square, with the hue it was picked in
-    Pick { plugin: String, key: String, hue: u16, rgb: u32 },
+    Pick {
+        plugin: String,
+        key: String,
+        hue: u16,
+        rgb: u32,
+    },
     /// A hue from the picker's bar. The colour keeps its saturation and brightness.
-    Hue { plugin: String, key: String, hue: u16 },
+    Hue {
+        plugin: String,
+        key: String,
+        hue: u16,
+    },
     /// Cycle the picker's numbers between RGB, HSL and hex
     PickerMode,
     /// The eyedropper. The next click in Discord picks the colour under the mouse.
     Dropper,
     /// Start typing into one number field of a colour picker
-    Part { plugin: String, key: String, part: Part, from: String },
+    Part {
+        plugin: String,
+        key: String,
+        part: Part,
+        from: String,
+    },
     /// Open a searchable drop-down, typing into its search
     Find(DropdownId),
 }
@@ -323,7 +379,7 @@ pub enum Effect {
     RollBack,
     /// Put this text on the clipboard
     Copy(String),
-    /// Download the plugins installed from links again, refusing any that asks for more permissions
+    /// Check linked plugins for changed bytes. Never evaluate or install an update automatically.
     UpdateLinked,
     /// A plugin's unsaved changes were written. Once it has them, send it `then` (one of its buttons) or `saved`.
     Saved {
@@ -919,11 +975,8 @@ fn now_millis() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0)
 }
 
-/// Log lines a bug report gets
-const DIAGNOSTIC_LINES: usize = 60;
-
 /// What a bug report needs, as plain text. Paths under the user's folder are shortened to `~`, so the name in them
-/// stays out.
+/// stays out. Raw logs and free-form error details may contain private messages and are never copied.
 pub fn diagnostics(paths: &Paths) -> String {
     let mut out = String::new();
     let mut line = |text: String| {
@@ -940,11 +993,13 @@ pub fn diagnostics(paths: &Paths) -> String {
             }
             let tested = crate::TESTED_BUILDS.contains(&status.discord.fingerprint.as_str());
             line(format!("Discord build {}{}", status.discord.fingerprint, if tested { ", tested" } else { ", not tested" }));
-            if let Some(problem) = &status.problem {
-                line(format!("Problem: {problem}"));
+            if status.problem.is_some() {
+                line("Problem reported (details omitted)".into());
             }
             for hook in &status.hooks {
-                line(format!("  hook {} {}", hook.name, hook.problem.as_deref().unwrap_or(if hook.active { "on" } else { "off" })));
+                let state = if hook.active { "on" } else { "off" };
+                let problem = if hook.problem.is_some() { " (problem reported)" } else { "" };
+                line(format!("  hook {} {state}{problem}", hook.name));
             }
             for tripped in &status.tripped {
                 line(format!("  turned off after a crash: {}", tripped.id));
@@ -968,18 +1023,13 @@ pub fn diagnostics(paths: &Paths) -> String {
                 line(format!("Most time running: {}", listed.join(", ")));
             }
             for plugin in status.plugins.iter().filter(|plugin| plugin.error.is_some() || plugin.errors > 0) {
-                let error = plugin.error.as_deref().map(|error| format!(", {error}")).unwrap_or_default();
+                let error = if plugin.error.is_some() { ", load/start problem reported" } else { "" };
                 line(format!("  plugin {}: {} errors{error}", plugin.id, plugin.errors));
             }
         }
         None => line("Endcord hasn't written a status yet".into()),
     }
-    let log = fs::read_to_string(paths.log()).unwrap_or_default();
-    let lines: Vec<&str> = log.lines().collect();
-    line(String::new());
-    for text in &lines[lines.len().saturating_sub(DIAGNOSTIC_LINES)..] {
-        line((*text).to_owned());
-    }
+    line("Raw logs omitted for privacy; review them locally before sharing anything else.".into());
     match std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         Ok(home) if home.len() > 3 => out.replace(&home, "~").replace(&home.replace('\\', "/"), "~"),
         _ => out,
@@ -1416,11 +1466,16 @@ fn has_panel(meta: Option<&PluginMeta>) -> bool {
 }
 
 /// A line in a plugin's settings for each permission it declared
-fn permission_label(name: &str) -> String {
+fn permission_label(plugin: &str, name: &str) -> String {
     match name {
         "gateway" => "Can read and change gateway events".into(),
-        "requests" => "Can read, change and send Discord requests".into(),
-        "net" => "Can connect to other websites".into(),
+        "requests" => "Can read and change supported Discord request hooks".into(),
+        "discord-api" => "Can read and post Endcord profiles with your consent".into(),
+        "net" => match plugin {
+            "moyai" | "webcam-start-notifier" => "Can download declared sounds from raw.githubusercontent.com".into(),
+            "anti-snitch" => "Can download the declared alarm from www.myinstants.com".into(),
+            _ => crate::plugin_fetch_host(plugin).map_or_else(|| "No approved external fetch destination".into(), |host| format!("Can connect to {host}")),
+        },
         "users" => "Can change how users and profiles look".into(),
         "clipboard" => "Can put text on your clipboard".into(),
         "open" => "Can open links in your browser".into(),
@@ -1594,15 +1649,15 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     files.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
     files.button(
         "Install a plugin from a link",
-        "Copy the HTTPS link to a .js file first. New plugins start disabled.",
+        "Copy the HTTPS link to a .js file first. New and updated plugins require review and approval before enabling.",
         button("Install", Action::InstallFromLink),
     );
     let linked = tab::linked_plugins(paths).len();
     if linked > 0 {
         files.button(
-            "Update plugins from their links",
-            format!("{}. One that asks for more permissions waits until you install it again.", plural(linked, "plugin", "plugins")),
-            button("Update", Action::UpdateLinked),
+            "Check for linked plugin updates",
+            format!("{}. Changed files are reported by hash, never run or replaced automatically.", plural(linked, "plugin", "plugins")),
+            button("Check", Action::UpdateLinked),
         );
     }
 
@@ -1610,17 +1665,41 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     privacy.switch(Action::BlockTelemetry, "Block Discord telemetry", "Block analytics and crash reports sent to Discord.", config.block_telemetry);
     privacy.switch(Action::CleanLinks, "Strip tracking from opened links", "Remove tracking parameters before opening links.", config.clean_links);
     privacy.switch(Action::OfflineMode, "Offline mode", "Stop Endcord network requests, including updates and plugin downloads.", config.offline_mode);
+    use crate::privacy_data::Purge;
+    if let Some(purge) = view.privacy_confirmation {
+        privacy.note(match purge {
+            Purge::Storage => "Permanently remove every plugin's local storage on restart, including cached profiles and logged messages. Settings remain.",
+            Purge::All => "Permanently remove Endcord settings, plugins, storage, snapshots, logs, caches and old backups on restart. Discord and Endcord binaries stay installed.",
+        });
+        privacy.button(
+            "Confirm permanent deletion",
+            "Discord will be restarted before any files are removed.",
+            button("Delete and restart", Action::PrivacyConfirm(purge)),
+        );
+        privacy.button("Keep data", "Cancel the deletion", button("Cancel", Action::PrivacyCancel));
+    } else {
+        privacy.button(
+            "Clear plugin storage",
+            "Remove locally saved plugin data, including message history and profile caches.",
+            button("Clear", Action::PrivacyRequest(Purge::Storage)),
+        );
+        privacy.button(
+            "Delete Endcord data",
+            "Reset local Endcord data and remove old backups. This cannot be undone.",
+            button("Delete", Action::PrivacyRequest(Purge::All)),
+        );
+    }
 
     let mut developer = Section::new("Developer");
     developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
     #[cfg(windows)]
     developer.switch(Action::CrashProbe, "Crash probe", "Logs where Discord crashes. Takes effect after a relaunch.", config.crash_probe);
-    developer.button("Log", "Endcord's log, including plugin messages", button("Open", Action::Open(Place::Log)));
+    developer.button("Log", "Inspect Endcord's log locally; private plugin message bodies are omitted", button("Open", Action::Open(Place::Log)));
     developer.button("Reload plugins", "Reads every plugin file again", button("Reload", Action::Reload));
     developer.button("Clear cache", "Rescans Discord's code on the next start", button("Clear", Action::ClearCache));
     developer.button(
         "Copy diagnostics",
-        "For a bug report: versions, what's hooked, plugins in trouble and the end of the log",
+        "For a bug report: versions, hooks and plugin health. Raw logs and error details are omitted.",
         button("Copy", Action::CopyDiagnostics),
     );
     if let Some(status) = status.as_ref().filter(|status| status.state == "running") {
@@ -1638,7 +1717,11 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
             _ => "Saved",
         };
         let on = plural(snapshot.plugins_on(), "plugin", "plugins");
-        trouble.button(format!("{kind}, {}", ago(snapshot.at)), format!("Settings and {on} on"), button("Restore", Action::RestoreSnapshot(snapshot.at)));
+        trouble.button(
+            format!("{kind}, {}", ago(snapshot.at)),
+            format!("{on} on (settings unchanged)"),
+            button("Restore", Action::RestoreSnapshot(snapshot.at)),
+        );
     }
 
     let mut about = Section::new("About");
@@ -1708,6 +1791,7 @@ const MARKS: [&str; 2] = ["popular", "new"];
 /// Plugin cards two to a row, popular first, then by name, so toggling a plugin doesn't move it
 fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let rows = tab::plugin_rows(paths);
+    let config = Config::load(paths);
     let has_tag = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
     let name_of =
         |row: &tab::PluginRow| catalog.get(&row.id).map(|meta| meta.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| prettify(&row.id));
@@ -1785,8 +1869,26 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let mut popup = None;
     let mut cards = Vec::with_capacity(listed.len());
     for (index, (popular, name, row)) in listed.into_iter().enumerate() {
-        let meta = catalog.get(&row.id);
+        let meta = (row.builtin || row.enabled).then(|| catalog.get(&row.id)).flatten();
+        let platform_reason = tab::plugin_platform_reason(&row.id);
+        let permission_pending = !row.builtin && row.enabled && meta.is_some_and(|meta| !config.permissions_approved(&row.id, &meta.permissions));
         let mut tags = Vec::new();
+        if permission_pending {
+            tags.push(line("Review permissions", Tone::Warning));
+        }
+        if platform_reason.is_some() {
+            tags.push(line("Unavailable", Tone::Warning));
+        }
+        if row.approval_hash.is_some() && !row.enabled {
+            tags.push(line("Review source", Tone::Warning));
+        }
+        let warning = meta.and_then(|m| m.warning.as_deref()).or(match row.id.as_str() {
+            "fake-mute" | "fake-nitro" => Some("This plugin can violate Discord's terms and put your account at risk."),
+            _ => None,
+        });
+        if warning.is_some() {
+            tags.push(line("Account risk", Tone::Warning));
+        }
         if popular {
             tags.push(line("Popular", Tone::Muted));
         }
@@ -1799,7 +1901,18 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         let open = view.settings.as_deref() == Some(row.id.as_str());
         if open && let Some(meta) = meta {
             let mut options = Section::new("");
-            plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
+            if let Some(reason) = platform_reason {
+                options.note(reason);
+            }
+            if permission_pending && let Some(hash) = row.approval_hash.as_ref() {
+                options.button(
+                    "Requested permissions",
+                    "Review the listed capabilities. The plugin has not been started.",
+                    button("Allow and start", Action::PluginPermissions { id: row.id.clone(), hash: hash.clone(), permissions: meta.permissions.clone() }),
+                );
+            } else {
+                plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
+            }
             let conflicts: Vec<String> =
                 conflicts_of(catalog, &row.id).iter().map(|other| catalog.get(other).map_or_else(|| prettify(other), |meta| meta.name.clone())).collect();
             if !conflicts.is_empty() {
@@ -1810,15 +1923,33 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
                 title: name.clone(),
                 description: meta.description.clone(),
                 close: Action::Settings(None),
-                permissions: meta.permissions.iter().map(|name| permission_label(name)).collect(),
+                permissions: meta.permissions.iter().map(|name| permission_label(&row.id, name)).collect(),
                 warning: meta.warning.clone(),
                 items: options.items,
             }));
         }
+        let mut description = meta.map(|meta| meta.description.clone()).unwrap_or_default();
+        if let Some(hash) = row.approval_hash.as_ref()
+            && !row.enabled
+        {
+            description = format!("Review the plugin file and its permissions before enabling. Turning it on approves this SHA-256: {hash}");
+        }
+        if permission_pending {
+            description = format!("Not running until you review permissions in its settings. {description}");
+        }
+        if let Some(reason) = platform_reason {
+            description = reason.to_owned();
+        }
+        if let Some(warning) = warning {
+            description = format!("{warning} {description}");
+        }
         cards.push(Card::Plugin {
-            action: Action::Plugin(row.id.clone()),
+            action: row
+                .approval_hash
+                .as_ref()
+                .map_or_else(|| Action::Plugin(row.id.clone()), |hash| Action::PluginSource { id: row.id.clone(), hash: hash.clone() }),
             name,
-            description: meta.map(|meta| meta.description.clone()).unwrap_or_default(),
+            description,
             on: row.enabled,
             tags,
             // The open plugin's gear closes its settings
@@ -2035,9 +2166,18 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
 
 /// [`act`] with what the loaded plugins declared, so turning one on turns off those it conflicts with
 pub fn act_in(paths: &Paths, catalog: &Catalog, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
-    if let Action::Plugin(id) = action
+    if let Action::PluginPermissions { id, permissions, .. } = action
+        && on
+        && catalog.get(id).is_none_or(|meta| &meta.permissions != permissions)
+    {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the plugin's permission declaration changed; review again"));
+    }
+    if let Action::Plugin(id) | Action::PluginSource { id, .. } = action
         && on
     {
+        if let Some(reason) = tab::plugin_platform_reason(id) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
+        }
         let config = Config::load(paths);
         for other in conflicts_of(catalog, id).into_iter().filter(|other| config.enabled(other)) {
             note_change(view, &other, None);
@@ -2052,6 +2192,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::Draft(inner) => (inner.as_ref(), true),
         other => (other, false),
     };
+    if !matches!(action, Action::PrivacyRequest(_) | Action::PrivacyConfirm(_) | Action::PrivacyCancel) {
+        view.privacy_confirmation = None;
+    }
     if *action != Action::Search {
         view.searching = false;
     }
@@ -2083,6 +2226,12 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             note_change(view, id, None);
             tab::set_plugin(paths, id, on).map(|()| None)
         }
+        Action::PluginSource { id, hash } => {
+            note_change(view, id, None);
+            tab::set_plugin_source(paths, id, hash, on).map(|()| None)
+        }
+        Action::PluginPermissions { id, hash, permissions } if on => tab::set_plugin_permissions(paths, id, hash, permissions).map(|()| None),
+        Action::PluginPermissions { .. } => Ok(None),
         Action::Flag { plugin, key } => write(paths, view, plugin, key, Value::Bool(on), draft).map(|()| None),
         Action::Choice { plugin, key, value } if on => {
             write(paths, view, plugin, key, value.clone(), draft)?;
@@ -2152,6 +2301,19 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(None),
         },
+        Action::PrivacyRequest(purge) if on => {
+            view.privacy_confirmation = Some(*purge);
+            Ok(None)
+        }
+        Action::PrivacyCancel if on => {
+            view.privacy_confirmation = None;
+            Ok(None)
+        }
+        Action::PrivacyConfirm(purge) if on && view.privacy_confirmation == Some(*purge) => {
+            crate::privacy_data::request(paths, *purge)?;
+            view.privacy_confirmation = None;
+            Ok(Some(Effect::Relaunch { plain: false }))
+        }
         Action::InstallFromLink if on => Ok(Some(Effect::InstallFromLink)),
         Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
         Action::RollBack if on => Ok(Some(Effect::RollBack)),
@@ -2264,6 +2426,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::Choice { .. }
         | Action::Location(_)
         | Action::ClearCache
+        | Action::PrivacyRequest(_)
+        | Action::PrivacyConfirm(_)
+        | Action::PrivacyCancel
         | Action::TurnBackOn
         | Action::InstallFromLink
         | Action::RestoreSnapshot(_)
@@ -2573,6 +2738,20 @@ mod tests {
         page.blocks.iter().find_map(|block| if let Block::Grid(grid) = block { Some(grid) } else { None }).expect("a grid of plugins")
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn unavailable_platform_plugins_cannot_be_enabled() {
+        let paths = scratch("unavailable_platform");
+        let mut view = View::default();
+        let catalog = silent_typing();
+        for id in ["title", "oneko"] {
+            let error = act_in(&paths, &catalog, &Action::Plugin(id.into()), true, &mut view).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(!Config::load(&paths).enabled(id));
+        }
+        _ = std::fs::remove_dir_all(&paths.root);
+    }
+
     #[test]
     fn turning_a_plugin_on_turns_off_what_it_conflicts_with() {
         let paths = scratch("conflicts");
@@ -2781,6 +2960,13 @@ mod tests {
     }
 
     #[test]
+    fn plugin_network_labels_show_the_approved_destination() {
+        assert_eq!(permission_label("translate", "net"), "Can connect to translate.googleapis.com");
+        assert_eq!(permission_label("anti-snitch", "net"), "Can download the declared alarm from www.myinstants.com");
+        assert_eq!(permission_label("third-party", "net"), "No approved external fetch destination");
+    }
+
+    #[test]
     fn a_plugins_permissions_are_listed_in_its_settings() {
         let paths = scratch("permissions");
         let mut catalog = silent_typing();
@@ -2808,7 +2994,7 @@ mod tests {
         let page = open("silent-typing");
         let popup = grid(&page).popup.as_ref().unwrap();
         assert!(!popup.items.is_empty());
-        assert_eq!(popup.permissions, ["Can read, change and send Discord requests"]);
+        assert_eq!(popup.permissions, ["Can read and change supported Discord request hooks"]);
 
         catalog.get_mut("hop-on").unwrap().permissions.clear();
         assert_eq!(gear(&catalog), Some(None), "nothing to show, no gear");
@@ -2823,9 +3009,11 @@ mod tests {
         assert_eq!(page.header.status, Some(line("Not checked yet", Tone::Muted)));
         assert_eq!(page.header.buttons[0].action, Action::CheckUpdates);
         let auto = page.switches().into_iter().find(|(action, ..)| **action == Action::AutoUpdate).unwrap();
-        assert!(auto.3, "updates are on by default");
+        assert!(!auto.3, "automatic updates are opt-in");
         let mut view = View::default();
         assert_eq!(act(&paths, &Action::CheckUpdates, true, &mut view).unwrap(), Some(Effect::CheckUpdates));
+        act(&paths, &Action::AutoUpdate, true, &mut view).unwrap();
+        assert!(Config::load(&paths).auto_update);
         act(&paths, &Action::AutoUpdate, false, &mut view).unwrap();
         act(&paths, &Action::Prereleases, true, &mut view).unwrap();
         let config = Config::load(&paths);
@@ -2959,6 +3147,26 @@ mod tests {
     }
 
     #[test]
+    fn deleting_plugin_storage_requires_confirming_and_waits_for_restart() {
+        use crate::privacy_data::Purge;
+        let paths = scratch("delete-data");
+        crate::write_atomic(&paths.storage("a"), b"private").unwrap();
+        let mut view = View::default();
+        assert_eq!(act(&paths, &Action::PrivacyConfirm(Purge::Storage), true, &mut view).unwrap(), None);
+        act(&paths, &Action::PrivacyRequest(Purge::Storage), true, &mut view).unwrap();
+        assert_eq!(view.privacy_confirmation, Some(Purge::Storage));
+        act(&paths, &Action::PrivacyCancel, true, &mut view).unwrap();
+        crate::privacy_data::apply_pending(&paths).unwrap();
+        assert!(paths.storage("a").exists());
+        act(&paths, &Action::PrivacyRequest(Purge::Storage), true, &mut view).unwrap();
+        assert_eq!(act(&paths, &Action::PrivacyConfirm(Purge::Storage), true, &mut view).unwrap(), Some(Effect::Relaunch { plain: false }));
+        assert!(paths.storage("a").exists(), "no deletion in a running engine");
+        crate::privacy_data::apply_pending(&paths).unwrap();
+        assert!(!paths.storage("a").exists());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn snapshots_are_listed_and_restored_from_the_endcord_page() {
         let paths = scratch("snapshots-page");
         tab::set_plugin(&paths, "a", true).unwrap();
@@ -2975,7 +3183,7 @@ mod tests {
                 _ => None,
             })
             .expect("the snapshot's row");
-        assert_eq!(restore, ("Settings and 1 plugin on".to_owned(), Action::RestoreSnapshot(at)));
+        assert_eq!(restore, ("1 plugin on (settings unchanged)".to_owned(), Action::RestoreSnapshot(at)));
         act(&paths, &restore.1, true, &mut View::default()).unwrap();
         assert!(Config::load(&paths).enabled("a"));
         _ = fs::remove_dir_all(&paths.root);
@@ -3029,7 +3237,7 @@ mod tests {
                 id: "translate".into(),
                 name: "Translate".into(),
                 running: true,
-                error: None,
+                error: Some("synthetic private plugin error".into()),
                 errors: 3,
                 millis: 120,
                 memory_kb: 900,
@@ -3052,7 +3260,9 @@ mod tests {
         let developer = build(&paths, "overview", &Catalog::new(), "0.1.0", &View::default());
         let notes: Vec<&str> = developer.notes().collect();
         assert!(notes.iter().any(|note| note.starts_with("This start: Discord's code found in") && note.ends_with("1 plugin started in 120 ms")), "{notes:?}");
-        assert!(text.contains("line 99 in ~") && !text.contains("line 39 "), "the last sixty lines");
+        assert!(text.contains("Raw logs omitted for privacy"));
+        assert!(!text.contains("line 99") && !text.contains("line 39 "), "no log lines included");
+        assert!(!text.contains("synthetic private plugin error"), "free-form plugin error omitted");
         assert!(!text.contains(&home), "the user's folder is shortened");
         _ = fs::remove_dir_all(&paths.root);
     }

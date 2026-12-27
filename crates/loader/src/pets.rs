@@ -118,14 +118,20 @@ fn fetch_sheet() {
     }
     _ = std::thread::Builder::new().name("endcord-oneko".into()).spawn(|| {
         let cached = CACHE.get().map(|folder| folder.join("oneko.gif"));
-        let bytes = cached.as_ref().and_then(|path| std::fs::read(path).ok()).filter(|bytes| gif::decode(bytes).is_some()).or_else(|| {
-            let bytes = download(CAT_SHEET)?;
-            if let Some(path) = &cached {
-                _ = std::fs::create_dir_all(path.parent()?);
-                _ = std::fs::write(path, &bytes);
-            }
-            Some(bytes)
-        });
+        let bytes = cached
+            .as_ref()
+            .and_then(|path| {
+                endcord_common::restrict_file(path);
+                std::fs::read(path).ok()
+            })
+            .filter(|bytes| gif::decode(bytes).is_some())
+            .or_else(|| {
+                let bytes = download(CAT_SHEET)?;
+                if let Some(path) = &cached {
+                    _ = endcord_common::write_atomic(path, &bytes);
+                }
+                Some(bytes)
+            });
         let sheet = bytes.as_deref().and_then(gif::decode);
         match &sheet {
             Some(sheet) => log_info(&format!("pets: the cat's sheet is in ({}x{})", sheet.width, sheet.height)),

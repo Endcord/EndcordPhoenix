@@ -17,6 +17,7 @@ export default definePlugin({
     permissions: ["gateway"],
     settings: {
         logDeletes: { type: "boolean", default: true, description: "Keep deleted messages" },
+        retentionDays: { type: "number", default: 0, min: 0, max: 365, description: "Delete saved history older than this many days (0 = no expiry)", note: "Setting a nonzero value permanently removes expired saved records." },
         deleteStyle: {
             type: "select",
             default: "text",
@@ -106,6 +107,29 @@ export default definePlugin({
             footer: { text: "Message Logger" }
         });
         const withHistoryCard = (id, embeds) => [...(embeds ?? []).filter(embed => embed?.footer?.text !== "Message Logger"), historyCard(id)];
+        const retainRecent = entries => {
+            const days = Math.min(365, Math.max(0, Math.floor(Number(ctx.settings.retentionDays) || 0)));
+            if (!days) return entries;
+            const cutoff = Date.now() - days * 86_400_000;
+            return entries.filter(entry => {
+                const timestamp = Date.parse(entry?.deletedAt);
+                return Number.isFinite(timestamp) && timestamp >= cutoff;
+            });
+        };
+        const pruneSaved = () => {
+            try {
+                const saved = ctx.storage.get("deleted");
+                if (!Array.isArray(saved)) return;
+                const recent = retainRecent(saved);
+                if (recent.length !== saved.length) ctx.storage.set("deleted", recent);
+            } catch {
+                ctx.log.warn("Could not apply saved message retention");
+            }
+        };
+        // If a nonzero retention period was explicitly selected, enforce it when starting or changing the setting.
+        pruneSaved();
+        ctx.onSettingsChange(key => { if (key === "retentionDays") pruneSaved(); });
+        setInterval(pruneSaved, 60 * 60 * 1000);
         // one storage write per event, however many messages it deleted
         const log = gone => {
             try {
@@ -121,7 +145,7 @@ export default definePlugin({
                         deletedAt: new Date().toISOString()
                     });
                 }
-                ctx.storage.set("deleted", kept.slice(-LOGGED));
+                ctx.storage.set("deleted", retainRecent(kept).slice(-LOGGED));
             } catch (error) {
                 ctx.log.error("Could not save deleted messages: " + error.message);
                 ctx.ui.toast("Deleted messages could not be saved to disk.");

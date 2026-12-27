@@ -23,9 +23,9 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Client-Side Block | `client-side-block` | Hides messages, replies and typing from chosen users without blocking them on Discord | Chat, Privacy, Utility | gateway |
 | ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
 | CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests |
-| CustomProfile | `custom-profile` | Customize your Discord profile (username, PFP, banner, badges, bio...). Other Endcord users see it too. | popular, Customization, Appearance | gateway, requests, net, users, clipboard, open |
+| CustomProfile | `custom-profile` | Customize your display profile and optionally share it with other Endcord users | popular, Customization, Appearance | gateway, requests, discord-api, net, users, clipboard, open |
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
-| EncryptedMessage | `encrypted-message` | Encrypts your messages with one of 400 techniques and decrypts the ones you receive | Privacy, Chat | gateway, requests |
+| Legacy Message Obfuscation | `encrypted-message` | Obscures messages for legacy compatibility; provides no encryption or confidentiality | Chat | gateway, requests |
 | FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway |
 | FakeNitro | `fake-nitro` | Send any emoji or sticker as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway, requests, users |
 | FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard |
@@ -91,7 +91,7 @@ have no counterpart. A plugin works through what the loader hooks:
 - your voice state (`gateway.onSend("VOICE_STATE_UPDATE")`), your typing (Silent Typing) and the profiles you open
   (`http.onResponse` on `GET /users/:id/profile`)
 - users' fields (`ui.overrideUser`) and pictures (`ui.image`, a stand-in hash Phoenix builds its avatar, banner or badge
-  address around, which the media loader's entry swaps for the picture)
+  address around, which the media loader's entry swaps for an approved Discord CDN or badge-service URL)
 - outside Discord: desktop notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
   (`ui.open`), the window title (`ui.setTitle`) and pets (`ui.pet`) on Windows, F-keys held back (`ui.blockKey`), HTTPS requests (`net.fetch`,
   `net.fetchSync`) and the plugin's own buttons in its settings (`actions`)
@@ -124,8 +124,9 @@ didn't declare throws an error naming the permission, and its settings on the Pl
 | Permission | Shown as | Covers |
 |---|---|---|
 | `gateway` | Can read and change gateway events | `gateway.on`, `gateway.intercept`, `gateway.onSend` |
-| `requests` | Can read, change and send Discord requests | `http.onRequest`, `http.onResponse`, `discord.request` |
-| `net` | Can connect to other websites | `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound) |
+| `requests` | Can inspect and modify the listed hooked Discord requests | `http.onRequest`, `http.onResponse` |
+| `discord-api` | Can access the Endcord profiles channel with explicit consent | `discord.request` (built-in Custom Profile only) |
+| `net` | Can use the approved destinations for this built-in | `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound) |
 | `users` | Can change how users and profiles look | `ui.overrideUser`, `ui.image` |
 | `clipboard` | Can put text on your clipboard | `ui.copy` |
 | `open` | Can open links in your browser | `ui.open` |
@@ -163,19 +164,17 @@ Phoenix and the Electron build.
 - Member Since (Account section) shows on your profile and, for shared profiles, on theirs. Phoenix works that date
   out from the account id, so the loader swaps it in where Phoenix formats it (`member_since.rs`). A profile that was
   already open shows it the next time it opens.
-- Your own pictures may be any https picture, but only you see one that isn't on Discord's CDN. Shared ones must be on
-  Discord's CDN, as Endcord shares them.
+- Native picture URLs are restricted to the approved Discord CDN and badge-service hosts. Shared profile pictures must
+  be on Discord's CDN.
 - Presets and other accounts' profiles aren't available on Phoenix.
 - Sharing uses Endcord's own format, `ecp1 ` followed by the profile as JSON, which every Endcord version reads.
   "Share with other Endcord users" saves and posts the message in #profiles for you; if posting fails it copies the
   message instead, and `/shareprofile` still sends it in the channel you type it in. A save tells you whether your
   profile changed since you last shared it, and you're warned once, as in Endcord, when you aren't in the Endcord
   server. Reading #profiles and the mirror retries after a 429 or server error with the API's `retry_after`.
-- Other people's profiles are read from #profiles as your signed-in account, 15 s after Discord connects and every ten
-  minutes after that, plus the messages Discord delivers live. The whole channel is read in pages, old deleted
-  profiles drop out and new ones show without restarting. "Refresh shared profiles" on the profile page starts a full
-  read. If the channel can't be read, the [profiles mirror](PROFILES-MIRROR.md) is tried as a fallback. Profiles are
-  kept between starts.
+- Other people's profiles are off by default. Allow Discord API for profiles explicitly before requesting #profiles
+  as your signed-in account. When enabled, the channel is read in pages and refreshed. The optional GitHub mirror is
+  blank by default and only raw.githubusercontent.com is accepted; profiles are kept locally between starts.
 
 ### The others
 
@@ -192,15 +191,15 @@ Phoenix and the Electron build.
   while that plugin is off, since plugins answer commands in the order of their ids.
 - CustomCommands makes, lists and deletes tags with `/tags create`, `/tags list` and `/tags delete`, held back from the
   chat, since Phoenix has no window to make them in. Answers are notifications, and there's no "only you" option.
-- EncryptedMessage replaces the chat-bar lock with the "Encrypt messages you send" switch, and the technique is a
-  number. An encrypted message you receive shows its text under it (Endcord decrypts from the message menu). Your own
-  shows it in a small card under it instead, since Discord puts a message's text in the edit box and an edit would send
-  it in the clear. The ciphertext matches Endcord's byte for byte, so both versions read each other.
+- Legacy Message Obfuscation (`encrypted-message`) can obscure outgoing messages and decode the older Endcord format.
+  This is a deterministic format without a secret key; anyone can reverse it. It is not encryption and must not be used
+  for confidential content. Your own messages show the decoded text in a card, keeping the original encoded body in
+  the edit box. The existing wire format and plugin ID are unchanged for backwards compatibility.
 - FakeNitro turns stickers you can't use into links and takes their IDs out of the message, then shows those links as
   stickers again for you. When you lack Embed Links in the channel it shows a notification instead of Discord's
   confirmation box, and the "Don't warn" setting turns that off.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
-- GlobalBadges shows badges in profiles. There is no "see all" window.
+- GlobalBadges shows badges in profiles. There is no "see all" window. Icons from unapproved HTTPS hosts are not loaded.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
 - Copy IDs appears in the message menu on Windows and Linux, where Message Logger's own two commands also sit.
@@ -260,14 +259,15 @@ Phoenix and the Electron build.
   loads them, so they declare `restartNeeded`. Turning one on or off shows a "Restart required" card at the top of the
   Plugins page, as in Endcord. CustomProfile's own changes need no restart once saved.
 - Messages Discord loads from history (scrolling up, opening a channel) come through a request whose answer isn't
-  hooked, so the plugins that change messages as they arrive reach live messages only.
+  hooked, so plugins that change incoming messages reach live messages only. The message creation hook is POST only;
+  editing an already sent message (PATCH) is not hooked. Arbitrary REST routes are not intercepted.
 
 ## Not ported
 
 - FakeDM puts made-up messages into a DM. On Phoenix that means injecting gateway events Discord never sent. That
   research was stopped, so FakeDM isn't included.
-- ValidUser looks unknown mentioned users up through Discord's API as your account. It hasn't been ported yet;
-  `ctx.discord.request` can now make that lookup on Windows and Linux.
+- ValidUser looks unknown mentioned users up through Discord's API as your account. It hasn't been ported; the
+  profiles-channel API permission does not allow that lookup.
 - TypingIndicator draws a typing mark next to channels and DMs in the sidebar, which Phoenix draws itself. There is no
   place to put it.
 - PlatformIndicators, ViewIcons and SmoothType draw into Discord's own views (names, avatars, menus, the text box).

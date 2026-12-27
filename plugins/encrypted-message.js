@@ -97,17 +97,18 @@ function autoDecrypt(ciphertext) {
 }
 
 export default definePlugin({
-    name: "EncryptedMessage",
-    description: "Encrypts your messages with one of 400 techniques and decrypts the ones you receive",
+    name: "Legacy Message Obfuscation",
+    description: "Obscures messages for Endcord compatibility. NOT encryption: anyone can decode them; do not use for secrets.",
     authors: [{ name: "vpg" }],
     version: "1.0.0",
-    category: "privacy",
-    tags: ["Privacy", "Chat"],
+    category: "messages",
+    warning: "This is reversible obfuscation, not encryption. It provides no confidentiality.",
+    tags: ["Chat"],
     permissions: ["gateway", "requests"],
     settings: {
-        encrypt: { type: "boolean", default: false, description: "Encrypt messages you send" },
-        technique: { type: "number", default: 0, min: 0, max: 399, description: "Encryption technique (0-399)" },
-        decryptIncoming: { type: "boolean", default: true, description: "Show the decrypted text under encrypted messages" }
+        encrypt: { type: "boolean", default: false, description: "Obfuscate messages you send (not secure)" },
+        technique: { type: "number", default: 0, min: 0, max: 399, description: "Obfuscation technique (0-399; no secret key)" },
+        decryptIncoming: { type: "boolean", default: true, description: "Show decoded text under obfuscated messages" }
     },
     start(ctx) {
         // Build every table during start so no message has to wait for them
@@ -118,7 +119,7 @@ export default definePlugin({
             const technique = Math.max(0, Math.min(399, Math.floor(ctx.settings.technique)));
             const encrypted = encrypt(content, technique);
             if (encrypted.length > 2000) {
-                ctx.ui.toast(`Message too long to encrypt (${encrypted.length}/2000)`);
+                ctx.ui.toast(`Message too long to obfuscate (${encrypted.length}/2000)`);
                 // Empty content makes Discord send nothing, which is how Endcord cancels
                 return { ...request, body: { ...request.body, content: "" } };
             }
@@ -130,11 +131,11 @@ export default definePlugin({
             if (!found) return;
             // Your own get a card instead, since Discord puts the text in the edit box and an edit would send it unencrypted
             if (message.author?.id && message.author.id === ctx.discord.me()?.id) {
-                const card = { type: "rich", description: found.text, color: 0x80848e, footer: { text: `Decrypted, technique ${found.technique}` } };
-                const embeds = (Array.isArray(message.embeds) ? message.embeds : []).filter(embed => !embed?.footer?.text?.startsWith("Decrypted, technique "));
+                const card = { type: "rich", description: found.text, color: 0x80848e, footer: { text: `Decoded (not secure), technique ${found.technique}` } };
+                const embeds = (Array.isArray(message.embeds) ? message.embeds : []).filter(embed => !embed?.footer?.text?.startsWith("Decoded (not secure), technique ") && !embed?.footer?.text?.startsWith("Decrypted, technique "));
                 return { ...message, embeds: [...embeds, card] };
             }
-            return { ...message, content: `${message.content}\n${found.text}\n-# (decrypted, technique ${found.technique})` };
+            return { ...message, content: `${message.content}\n${found.text}\n-# (decoded, not secure, technique ${found.technique})` };
         };
         ctx.gateway.intercept("MESSAGE_CREATE", received);
         ctx.gateway.intercept("MESSAGE_UPDATE", received);

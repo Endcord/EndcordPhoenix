@@ -1,8 +1,8 @@
 //! The loader's log file, lines of `time [source] LEVEL message`.
-//! The loader logs event names and counts, never payloads. What a plugin logs is up to its author.
+//! The loader logs event names and counts, never plugin-supplied payloads.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,14 +29,21 @@ impl Log {
     }
 
     fn open_with(path: &Path, limit: u64) -> Self {
-        if let Some(parent) = path.parent() {
-            _ = fs::create_dir_all(parent);
-        }
-        if fs::metadata(path).is_ok_and(|meta| meta.len() > limit) {
-            _ = fs::rename(path, path.with_extension("old.log"));
-        }
-        let file = OpenOptions::new().create(true).append(true).open(path).ok();
-        let size = fs::metadata(path).map_or(0, |meta| meta.len());
+        let file = (|| {
+            if let Some(parent) = path.parent() {
+                private_directory(parent)?;
+            }
+            // Tighten permissions on old releases' logs before reading or rotating them.
+            let old = path.with_extension("old.log");
+            private_existing_file(&old)?;
+            private_existing_file(path)?;
+            if fs::metadata(path).is_ok_and(|meta| meta.len() > limit) {
+                fs::rename(path, old)?;
+            }
+            open_private_file(path)
+        })()
+        .ok();
+        let size = file.as_ref().and_then(|file| file.metadata().ok()).map_or(0, |meta| meta.len());
         Self { open: Mutex::new(Open { file, path: path.to_owned(), size, limit }) }
     }
 
@@ -51,8 +58,14 @@ impl Log {
         // A long session with debug logging on would otherwise grow the file without end
         if open.size + line.len() as u64 > open.limit * 2 {
             open.file = None;
-            _ = fs::rename(&open.path, open.path.with_extension("old.log"));
-            open.file = OpenOptions::new().create(true).append(true).open(&open.path).ok();
+            // Fail closed rather than growing a log that couldn't rotate or become private.
+            if private_existing_file(&open.path).is_err()
+                || private_existing_file(&open.path.with_extension("old.log")).is_err()
+                || fs::rename(&open.path, open.path.with_extension("old.log")).is_err()
+            {
+                return;
+            }
+            open.file = open_private_file(&open.path).ok();
             open.size = 0;
         }
         if let Some(file) = open.file.as_mut()
@@ -73,6 +86,61 @@ impl Log {
     pub fn error(&self, message: &str) {
         self.write("endcord", Level::Error, message);
     }
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::other("log directory is not a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn private_existing_file(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() {
+        return Err(io::Error::other("log path is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn open_private_file(path: &Path) -> io::Result<File> {
+    private_existing_file(path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 pub fn unix_millis(time: SystemTime) -> u64 {
@@ -120,6 +188,34 @@ mod tests {
         assert!(path.with_extension("old.log").exists());
         let last = fs::read_to_string(&path).unwrap();
         assert!(last.ends_with("in the file\n"), "whole lines, one per write");
+        _ = fs::remove_dir_all(folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_existing_and_rotated_logs_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("endcord-private-log-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = folder.join("endcord.log");
+        let old = path.with_extension("old.log");
+        fs::write(&path, "old log").unwrap();
+        fs::write(&old, "older log").unwrap();
+        for file in [&path, &old] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let log = Log::open_with(&path, 1000);
+        assert_eq!(mode(&folder), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&old), 0o600);
+        for _ in 0..100 {
+            log.info("a line that takes up some room in the file");
+        }
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&old), 0o600);
+        drop(log);
         _ = fs::remove_dir_all(folder);
     }
 

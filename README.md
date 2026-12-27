@@ -64,8 +64,10 @@ export default definePlugin({
 });
 ```
 
-Plugins never see your token. Events and requests reach them without headers, and `ctx.net.fetch` never carries
-Discord's cookies or credentials. A plugin gets only the permissions it declares, and its settings list them.
+The plugin bridge does not expose authorization headers or Discord credentials through `ctx.net.fetch`. Structured
+plugin-facing data is filtered, but message text can still contain personal information. Direct Discord requests are
+restricted to the built-in Custom Profile with explicit opt-in. A plugin gets only the permissions it declares;
+third-party code requires approval of its exact source before evaluation, and its declared permissions must then be approved before it starts.
 
 ## Build and run
 
@@ -119,7 +121,7 @@ settings: a header with the page's buttons, then sections of cards.
 
 | Page | What it has |
 |---|---|
-| Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for a start that runs with plugins held back, what a crash turned off and plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders, installing a plugin from a copied link and updating such plugins. Developer: debug logging, the crash probe, the log, reload plugins, clear cache, copy diagnostics for a bug report, and what this start cost. Troubleshooting: safe mode and settings snapshots to restore. About: the Endcord server, the source code, and whether this Discord build was tested |
+| Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for a start that runs with plugins held back, what a crash turned off and plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders, installing a plugin from a copied link and updating such plugins. Developer: debug logging, the crash probe, the log, reload plugins, clear cache, copy diagnostics for a bug report, and what this start cost. Troubleshooting: safe mode and plugin switch snapshots to restore and confirmed local-data cleanup. About: the Endcord server, the source code, and whether this Discord build was tested |
 | Plugins | Filter by status, search or tag. Popular plugins appear first. Each row has two cards with a description, a switch and a gear when more details are available. Open the gear to review warnings, settings and permissions. |
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
 | Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, Go back to the version before the last update, and a Safety section: whether updates are signed, whether the installed files still match the update that put them in, and whether a version is kept to go back to. Each says "waiting" until something has checked it |
@@ -145,7 +147,7 @@ are built and checked against official Stable and PTB Phoenix packages before Gi
 The maintainer signs the checksums offline before publishing. See [RELEASING.md](docs/RELEASING.md).
 
 The updater verifies the release signature and checks each downloaded binary against the signed `SHA256SUMS`.
-With updates on (the default), it looks for a newer release at most once an
+With automatic updates enabled (off by default for new configurations), it looks for a newer release at most once an
 hour (ten minutes after a failed check), before it starts Discord. It puts the new files in place so Discord starts on the new version, and removes the
 `endcord.exe` and `WebView2Loader.dll` an older release left behind. A build from source (`target\debug`,
 `target\release`) never updates itself.

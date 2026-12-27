@@ -1,8 +1,7 @@
 // Port of Endcord's CustomProfile. Profiles are shared as "ecp1 <json>" messages in #profiles on the Endcord
 // server, the format the Electron build reads, so the two clients see each other's profiles.
 //
-// Profiles are read from #profiles as the signed-in user, plus whatever messages Discord delivers live. Sharing still
-// copies the message for you to paste, since Phoenix plugins can't post messages.
+// Live messages can carry shared profiles. Reading history and posting to #profiles through Discord API are opt-in.
 
 const PROFILES_GUILD_ID = "1543323763695820942";
 const PROFILES_CHANNEL_ID = "1575191153672986694";
@@ -10,7 +9,6 @@ const PROFILES_INVITE = "https://discord.gg/endcord";
 const PREFIX = "ecp1 ";
 // ecp2 (data in a spoiler line) is still read, never written
 const DATA_LINE = /\n-# \|\|ecp2 (\{[^\n]*\})\|\|$/;
-const MIRROR_URL = "https://raw.githubusercontent.com/Endcord/Endcord/profiles-mirror/profiles.json";
 const MIRROR_EVERY = 10 * 60 * 1000;
 const MIRROR_BATCH = 100;
 // let Discord get through its own startup first
@@ -216,7 +214,7 @@ function readProfileMessage(content, attachments = []) {
     return sanitizeShared(raw);
 }
 
-// Email and phone never leave this computer. If the message is too long the bio gets cut, then dropped.
+// If the message is too long the bio gets cut, then dropped.
 function writeProfileMessage(data) {
     const shared = sanitizeShared(data) ?? {};
     const compose = () => PREFIX + JSON.stringify(shared);
@@ -1438,9 +1436,7 @@ const PROFILE_SETTINGS = {
         options: [{ label: "None", value: "" }, ...GIFT_IDS.map(id => ({ label: SPECIAL_BADGES[id].label.replace("Gifting — ", ""), value: id }))] }),
     ...Object.fromEntries(TIERED_BADGES.map(type => [`tier_${type.key}`,
         onPage("Badges", { type: "select", default: -1, description: type.label, options: choiceList(type.tiers.map(([label]) => label)) })])),
-    createdAt: onPage("Account", { type: "string", default: "", description: "Member since", placeholder: "2015-05-13", note: "The Discord join date on your profile", icon: "Calendar" }),
-    email: onPage("Account", { type: "string", default: "", description: "Email address", placeholder: "name@example.com", note: "Only on this computer, never shared" }),
-    phone: onPage("Account", { type: "string", default: "", description: "Phone", placeholder: "+1 555 010 0199", note: "Only on this computer, never shared" })
+    createdAt: onPage("Account", { type: "string", default: "", description: "Member since", placeholder: "2015-05-13", note: "The Discord join date on your profile", icon: "Calendar" })
 };
 
 const color = value => {
@@ -1451,7 +1447,7 @@ const trimmed = value => String(value ?? "").trim();
 
 function profileFromSettings(s) {
     const data = {};
-    for (const key of ["username", "globalName", "bio", "pronouns", "oldName", "email", "phone"]) {
+    for (const key of ["username", "globalName", "bio", "pronouns", "oldName"]) {
         const value = key === "bio" ? String(s[key] ?? "") : trimmed(s[key]);
         if (value.trim()) data[key] = value;
     }
@@ -1562,12 +1558,13 @@ export default definePlugin({
     version: "2.0.0",
     category: "social",
     tags: ["popular", "Customization", "Appearance"],
-    permissions: ["gateway", "requests", "net", "users", "clipboard", "open"],
+    permissions: ["gateway", "requests", "discord-api", "net", "users", "clipboard", "open"],
     restartNeeded: true,
     settings: {
-        showOthers: { type: "boolean", default: true, description: "Show other Endcord users' custom profiles", order: -2 },
+        showOthers: { type: "boolean", default: false, description: "Show other Endcord users' custom profiles", order: -3 },
+        allowDiscordApi: { type: "boolean", default: false, description: "Allow Discord API for profiles", order: -2, note: "Read #profiles history and post shared profiles as your signed-in account. Off by default; only the Endcord profiles channel is allowed." },
         mirror: {
-            type: "string", default: MIRROR_URL, description: "Profiles mirror", order: -1, placeholder: "Off",
+            type: "string", default: "", description: "Profiles mirror", order: -1, placeholder: "Off",
             note: "Load shared profiles from this URL. Leave blank to disable."
         },
         ...PROFILE_SETTINGS
@@ -1643,8 +1640,6 @@ export default definePlugin({
             }
             // The loader keeps this one for the Member Since date and leaves it out of user objects
             if (data.createdAt) fields.member_since = Date.parse(`${data.createdAt}T12:00:00Z`);
-            if (self && data.email) fields.email = data.email;
-            if (self && data.phone) fields.phone = data.phone;
             return fields;
         };
 
@@ -1770,6 +1765,7 @@ export default definePlugin({
         const take = message => {
             if (message?.channel_id !== PROFILES_CHANNEL_ID || !message.author?.id || typeof message.content !== "string") return false;
             if (!SNOWFLAKE.test(String(message.id))) return false;
+            if (!ctx.settings.showOthers && !isMe(message.author.id)) return false;
             if (cache.newest == null || newer(message.id, cache.newest)) cache.newest = message.id;
             return accept(message.author.id, message.id, message.content, message.attachments);
         };
@@ -1909,7 +1905,7 @@ export default definePlugin({
         let syncAgain = false;
         let channelFailed = false;
         const readChannel = async force => {
-            if (!ctx.settings.showOthers) return;
+            if (!ctx.settings.showOthers || !ctx.settings.allowDiscordApi) return;
             if (syncing) {
                 syncAgain = true;
                 return;
@@ -1929,6 +1925,7 @@ export default definePlugin({
             }
         };
         const syncChannel = force => {
+            if (!ctx.settings.allowDiscordApi) { readMirror(); return; }
             readChannel(force).catch(error => {
                 if (!channelFailed) ctx.log.warn(`Couldn't read #profiles: ${error.message}`);
                 channelFailed = true;
@@ -2073,7 +2070,7 @@ export default definePlugin({
             if (key === "showOthers") queueApply(true);
             else queueApply(false);
             if (key === "mirror") readMirror();
-            if (key === "showOthers" && ctx.settings.showOthers) syncChannel(false);
+            if ((key === "showOthers" || key === "allowDiscordApi") && ctx.settings.showOthers) syncChannel(false);
             quiet();
             remindTimer = setTimeout(() => {
                 remindTimer = null;
@@ -2092,7 +2089,7 @@ export default definePlugin({
                 return null;
             }
             if (!sanitizeShared(data)) {
-                ctx.ui.toast("Nothing here can be shared yet. Pictures have to be on cdn.discordapp.com, and your email and phone are never shared.");
+                ctx.ui.toast("Nothing here can be shared yet. Pictures have to be on cdn.discordapp.com.");
                 return null;
             }
             const { content, fits } = writeProfileMessage(data);
@@ -2109,6 +2106,11 @@ export default definePlugin({
             if (!member()) {
                 ctx.ui.copy(content);
                 notMemberWarning();
+                return;
+            }
+            if (!ctx.settings.allowDiscordApi) {
+                ctx.ui.copy(content);
+                ctx.ui.toast("Copied your profile. Paste it in #profiles, or enable Allow Discord API for profiles before sharing automatically.");
                 return;
             }
             postProfile(content)

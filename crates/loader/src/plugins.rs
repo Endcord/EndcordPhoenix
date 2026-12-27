@@ -1,4 +1,4 @@
-//! Keeps the engine in step with Endcord's folder. Loads every plugin, runs the enabled ones, and picks up toggles,
+//! Keeps the engine in step with Endcord's folder. Catalogs built-ins and loads only enabled, approved third-party plugins; picks up toggles,
 //! setting changes and edited or added plugin files while Discord runs.
 
 use std::collections::hash_map::DefaultHasher;
@@ -78,7 +78,7 @@ fn apply_settings(id: &str, known: &mut Known, fresh: Map<String, Value>, engine
         }
         match engine.set_setting(id.to_owned(), key.clone(), default.to_string()) {
             Ok(()) => _ = known.applied.insert(key, default),
-            Err(error) => log.warn(&format!("{id}: setting {key} not put back to its default: {error}")),
+            Err(_) => log.warn(&format!("{id}: a setting was not put back to its default")),
         }
     }
     for (key, value) in fresh {
@@ -89,7 +89,7 @@ fn apply_settings(id: &str, known: &mut Known, fresh: Map<String, Value>, engine
         }
         match engine.set_setting(id.to_owned(), key.clone(), value.to_string()) {
             Ok(()) => _ = known.applied.insert(key, value),
-            Err(error) => log.warn(&format!("{id}: setting {key} not applied: {error}")),
+            Err(_) => log.warn(&format!("{id}: a setting was not applied")),
         }
     }
 }
@@ -97,6 +97,8 @@ fn apply_settings(id: &str, known: &mut Known, fresh: Map<String, Value>, engine
 impl Plugins {
     pub fn new(paths: Paths) -> Self {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        endcord_common::privacy_data::protect_existing(&paths);
+        _ = endcord_common::tab::scrub_saved_links(&paths);
         endcord_common::snapshot::daily(&paths, now);
         Self { paths, known: BTreeMap::new(), started: Vec::new(), held: BTreeSet::new(), holding: false }
     }
@@ -107,7 +109,7 @@ impl Plugins {
     }
 
     /// [`Plugins::sync`] for the plugins that are on only. Discord waits while the loader starts, and loading every
-    /// plugin just to list it in the catalog took a few hundred milliseconds; the next sync loads the rest.
+    /// built-in just to list it in the catalog took a few hundred milliseconds; the next sync loads the rest of the built-ins.
     pub fn sync_enabled(&mut self, engine: &EngineThread, log: &Log) -> bool {
         self.sync_some(engine, log, true)
     }
@@ -127,8 +129,19 @@ impl Plugins {
             changed = true;
         }
 
-        for (id, source, _) in &sources {
-            if enabled_only && !config.enabled(id) && !self.known.contains_key(id) {
+        for (id, source, builtin) in &sources {
+            let enabled = config.source_enabled(id, source, *builtin) && endcord_common::tab::plugin_platform_reason(id).is_none();
+            // Disabled or modified third-party code must not even be evaluated for catalog metadata. Unload the old
+            // (previously approved) copy before considering anything from disk again.
+            if !builtin && !enabled {
+                if self.known.remove(id).is_some() {
+                    _ = engine.unload(id.clone());
+                    log.info(&format!("{id} stopped; its source is disabled or not approved"));
+                    changed = true;
+                }
+                continue;
+            }
+            if enabled_only && !enabled && !self.known.contains_key(id) {
                 continue;
             }
             let source_hash = hash(source);
@@ -164,8 +177,8 @@ impl Plugins {
                         applied: values(settings_text.as_deref()),
                         settings_text,
                     },
-                    Err(error) => {
-                        log.error(&format!("{id} didn't load: {error}"));
+                    Err(_) => {
+                        log.error(&format!("{id} didn't load"));
                         Known {
                             hash: source_hash,
                             name: id.clone(),
@@ -179,7 +192,7 @@ impl Plugins {
                             warning: None,
                             loaded: false,
                             running: false,
-                            error: Some(error.to_string()),
+                            error: Some("Plugin failed to load".into()),
                             load_millis,
                             millis: load_millis,
                             settings_text,
@@ -192,14 +205,14 @@ impl Plugins {
             }
 
             // Held even if it didn't load, so a reload later this start can't start it
-            if self.holding && config.enabled(id) {
+            if self.holding && enabled {
                 self.held.insert(id.clone());
             }
             let known = self.known.get_mut(id).expect("inserted above");
             if !known.loaded {
                 continue;
             }
-            let mut wanted = config.enabled(id);
+            let mut wanted = enabled && (*builtin || config.permissions_approved(id, &known.permissions));
             wanted &= !self.held.contains(id);
             if wanted && !known.running {
                 let starting = std::time::Instant::now();
@@ -212,16 +225,16 @@ impl Plugins {
                         self.started.push(id.clone());
                         log.info(&format!("{id} started"));
                     }
-                    Err(error) => {
-                        known.error = Some(error.to_string());
-                        log.error(&format!("{id} didn't start: {error}"));
+                    Err(_) => {
+                        known.error = Some("Plugin failed to start".into());
+                        log.error(&format!("{id} didn't start"));
                     }
                 }
                 changed = true;
             } else if !wanted && (known.running || known.error.is_some()) {
                 // A start that timed out may be running after all
-                if let Err(error) = engine.stop(id.clone()) {
-                    log.warn(&format!("{id} stopped with an error: {error}"));
+                if engine.stop(id.clone()).is_err() {
+                    log.warn(&format!("{id} stopped with an error"));
                 }
                 if known.running {
                     log.info(&format!("{id} stopped"));

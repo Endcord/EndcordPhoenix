@@ -9,6 +9,7 @@ export default definePlugin({
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
+    warning: "Downloads the alarm from MyInstants when it first plays.",
     tags: ["Privacy", "Utility"],
     permissions: ["gateway", "net"],
     settings: {

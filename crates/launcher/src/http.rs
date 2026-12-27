@@ -8,7 +8,10 @@ pub const USER_AGENT: &str = "EndcordPhoenix-updater";
 
 /// The body of a 2xx answer to `url`, at most `limit` bytes. Redirects are followed, never from https to http.
 pub fn get(url: &str, accept: Option<&str>, limit: usize, timeout: Duration) -> Result<Vec<u8>, String> {
-    if !url.starts_with("https://") {
+    if !url.starts_with("https://")
+        || !url.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'#'))
+        || url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?']).next()).is_none_or(|host| host.is_empty() || host.contains('@'))
+    {
         return Err("only https addresses are fetched".into());
     }
     let (status, body) = request(url, accept, limit, timeout)?;
@@ -131,15 +134,32 @@ fn request(url: &str, accept: Option<&str>, limit: usize, timeout: Duration) -> 
     use std::io::Read;
     use std::process::Stdio;
 
-    let mut command = std::process::Command::new("curl");
-    command.args(["--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--user-agent", USER_AGENT]);
+    let mut command = std::process::Command::new("/usr/bin/curl");
+    command.env_clear();
+    // Do not load user config or expand URL ranges; updates follow HTTPS redirects without credentials.
+    command.args([
+        "--disable",
+        "--globoff",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--max-redirs",
+        "5",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--user-agent",
+        USER_AGENT,
+    ]);
     command.arg("--max-time").arg(timeout.as_secs().to_string()).arg("--max-filesize").arg(limit.to_string());
     if let Some(accept) = accept {
         command.arg("--header").arg(format!("Accept: {accept}"));
     }
     let mut child = command
-        .args(["--write-out", "\n%{http_code}"])
+        .args(["--write-out", "\n%{http_code}", "--url"])
         .arg(url)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

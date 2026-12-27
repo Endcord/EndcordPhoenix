@@ -626,17 +626,48 @@ fn tool(program: &str) -> Command {
     command
 }
 
-/// Desktop notification through `notify-send` on Linux
+/// Desktop notification through the session D-Bus, passing its content via stdin instead of process arguments.
+/// Systems without PyGObject or a notification service receive at most a generic, non-private fallback.
 pub(crate) fn notify(title: &str, text: &str) {
     #[cfg(not(target_vendor = "apple"))]
     {
-        let (title, text) = (title.to_owned(), text.to_owned());
+        let payload = notification_payload(title, text);
         _ = std::thread::Builder::new().name("endcord-notify".into()).spawn(move || {
-            _ = tool("notify-send").args(["--app-name=Endcord", "--", &title, &text]).status();
+            if !notify_dbus(&payload) {
+                _ = tool("/usr/bin/notify-send").args(["--app-name=Endcord", "--", "Endcord", "You have a notification in Discord."]).status();
+            }
         });
     }
     #[cfg(target_vendor = "apple")]
     let _ = (title, text);
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn notification_payload(title: &str, text: &str) -> Vec<u8> {
+    let clean = |value: &str, limit| value.chars().filter(|&ch| ch != '\0').take(limit).collect::<String>();
+    serde_json::to_vec(&(clean(title, 128), clean(text, 4096))).unwrap_or_default()
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn notify_dbus(payload: &[u8]) -> bool {
+    // Constant code and system interpreter; neither message nor plugin name appears in argv or an environment variable.
+    // -I prevents PYTHONPATH and user-site modules from replacing the system's PyGObject.
+    const SCRIPT: &str = r#"
+import json, sys
+from gi.repository import Gio, GLib
+title, text = json.load(sys.stdin.buffer)
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
+              'org.freedesktop.Notifications', 'Notify',
+              GLib.Variant('(susssasa{sv}i)', ('Endcord', 0, '', title, text, [], {}, -1)),
+              GLib.VariantType.new('(u)'), Gio.DBusCallFlags.NONE, 3000, None)
+"#;
+    let Ok(mut child) = tool("/usr/bin/python3").args(["-I", "-c", SCRIPT]).stdin(Stdio::piped()).spawn() else { return false };
+    let sent = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(payload).is_ok());
+    if !sent {
+        _ = child.kill();
+    }
+    child.wait().is_ok_and(|status| status.success()) && sent
 }
 
 /// Copies `text` to the system clipboard (Wayland `wl-copy`, then X11 `xclip`/`xsel`; `pbcopy` on macOS)
@@ -665,17 +696,9 @@ pub(crate) fn copy_to_clipboard(text: &str) -> bool {
     false
 }
 
-/// Allowed URL check shared with Windows: web and app links, never local files or script schemes
+/// Allowed URL check shared with Windows.
 fn link_allowed(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let scheme = lower.split(':').next().unwrap_or_default();
-    let app_link = lower.contains(':')
-        && scheme.len() > 1
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-        && !scheme.starts_with("ms-")
-        && !["file", "javascript", "vbscript", "data", "shell", "search-ms", "search", "res", "about", "mk", "its", "mhtml", "hcp", "help", "jar"]
-            .contains(&scheme);
-    app_link && url.len() <= 2000 && !url.chars().any(char::is_control)
+    endcord_common::link_allowed(url)
 }
 
 static CLEAN_LINKS: AtomicBool = AtomicBool::new(true);
@@ -761,6 +784,15 @@ fn play_cached_sound(path: &std::path::Path, volume: f64) {
 mod tests {
     use super::link_allowed;
 
+    #[cfg(not(target_vendor = "apple"))]
+    #[test]
+    fn notifications_use_bounded_unicode_payloads() {
+        let payload = super::notification_payload("private\0title", &"é".repeat(5000));
+        let (title, text): (String, String) = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(title, "privatetitle");
+        assert_eq!(text.chars().count(), 4096);
+    }
+
     #[test]
     fn only_safe_links_pass() {
         assert!(link_allowed("https://discord.com/channels/@me"));
@@ -769,6 +801,12 @@ mod tests {
         assert!(!link_allowed("file:///etc/passwd"));
         assert!(!link_allowed("javascript:alert(1)"));
         assert!(!link_allowed("data:text/html,hi"));
+        assert!(!link_allowed("smb://server/share"));
+        assert!(!link_allowed("ftp://server/file"));
+        assert!(!link_allowed("mailto://a@example.com"));
+        assert!(!link_allowed("unknown://anything"));
+        assert!(!link_allowed("https://user@example.com/path"));
+        assert!(link_allowed("com.epicgames.launcher://apps/foo?action=launch"));
         assert!(!link_allowed("https://example.com/\n"));
     }
 

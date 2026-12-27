@@ -172,16 +172,7 @@ pub fn open_link(url: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let cleaned = if STRIP_TRACKING.load(Ordering::Relaxed) { endcord_common::strip_url_tracking(url) } else { url.to_owned() };
     let url = cleaned.as_str();
-    let lower = url.to_ascii_lowercase();
-    let scheme = lower.split(':').next().unwrap_or_default();
-    // App links are allowed because HopOn opens game launchers
-    let app_link = lower.contains(':')
-        && scheme.len() > 1
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-        && !scheme.starts_with("ms-")
-        && !["file", "javascript", "vbscript", "data", "shell", "search-ms", "search", "res", "about", "mk", "its", "mhtml", "hcp", "help", "jar"]
-            .contains(&scheme);
-    if !app_link || url.len() > 2000 || url.chars().any(char::is_control) {
+    if !endcord_common::link_allowed(url) {
         return false;
     }
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();

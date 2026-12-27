@@ -1,7 +1,7 @@
 //! The crash guard. Every detour, and every callback Discord or Windows makes into Endcord, runs in a [`Scope`] naming
 //! its [`Feature`]. A vectored handler notes a fault inside one, or anywhere in this DLL, in `crash.json` before Windows
 //! ends the process. The next start leaves that feature off on that Discord build (`endcord_common::guard`).
-//! Linux and macOS hook nothing yet, so the handler and what only it uses are Windows-only for now.
+//! Windows uses this platform-specific handler; Linux also has native hooks and its own startup guard path.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::cell::Cell;

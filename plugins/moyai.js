@@ -1,6 +1,6 @@
 const MOYAI = "🗿";
-const SOUND = "https://github.com/Equicord/Equibored/raw/main/sounds/moyai/moyai.mp3";
-const SOUND_HD = "https://github.com/Equicord/Equibored/raw/main/sounds/moyai/moyai.wav";
+const SOUND = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/moyai/moyai.mp3";
+const SOUND_HD = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/moyai/moyai.wav";
 const CUSTOM = /<a?:\w*moy?ai\w*:\d{17,20}>/gi;
 const MOST = 10;
 
@@ -21,6 +21,7 @@ export default definePlugin({
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
+    warning: "Downloads the selected sound effect from GitHub when it first plays.",
     tags: ["Fun"],
     permissions: ["gateway", "net"],
     settings: {

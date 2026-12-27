@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 pub enum Permission {
     /// `gateway.on`, `gateway.intercept` and `gateway.onSend`
     Gateway,
-    /// `http.onRequest`, `http.onResponse` and `discord.request`
+    /// `http.onRequest` and `http.onResponse`
     Requests,
+    /// User-authorized calls to the Endcord profiles channel only.
+    #[serde(rename = "discord-api")]
+    DiscordApi,
     /// `net.fetch`, `net.fetchSync` and `ui.playSound`, which download from other sites
     Net,
     /// `ui.overrideUser` and `ui.image`
@@ -21,13 +24,15 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 6] = [Permission::Gateway, Permission::Requests, Permission::Net, Permission::Users, Permission::Clipboard, Permission::Open];
+    pub const ALL: [Permission; 7] =
+        [Permission::Gateway, Permission::Requests, Permission::DiscordApi, Permission::Net, Permission::Users, Permission::Clipboard, Permission::Open];
 
     /// As a plugin writes it
     pub fn name(self) -> &'static str {
         match self {
             Permission::Gateway => "gateway",
             Permission::Requests => "requests",
+            Permission::DiscordApi => "discord-api",
             Permission::Net => "net",
             Permission::Users => "users",
             Permission::Clipboard => "clipboard",
