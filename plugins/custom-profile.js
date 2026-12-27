@@ -1405,7 +1405,7 @@ let place = 0;
 const onPage = (section, setting) => ({ page: "profile", section, order: place++, ...setting });
 const choiceList = (labels, none = "None") => [{ label: none, value: -1 }, ...labels.map((label, index) => ({ label, value: index }))];
 const shopList = rows => [{ label: "None", value: "" }, ...rows.map(([sku, name]) => ({ label: name, value: sku }))];
-const PICTURE_NOTE = "Image link. Others only see it if it's on cdn.discordapp.com";
+const PICTURE_NOTE = "Discord CDN image link (cdn.discordapp.com or media.discordapp.net).";
 const PROFILE_SETTINGS = {
     username: onPage("Profile", { type: "string", default: "", description: "Username", placeholder: "my_username_00", icon: "Pencil" }),
     globalName: onPage("Profile", { type: "string", default: "", description: "Display name", placeholder: "My Name", icon: "PencilSparkle" }),

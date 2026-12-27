@@ -28,8 +28,11 @@ static NEXT: AtomicU32 = AtomicU32::new(1);
 
 /// A user override is local display data, never an identity/account or auth setting. Nested fields must also match
 /// the cosmetic schema so a plugin cannot inject arbitrary Discord structures through a permitted key.
+fn string_up_to(value: &Value, limit: usize) -> bool {
+    value.is_null() || value.as_str().is_some_and(|text| text.len() <= limit)
+}
 fn string_or_null(value: &Value) -> bool {
-    value.is_null() || value.as_str().is_some_and(|text| text.len() <= 300)
+    string_up_to(value, 300)
 }
 fn integer(value: &Value) -> bool {
     value.is_i64() || value.is_u64()
@@ -52,11 +55,13 @@ fn nameplate(value: &Value) -> bool {
     )
 }
 fn colors(value: &Value) -> bool {
-    value.as_array().is_some_and(|values| values.len() <= 2 && values.iter().all(integer))
+    value.as_array().is_some_and(|values| values.len() <= 4 && values.iter().all(integer))
 }
 fn cosmetic_field(key: &str, value: &Value) -> bool {
     match key {
-        "username" | "global_name" | "avatar" | "banner" => string_or_null(value),
+        "username" | "global_name" => string_or_null(value),
+        // Image stand-ins are as long as the source URL, up to the picture limit.
+        "avatar" | "banner" => string_up_to(value, 1000),
         "accent_color" => value.is_null() || integer(value),
         "public_flags" | MEMBER_SINCE => integer(value),
         // FakeNitro changes only the local appearance; never touch account flags or any signed-in credentials.
@@ -236,6 +241,13 @@ mod tests {
         }
         let handle = add("x", "42", r#"{"username":"display","collectibles":{"nameplate":{"asset":"cosmetic","expires_at":null}}}"#);
         assert_ne!(handle, 0);
+        remove("x", handle);
+        let long_picture = format!(r#"{{"avatar":"{}"}}"#, "a".repeat(600));
+        let handle = add("x", "42", &long_picture);
+        assert_ne!(handle, 0, "a long CDN picture stand-in still fits");
+        remove("x", handle);
+        let handle = add("x", "42", r#"{"display_name_styles":{"font_id":11,"effect_id":2,"colors":[1,2,3,4]}}"#);
+        assert_ne!(handle, 0, "shared profiles may carry up to four colours");
         remove("x", handle);
     }
 
