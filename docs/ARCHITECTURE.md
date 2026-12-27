@@ -78,8 +78,9 @@ section back before Discord's load path runs.
   plugin per turn. A plugin whose jobs fill every turn for ten seconds is stopped and says so in a toast.
 - A plugin's storage and settings files hold at most 16 MB each, and it has at most 6 of the 16 web requests that can
   be in flight at once. Plugin-provided log text is omitted, while plugin IDs and error counts support diagnostics.
-- Permissions. A plugin declares in `definePlugin({ permissions })` what it reaches beyond its settings, storage, log,
-  timers and commands: `gateway`, `state`, `requests`, `discord-api`, `net`, `users`, `clipboard` and `open`
+- Permissions. API version 2 plugins declare capabilities beyond settings, storage, log and timers:
+  `gateway-read`, `gateway-write`, `ui-actions`, `state`, `requests`, `discord-api`, `net`, `users`, `clipboard` and `open`.
+  Version 1 retains its combined gateway and implicit UI grants
   ([PLUGINS.md](PLUGINS.md#permissions) lists what each covers). The bridge refuses the rest in Rust, so patching
   JavaScript's built-ins doesn't get past it, and holds a plugin to what it declared when it loaded, which is what its
   settings show.

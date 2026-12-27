@@ -51,15 +51,17 @@ Docs:
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and sending a change
 - [SECURITY.md](SECURITY.md): reporting a security problem
 - [PRIVACY_POLICY.md](PRIVACY_POLICY.md): what Endcord sends over the network
+- [docs/PLUGIN-CATALOG.md](docs/PLUGIN-CATALOG.md): offline signed plugin index preview
 
 ## A plugin
 
 ```js
 export default definePlugin({
+    apiVersion: 2,
     name: "Quiet Typing",
     description: "Nobody shows as typing",
     authors: [{ name: "rootpoi" }],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     start(ctx) {
         ctx.gateway.intercept("TYPING_START", () => null);
     }
@@ -68,8 +70,8 @@ export default definePlugin({
 
 The plugin bridge does not expose authorization headers or Discord credentials through `ctx.net.fetch`. Structured
 plugin-facing data is filtered, but message text can still contain personal information. Direct Discord requests are
-restricted to the built-in Custom Profile with explicit opt-in. A plugin gets only the permissions it declares;
-third-party code requires approval of its exact source before evaluation, and its declared permissions must then be approved before it starts.
+restricted to the built-in Custom Profile with explicit opt-in. API version 2 grants only declared capabilities; version 1 retains its legacy grants. Third-party code requires
+approval of its exact source before evaluation, and its declared permissions must then be approved before it starts.
 
 ## Build and run
 
@@ -124,7 +126,7 @@ settings: a header with the page's buttons, then sections of cards.
 | Page | What it has |
 |---|---|
 | Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for a start that runs with plugins held back, what a crash turned off and plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders, installing a plugin from a copied link and updating such plugins. Privacy: telemetry blocking, link cleaning, offline mode, session-only plugin network activity by host with clear, per-plugin storage sizes and confirmed cleanup of storage, logs and old backups. Developer: debug logging, the crash probe, the log, reload plugins, clear cache, preview and copy diagnostics for a bug report, and what this start cost. Troubleshooting: safe mode and plugin switch snapshots to restore. About: the Endcord server, the source code, and whether this Discord build was tested |
-| Plugins | Filter by status, search or tag. Review warnings, source, permissions and exact external hosts. Plugins can group settings on their own tabs with Save/Discard, and provide multiline and masked password fields. |
+| Plugins | Filter by status, search or tag. Review warnings, source, permissions and exact external hosts. Plugins can lay out local settings pages with validated nodes, drafts, multiline and masked password fields. |
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
 | Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, Go back to the version before the last update, and a Safety section: whether updates are signed, whether the installed files still match the update that put them in, and whether a version is kept to go back to. Each says "waiting" until something has checked it |
 

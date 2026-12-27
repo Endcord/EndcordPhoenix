@@ -38,6 +38,27 @@ target/release/endcord-check <Discord executable> --full
 A full report should pass all 17 checks on every supported x64 build. `client.edit_message` is one of them; if it is
 missing or off, check `status.json` and the Endcord log before publishing.
 
+## Local performance measurements (2026-12-27)
+
+Fedora x64, optimized builds, no Discord process launched. Three runs of
+`every_builtin_loads_with_a_name_and_settings` construct, load, start and drop one StandIn VM per catalog entry.
+This is a repeatable synthetic load test, not the time Discord spends starting or the memory of all plugins running together.
+
+| Catalog | Median wall time | Median peak RSS |
+|---|---:|---:|
+| 76 built-ins (before API v2) | 0.50 s | 12,208 KiB |
+| 93 built-ins (API v2) | 0.60 s | 13,084 KiB |
+
+Time per plugin was about 6.6 ms and 6.5 ms respectively. The Stable Linux full static checker took 11.41 s
+before the changes and 11.30 s on the API v2 candidate; these are single runs, not a statistically significant
+speedup. The six candidate full scans took 10.87–14.67 s each (about 653–874 MiB peak RSS).
+A synthetic 512×512 GIF encode/decode took 2.18/1.31 ms in release mode. Full client startup and actual
+Discord memory/render latency still need isolated live measurements.
+
+The release workspace suite passed 436 tests with no failures (11 ignored by default). Both SDK bundle tests
+were then run explicitly, and the five Node SDK, six pin and four mirror tests passed. Linux and Windows x64
+Clippy passed with warnings denied. The unknown ELF test returned exit 1 with all 17 native checks refused.
+
 ## Live release checklist
 
 Use a clean unpacked candidate archive and a separate `ENDCORD_HOME` for each Phoenix channel. Start with Stable and PTB
@@ -62,6 +83,10 @@ fingerprint, Endcord commit, and outcome for every item in the release notes.
 - [ ] Open a plugin settings panel, toggle a setting, change a choice, type a number/text value and verify
       `settings/<id>.json`, then close it with the cross and the gear.
 - [ ] A multiline setting accepts lines and a password field stays masked, including in error messages and logs.
+- [ ] With ColorContrast enabled, open its declarative checker page, change the colors, and use Check contrast.
+      Verify the saved draft is used, then open a regular plugin's settings to check the original layout.
+- [ ] Version 2 plugin permission cards list gateway-read, gateway-write and ui-actions only where declared.
+      Installing a legacy plugin still uses its reviewed version 1 permissions.
 - [ ] Custom Profile opens, Save writes a local profile, and a saved name, colour or picture appears after the next
       profile open or restart. The old email/phone fields are absent.
 - [ ] Reload plugins, Clear cache, Preview diagnostics and Copy reviewed report, Restart and Safe mode work from their
@@ -87,6 +112,10 @@ fingerprint, Endcord commit, and outcome for every item in the release notes.
       storage; Clear logs removes current and previous log files after restart; Remove legacy installer backups removes
       only old backup-bin and backup-gui folders. Each asks for confirmation and Cancel keeps the data.
 - [ ] Developer Log shows current and previous log sizes when present, and opens the log only if it exists.
+- [ ] Set log retention to seven days in a separate test home and verify old log lines expire. Reset it to Size limit only.
+- [ ] Enable session-only plugin storage, restart and verify a storage-using plugin writes no new storage file.
+      Stop/start the plugin in the same session, then restart Discord and confirm its in-memory data is cleared.
+      Disable the option and restart; the previous disk data and settings are still available.
 
 ### Built-in plugins
 

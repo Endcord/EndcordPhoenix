@@ -164,7 +164,7 @@ channel filters; other surfaces still need measured builders.
 
 - Porting the 267 patch plugins or the 173 webpack plugins. There is no JavaScript to patch and no module graph to
   search. Re-implement the features that earn it.
-- A CSS or theme engine. GPUI styles in Rust, and a stylesheet has nothing to apply to.
+- A CSS stylesheet engine. GPUI styles in Rust, and a stylesheet has nothing to apply to. Native palette overrides still need measurement.
 
 ## Rules
 

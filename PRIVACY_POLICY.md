@@ -46,8 +46,11 @@ disk and does not include URLs, query strings, headers or content.
 Endcord keeps settings, plugin storage, snapshots, logs, caches and update data in `%APPDATA%\EndcordPhoenix` on Windows
 or `~/.local/share/EndcordPhoenix` (or `$XDG_DATA_HOME/EndcordPhoenix`) on Linux. Plugin storage may include shared profiles
 or logged messages. KeywordNotify keeps matched messages for seven days by default; setting its retention to zero disables the saved log without disabling notifications. Message Logger can optionally expire saved history after a chosen number of days. Those files are not encrypted at rest; on Unix known data is restricted to the owning user. New
-snapshots preserve plugin switches rather than secret settings. Logs omit plugin-provided text and toast bodies;
-Debug logging records event metadata and request outcomes without URLs or bodies. Preview diagnostics shows the exact report before you choose to copy it; it does not attach raw log lines or plugin error text. Older logs may contain private content. On Linux, notification bodies are passed through
+snapshots preserve plugin switches rather than secret settings. Session-only plugin storage is optional and takes effect
+after restart: plugins start with empty storage, writes stay in memory, and existing storage files and plugin settings
+are untouched. Disabling it and restarting restores access to the saved storage. This is not a guarantee against OS
+swap or dumps. Logs omit plugin-provided text and toast bodies;
+Debug logging records event metadata and request outcomes without URLs or bodies. Preview diagnostics shows the exact report before you choose to copy it; it does not attach raw log lines or plugin error text. Older logs may contain private content. Optional log age limits remove older and undated lines from both Endcord logs on start, on change and periodically. On Linux, notification bodies are passed through
 the session D-Bus service when the required system Python/Gio bindings are present; otherwise the notification is generic.
 Your operating system's notification service can retain its own history.
 

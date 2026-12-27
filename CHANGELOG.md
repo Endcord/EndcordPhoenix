@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- API version 2 separates gateway observation, gateway interception and UI actions. All shipped plugins declare their
+  capabilities; reviewed version 1 plugins remain compatible.
+- Plugin-owned settings support validated declarative pages, cards, text, notices, badges and existing bound controls.
+  No new Discord chat/profile/menu hooks are installed.
+- Extend in-memory media with static JPEG/WebP/GIF decoding, GIF encoding and bounded rectangle/ASCII bitmap drawing.
+  Animation, remote media input and native sound packs are not supported.
+- Add 17 local plugins for observed state search, message links and session bookmarks, Unicode/URL/JSON/CSV tools,
+  color contrast and image inspection. The catalog now has 93 built-ins.
+- Opt-in session-only plugin storage and log age retention. Previous disk storage stays untouched in session-only mode.
+  Local encryption and custom Windows data-folder ACL validation remain unshipped.
+- Measure candidate history/cache, context menu, composer and theme paths on six x64 binaries. No new native ABI
+  was verified, so those surfaces remain disabled.
+- Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and preview
+  recorded approval differences without opening Discord, fetching or installing code.
+
 ## 0.1.0 - 2026-12-27
 
 ### Platforms

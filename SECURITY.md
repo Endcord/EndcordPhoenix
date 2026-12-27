@@ -18,7 +18,11 @@ Endcord runs inside Discord and can see what Discord sends and what you type bef
   error, not a reason to widen the search. Structured plugin-facing event and API data has a sensitive-field filter, and
   `ctx.discord.me()` returns public display fields only. Free-form message content may still contain private information.
 - Plugins have separate QuickJS runtimes, declared permissions, time and memory limits and bounded storage. Third-party
-  source is approved by exact SHA-256 before evaluation, and its declared permissions are approved separately before start. It cannot replace a built-in ID; changed bytes revoke prior approvals.
+  source is approved by exact SHA-256 before evaluation, and its declared permissions are approved separately before start.
+  It cannot replace a built-in ID; changed bytes revoke prior approvals. Version 2 separates gateway observation,
+  interception and interactive UI; version 1 retains its legacy capabilities.
+- The offline catalog preview verifies a domain-separated signature and shows recorded approval differences. It does not
+  download, install, approve or execute plugin code.
 - The network client restricts destinations, headers and redirects. Third-party exact host grants are tied to the source
   hash, reviewed permissions and the live activation; revoking a grant invalidates pending requests. On Linux the authorization secret does not go in
   a temporary curl configuration file or command-line argument. Offline mode prevents new Endcord requests.
