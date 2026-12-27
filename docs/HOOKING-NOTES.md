@@ -71,3 +71,37 @@ compression setup.
 `net-seam/src/context.rs`), `0xf53f005` (with `net-seam/src/response.rs`), `0xf540030`, `0xf540a50` and `0xf541ad0`.
 `resume_gateway_url` is loaded by four functions around `0xa408960` and `0xf3f8410` (READY and session handling). These
 are the places to start looking for Discord's request builder.
+
+## Unmeasured surfaces (2026-12-27)
+
+The local x64 Stable/PTB/Canary Linux and Windows executables were inspected with `examples/paths`, not launched.
+The channel versions were Linux 2.0.102204/102199/102221 and Windows 2.0.102170/102154/102221. A source-path reference
+is only a starting point for disassembly, not a proof of the function's arguments or return type.
+
+| Source path suffix | Linux Stable/PTB, Canary | Windows Stable/PTB, Canary |
+|---|---:|---:|
+| `client/src/ops/messages.rs` | 158, 256 | 180, 288 |
+| `http/src/routes/messages.rs` | absent, 5 | absent, 5 |
+| `chat/context_menu.rs` (desktop-chat) | 54, 46 | 54, 47 |
+| `ui/view_tree/context_menus/workspace.rs` | 6, 6 | 6, 6 |
+| `mana-gpui/src/palette.rs` | 6, 8 | 6, 8 |
+| `mana-gpui/src/theme.rs` | 8, 8 | 9, 9 |
+| `gpui_platform_linux/src/linux/x11/window.rs` | 228, 231 | n/a |
+| `gpui_platform_linux/src/linux/wayland/window.rs` | 209, 212 | n/a |
+
+Counts are references to source paths, not unique functions. In particular:
+
+- Message history: the route file is visible in Canary only. The client operations file alone does not distinguish an
+  HTTP list response from a gateway or cached message. Wait for a caller that proves the request route, channel ID,
+  response lifetime and ownership on both platforms. `http.onResponse` still only reaches the profile parser.
+- Context menus: the chat, pane and workspace builders have distinct paths; sharing the existing message-menu ABI
+  would be a guess. User, channel and guild registrations return `null` until their own builders and target layouts
+  are verified.
+- Linux windows: `_NET_WM_PID` and `_NET_WM_NAME` occur on all three Linux builds. These X11 properties alone do not
+  establish main-window ownership, especially for XWayland. A title implementation must identify its own window and
+  restore only the override it actually installed. The Wayland window path is separate. Title and Oneko stay disabled.
+- Themes: the palette and theme paths occur in all six builds. The existing per-message color locator is not a
+  general palette accessor. Wait for token identities, layout and a verified restoration path before exposing overrides.
+
+No new native sites are installed for these surfaces. The compatibility checker covers the hooks that actually ship,
+not the source-path leads above.
