@@ -146,9 +146,10 @@ fn prune(path: &Path, cutoff: &[u8], limit: u64) -> io::Result<()> {
         let mut previous = [0];
         file.read_exact(&mut previous)?;
         partial = previous[0] != b'\n';
+        file.seek(SeekFrom::Start(start))?;
     }
     let mut contents = Vec::new();
-    file.take(limit).read_to_end(&mut contents)?;
+    Read::by_ref(&mut file).take(limit).read_to_end(&mut contents)?;
     let mut kept = Vec::with_capacity(contents.len());
     for line in contents.split_inclusive(|&byte| byte == b'\n') {
         if partial {
@@ -159,6 +160,7 @@ fn prune(path: &Path, cutoff: &[u8], limit: u64) -> io::Result<()> {
             kept.extend_from_slice(line);
         }
     }
+    drop(file);
     if start != 0 || kept.len() != contents.len() {
         endcord_common::write_atomic(path, &kept)?;
     }
@@ -358,6 +360,29 @@ mod tests {
         }
         log.info("still writing");
         assert!(fs::read_to_string(&path).unwrap().ends_with("still writing\n"));
+        drop(log);
+        _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn age_retention_keeps_the_newest_complete_line_in_a_large_old_log() {
+        let folder = std::env::temp_dir().join(format!("endcord-age-large-log-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("endcord.log");
+        let old = path.with_extension("old.log");
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_345_109);
+        let recent = format!("{} [endcord] INFO recent line with enough text to fill the log\n", timestamp(now - Duration::from_secs(300)));
+        let last = format!("{} [endcord] INFO newest complete line\n", timestamp(now - Duration::from_secs(60)));
+        let mut content = recent.repeat(100);
+        content.push_str(&last);
+        assert!(content.len() > 2000);
+        fs::write(&old, &content).unwrap();
+
+        let log = Log::open_with(&path, 1000);
+        log.retain(LogRetention::Day, now).unwrap();
+        let kept = fs::read_to_string(&old).unwrap();
+        assert!(kept.ends_with(&last), "the final newline and last line stay intact");
+        assert!(kept.lines().all(|line| line.ends_with("INFO recent line with enough text to fill the log") || line.ends_with("INFO newest complete line")));
         drop(log);
         _ = fs::remove_dir_all(folder);
     }
