@@ -32,7 +32,8 @@
   member and role metadata plus richer channel/guild layout fields. Channel Details shows slowmode and voice limits.
 - `ui.contextMenu` adds scoped message-menu items and reports unavailable surfaces. Channel Details uses the new state API.
 - Plugin settings tabs, grouped draft controls, multiline fields and password masking. Validated declarative plugin
-  pages add cards, tabs, headings, text, notices, badges and settings-bound controls.
+  pages add cards, tabs, headings, text, styled notices and badges, bounded lists, key-value rows, numeric steppers
+  and grouped action buttons.
 - API version 2 separates gateway observation, gateway interception and UI actions. All shipped plugins declare their
   capabilities; reviewed version 1 plugins remain compatible.
 - Third-party `networkHosts` grants tied to reviewed source, permissions and active runtime. Exact public HTTPS destinations only.
@@ -42,7 +43,8 @@
 - TypeScript SDK with strict checks, typed state, UI settings, declarative pages and media operations, and bundled plugin
   smoke tests in QuickJS.
 - Measured candidate history/cache, context menu, composer and theme paths on six x64 binaries. No new native ABI was
-  verified, so those surfaces remain disabled.
+  verified, so those surfaces remain disabled. Further call-graph probes identify shared menu helpers and request
+  futures without proving target ownership, response lifetime or reversible palette mutation.
 
 ### Security and privacy hardening
 
@@ -66,7 +68,11 @@
 - Rename the legacy EncryptedMessage display to Legacy Message Obfuscation and make its lack of confidentiality explicit.
   Mark Title and oneko unavailable on Linux until their native implementation exists.
 - Opt-in session-only plugin storage and log age retention. Previous disk storage stays untouched in session-only mode.
-  Local encryption and custom Windows data-folder ACL validation remain unshipped.
+  An off-by-default encrypted storage experiment has authenticated envelopes and native provider prototypes,
+  but is not connected to production readers, writers or migration commands.
+- Read-only Windows custom data-folder ACL warnings flag unverifiable paths and unexpected grants without changing ACLs.
+- Bounded sound and sprite cache validation rejects malformed or linked assets; pet registration and queue sizes are capped.
+  Reload keeps existing settings when a settings file cannot be read.
 - Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and preview
   recorded approval differences without opening Discord, fetching or installing code.
 - Validated with synthetic tests and Linux/Windows builds; live Windows Stable/PTB validation is still required before
