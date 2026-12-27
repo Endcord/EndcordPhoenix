@@ -21,8 +21,9 @@ Endcord runs inside Discord and can see what Discord sends and what you type bef
   source is approved by exact SHA-256 before evaluation, and its declared permissions are approved separately before start.
   It cannot replace a built-in ID; changed bytes revoke prior approvals. Version 2 separates gateway observation,
   interception and interactive UI; version 1 retains its legacy capabilities.
-- The offline catalog preview verifies a domain-separated signature and shows recorded approval differences. It does not
-  download, install, approve or execute plugin code.
+- The offline catalog verifies a domain-separated signature and exact local source hash before confirmed install,
+  update or rollback. Every change disables the plugin and revokes source, permission and network approvals.
+  It does not fetch files, approve capabilities or execute plugin code; freshness and revocation services are absent.
 - The network client restricts destinations, headers and redirects. Third-party exact host grants are tied to the source
   hash, reviewed permissions and the live activation; revoking a grant invalidates pending requests. On Linux the authorization secret does not go in
   a temporary curl configuration file or command-line argument. Offline mode prevents new Endcord requests.

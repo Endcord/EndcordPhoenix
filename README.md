@@ -52,7 +52,7 @@ Docs:
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing and sending a change
 - [SECURITY.md](SECURITY.md): reporting a security problem
 - [PRIVACY_POLICY.md](PRIVACY_POLICY.md): what Endcord sends over the network
-- [docs/PLUGIN-CATALOG.md](docs/PLUGIN-CATALOG.md): offline signed plugin index preview
+- [docs/PLUGIN-CATALOG.md](docs/PLUGIN-CATALOG.md): offline signed plugin install, update and rollback
 
 ## A plugin
 

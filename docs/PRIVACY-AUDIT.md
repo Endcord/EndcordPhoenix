@@ -21,7 +21,7 @@ storage and edit-hook changes. This is the remaining work, not a new security gu
 | 5. Encryption | Experimental feature-gated envelope, mock migration and native provider prototypes; not connected to the client or launcher. See [local storage design](LOCAL-STORAGE-DESIGN.md). |
 | 6. Diagnostics | Preview before copying, no raw logs or plugin text, log size summary, bounded rotation and confirmed cleanup. Optional 1, 7 or 30 day line retention for both logs. |
 | 7. Platform parity | Static compatibility and manual checklist; more native UI surfaces deliberately unavailable (see [hooking notes](HOOKING-NOTES.md)). |
-| 8. Plugin integrity | Source SHA-256 review, no built-in shadowing or silent linked updates; signed offline index preview. Verified catalog install, freshness and rollback are not shipped. |
+| 8. Plugin integrity | Source SHA-256 review, no built-in shadowing or silent linked updates; signed offline index and exact source verification, confirmed disabled installation/update and previous signed source rollback. Network fetching, freshness and revocation services are not shipped. |
 | 9. Granular permissions | Separate state, requests, profiles-only Discord API, scoped net hosts, users, clipboard and opening links; version 2 separates gateway observation, mutation and UI actions. Version 1 retains combined/implicit grants. |
 | 10. Transparency | Privacy policy and in-client Privacy section. No dedicated first-run wizard. |
 

@@ -62,39 +62,84 @@ fn backup_command(paths: &endcord_common::Paths, action: &str, file: &std::path:
 
 fn catalog_command() -> Option<ExitCode> {
     use endcord_common::{Paths, plugin_catalog};
+    use std::io::{self, Write};
+    use std::path::Path;
 
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if !args.iter().any(|arg| arg == "--preview-plugin-catalog") {
+    const FLAGS: &[&str] = &["--list-plugin-catalog", "--preview-plugin-catalog", "--install-plugin-catalog", "--rollback-plugin-catalog"];
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.iter().any(|arg| FLAGS.contains(&arg.as_str())) {
         return None;
     }
-    let (index, signature, home) = match args.as_slice() {
-        [flag, index, signature] if flag == "--preview-plugin-catalog" => (index, signature, None),
-        [flag, index, signature, option, path] if flag == "--preview-plugin-catalog" && option == "--home" => (index, signature, Some(path)),
-        [option, path, flag, index, signature] if flag == "--preview-plugin-catalog" && option == "--home" => (index, signature, Some(path)),
-        _ => {
-            eprintln!("--preview-plugin-catalog requires index.json and index.sig, optionally --home PATH");
-            return Some(ExitCode::from(2));
-        }
+    let home = if args.first().is_some_and(|arg| arg == "--home") && args.len() >= 2 {
+        let home = args.remove(1);
+        args.remove(0);
+        Some(home)
+    } else if args.len() >= 2 && args[args.len() - 2] == "--home" {
+        let home = args.pop();
+        args.pop();
+        home
+    } else {
+        None
     };
-    if [Some(index), Some(signature), home].into_iter().flatten().any(|path| path.starts_with("--")) {
-        eprintln!("catalog preview requires file paths");
+    let valid = match args.as_slice() {
+        [flag, _, _] => matches!(flag.as_str(), "--list-plugin-catalog" | "--preview-plugin-catalog"),
+        [flag, _, _, _, _] => flag == "--install-plugin-catalog",
+        [flag, _] => flag == "--rollback-plugin-catalog",
+        _ => false,
+    };
+    if !valid || args[1..].iter().chain(home.iter()).any(|arg| arg.starts_with("--")) {
+        eprintln!(
+            "--list-plugin-catalog INDEX SIGNATURE, --preview-plugin-catalog INDEX SIGNATURE, --install-plugin-catalog INDEX SIGNATURE ID SOURCE, or --rollback-plugin-catalog ID; optionally --home PATH"
+        );
         return Some(ExitCode::from(2));
     }
-    let result = plugin_catalog::read(std::path::Path::new(index), std::path::Path::new(signature)).and_then(|catalog| {
-        let paths = home.map(Paths::at).unwrap_or_else(endcord_common::backup::discover);
-        plugin_catalog::preview(&catalog, &paths)
-    });
-    Some(match result {
-        Ok(lines) => {
-            println!("Signed catalog preview (recorded approval differences only):");
+    let paths = home.map(Paths::at).unwrap_or_else(endcord_common::backup::discover);
+    let result = (|| -> io::Result<()> {
+        let action = args[0].as_str();
+        if matches!(action, "--list-plugin-catalog" | "--preview-plugin-catalog") {
+            let catalog = plugin_catalog::read(Path::new(&args[1]), Path::new(&args[2]))?;
+            let lines = if action == "--list-plugin-catalog" { plugin_catalog::list(&catalog) } else { plugin_catalog::preview(&catalog, &paths)? };
+            println!("Signed catalog:");
             for line in lines {
                 println!("  {line}");
             }
             println!("No source was downloaded, executed or approved. Every changed source needs fresh review.");
-            ExitCode::SUCCESS
+            return Ok(());
         }
+        let plan = if action == "--install-plugin-catalog" {
+            plugin_catalog::plan_install(&paths, Path::new(&args[1]), Path::new(&args[2]), &args[3], Path::new(&args[4]))?
+        } else {
+            plugin_catalog::plan_rollback(&paths, &args[1])?
+        };
+        for line in plan.preview() {
+            println!("  {line}");
+        }
+        println!("Close Discord before changing plugin code. No permissions will be granted.");
+        let word = if action == "--install-plugin-catalog" { "INSTALL" } else { "ROLLBACK" };
+        print!("Type {word} to proceed, or anything else to cancel: ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if answer.trim() != word {
+            println!("Cancelled. No plugin changed.");
+            return Ok(());
+        }
+        #[cfg(any(windows, unix))]
+        {
+            let mut candidates = plan.discord_paths()?;
+            candidates.extend(endcord_launcher::phoenix_exe());
+            if candidates.into_iter().any(|exe| !endcord_launcher::running(&exe).is_empty()) {
+                return Err(io::Error::other("Discord is running; close it and review the catalog change again"));
+            }
+        }
+        plan.apply()?;
+        println!("Plugin source saved, disabled. Review and approve it explicitly before enabling.");
+        Ok(())
+    })();
+    Some(match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Catalog preview failed: {error}");
+            eprintln!("Catalog operation failed: {error}");
             ExitCode::from(1)
         }
     })

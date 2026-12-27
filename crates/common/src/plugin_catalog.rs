@@ -1,4 +1,4 @@
-//! Offline preview of a release-key-signed index. It does not install code or grant permissions.
+//! Offline preview and installation of release-key-signed plugin sources.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -6,6 +6,9 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use serde::Deserialize;
+
+mod lifecycle;
+pub use lifecycle::{Plan, plan_install, plan_rollback};
 
 use crate::{Paths, tab::valid_network_hosts, update, valid_plugin_id};
 
@@ -79,17 +82,21 @@ fn permissions_ok(permissions: &[String]) -> bool {
         && permissions.iter().enumerate().all(|(index, permission)| PERMISSIONS.contains(&permission.as_str()) && !permissions[..index].contains(permission))
 }
 
+fn catalog_id(id: &str) -> bool {
+    valid_plugin_id(id)
+        && !matches!(id, "con" | "prn" | "aux" | "nul")
+        && !(id.len() == 4 && (id.starts_with("com") || id.starts_with("lpt")) && id.as_bytes()[3].is_ascii_digit())
+        && !crate::BUILTIN.iter().any(|b| b.id == id)
+        && !crate::RENAMED.iter().any(|(old, _)| *old == id)
+}
+
 fn validate(catalog: &Catalog) -> io::Result<()> {
     if catalog.schema != 1 || catalog.plugins.len() > MAX_ENTRIES {
         return Err(invalid("unsupported catalog schema or entry count"));
     }
     let mut ids = BTreeSet::new();
     for entry in &catalog.plugins {
-        if !valid_plugin_id(&entry.id)
-            || !ids.insert(&entry.id)
-            || crate::BUILTIN.iter().any(|b| b.id == entry.id)
-            || crate::RENAMED.iter().any(|(old, _)| *old == entry.id)
-        {
+        if !catalog_id(&entry.id) || !ids.insert(&entry.id) {
             return Err(invalid("invalid, duplicate or reserved catalog plugin id"));
         }
         if !version_ok(&entry.version)
@@ -164,6 +171,10 @@ fn lines(catalog: &Catalog, approvals: &Approvals) -> io::Result<Vec<String>> {
         ));
     }
     Ok(output)
+}
+
+pub fn list(catalog: &Catalog) -> Vec<String> {
+    catalog.plugins.iter().map(|entry| format!("{} {} ({})", entry.id, entry.version, entry.sha256)).collect()
 }
 
 pub fn preview(catalog: &Catalog, paths: &Paths) -> io::Result<Vec<String>> {

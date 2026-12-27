@@ -73,8 +73,8 @@
 - Read-only Windows custom data-folder ACL warnings flag unverifiable paths and unexpected grants without changing ACLs.
 - Bounded sound and sprite cache validation rejects malformed or linked assets; pet registration and queue sizes are capped.
   Reload keeps existing settings when a settings file cannot be read.
-- Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and preview
-  recorded approval differences without opening Discord, fetching or installing code.
+- Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and source
+  hashes for confirmed disabled install, update and rollback. Network fetching and freshness enforcement are not shipped.
 - Validated with synthetic tests and Linux/Windows builds; live Windows Stable/PTB validation is still required before
   publishing. GET message history and arbitrary HTTP routes are not intercepted.
 
@@ -83,6 +83,9 @@
 - Added WordCount, UnitConverter, DecodeBase64 and ServerInfo, bringing the built-in catalog to 76.
 - Added 17 local plugins for observed state search, message links and session bookmarks, Unicode/URL/JSON/CSV tools,
   color contrast and image inspection, bringing the catalog to 93 built-ins.
+- Added 30 local tools for observed server/channel/voice state, text conversion and line processing, static image
+  transforms and color inspection, bringing the catalog to 123 built-ins. PaletteLibrary previews and exchanges
+  named local color palettes, without applying a native theme.
 - GlobalBadges retains the previous list when refresh fails, coalesces overlapping requests and retries failed
   refreshes with increasing delays.
 - CustomProfile reads the whole #profiles channel as the signed-in user instead of only live messages and a mirror,

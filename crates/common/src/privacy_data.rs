@@ -25,7 +25,7 @@ pub struct StoredPlugin {
     pub modified_at: Option<u64>,
 }
 
-const DIRS: &[&str] = &["settings", "storage", "snapshots", "preference-backups", "logs", "cache", "plugins", "updates"];
+const DIRS: &[&str] = &["settings", "storage", "snapshots", "preference-backups", "logs", "cache", "plugins", "catalog", "updates"];
 const FILES: &[&str] = &["config.json", "config.json.unreadable", "status.json", "crash.json", "guard.json", "starting.json", "last-good.json"];
 
 fn backup_name(name: &str) -> bool {
@@ -267,16 +267,19 @@ mod tests {
         write_atomic(&paths.root.join("bin/launcher"), b"binary").unwrap();
         write_atomic(&paths.root.join("unrelated.txt"), b"leave alone").unwrap();
         write_atomic(&paths.root.join("backup-bin.123/file"), b"old copy").unwrap();
+        write_atomic(&paths.root.join("catalog/a.json"), b"receipt").unwrap();
         request(&paths, Purge::Storage).unwrap();
         assert!(paths.storage("a").exists(), "not while Discord runs");
         apply_pending(&paths).unwrap();
         assert!(!paths.storage("a").exists());
         assert!(paths.settings("a").exists());
         assert!(paths.root.join("backup-bin.123/file").exists());
+        assert!(paths.root.join("catalog/a.json").exists(), "storage-only purge preserves catalog receipts");
         request(&paths, Purge::All).unwrap();
         apply_pending(&paths).unwrap();
         assert!(!paths.settings("a").exists());
         assert!(!paths.root.join("backup-bin.123").exists());
+        assert!(!paths.root.join("catalog").exists());
         assert!(paths.root.join("bin/launcher").exists());
         assert!(paths.root.join("unrelated.txt").exists());
         assert!(!marker(&paths).exists());

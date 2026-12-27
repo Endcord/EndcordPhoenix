@@ -43,9 +43,9 @@ disk and does not include URLs, query strings, headers or content.
 
 ## Local storage and diagnostics
 
-Endcord keeps settings, plugin storage, snapshots, logs, caches and update data in `%APPDATA%\EndcordPhoenix` on Windows
+Endcord keeps settings, plugin storage, snapshots, logs, caches, signed plugin catalog receipts and update data in `%APPDATA%\EndcordPhoenix` on Windows
 or `~/.local/share/EndcordPhoenix` (or `$XDG_DATA_HOME/EndcordPhoenix`) on Linux. Plugin storage may include shared profiles
-or logged messages. KeywordNotify keeps matched messages for seven days by default; setting its retention to zero disables the saved log without disabling notifications. Message Logger can optionally expire saved history after a chosen number of days. Those files are not encrypted at rest; on Unix known data is restricted to the owning user. Windows custom data folders get a read-only ACL warning without changing permissions. New
+or logged messages. KeywordNotify keeps matched messages for seven days by default; setting its retention to zero disables the saved log without disabling notifications. Message Logger can optionally expire saved history after a chosen number of days. Catalog receipts retain the current and previous signed plugin source for rollback; full data purge removes them. Those files are not encrypted at rest; on Unix known data is restricted to the owning user. Windows custom data folders get a read-only ACL warning without changing permissions. New
 snapshots preserve plugin switches rather than secret settings. Session-only plugin storage is optional and takes effect
 after restart: plugins start with empty storage, writes stay in memory, and existing storage files and plugin settings
 are untouched. Disabling it and restarting restores access to the saved storage. This is not a guarantee against OS
