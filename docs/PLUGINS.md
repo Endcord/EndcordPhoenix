@@ -255,8 +255,8 @@ Phoenix and the Electron build.
   confirmation box, and the "Don't warn" setting turns that off.
 - FakeProfileThemes takes the colours as `#rrggbb`, and "Copy 3y3" is a settings button.
 - GlobalBadges shows badges in profiles. There is no "see all" window. Icons from unapproved HTTPS hosts are not loaded.
-  The refresh interval is 15–1440 minutes (default 30). Overlapping refreshes are combined; failed or invalid replies
-  retain the previous list and retry after one minute, doubling up to the configured interval.
+  The refresh interval is 15 to 1440 minutes (default 30). Overlapping refreshes are combined; failed or invalid
+  replies retain the previous list and retry after one minute, doubling up to the configured interval.
 - KeywordNotify keeps its local match log for seven days by default. Setting retention to zero deletes and disables the
   log without stopping notifications. Expired entries are removed at start, when retention changes, hourly and before copying.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel

@@ -18,8 +18,9 @@
   all 16 checks passing on Stable, PTB and Canary, and `--full` adds the Message Logger menu, local update receivers and
   deleted colour checks. Linux Canary 102221 adds its relocated message menu layout and deleted colour builder.
 - `endcord-check --full` passed all 17 shipped checks on the six local x64 Stable/PTB/Canary executables. Linux Stable
-  2.0.102204 and PTB 2.0.102199 package hashes also match their manifests. These are static checks, not live client tests.
-  Compatibility CI pins all six channels/platforms and checks their package hashes.
+  2.0.102204 and PTB 2.0.102199 package hashes also match their manifests; those two packages carry the same executable
+  and differ in packaging files. These are static checks, not live client tests. Compatibility CI pins all six
+  channels/platforms and checks their package hashes.
 
 ### Plugin platform
 
@@ -63,8 +64,8 @@
 ### Plugins and settings
 
 - Added WordCount, UnitConverter, DecodeBase64 and ServerInfo, bringing the built-in catalog to 76.
-- GlobalBadges retains the previous list when refresh fails, coalesces overlapping requests and retries with backoff.
-
+- GlobalBadges retains the previous list when refresh fails, coalesces overlapping requests and retries failed
+  refreshes with increasing delays.
 - CustomProfile reads the whole #profiles channel as the signed-in user instead of only live messages and a mirror,
   pages through every message, applies thousands of profiles in batches, and has a "Refresh shared profiles" action.
   The optional mirror can serve as a fallback; network sharing and reads now require opt-in. Sharing posts to #profiles directly and falls back to

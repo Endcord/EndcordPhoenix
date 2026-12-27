@@ -64,7 +64,10 @@ fingerprint, Endcord commit, and outcome for every item in the release notes.
 - [ ] A multiline setting accepts lines and a password field stays masked, including in error messages and logs.
 - [ ] Custom Profile opens, Save writes a local profile, and a saved name, colour or picture appears after the next
       profile open or restart. The old email/phone fields are absent.
-- [ ] Reload plugins, Clear cache, Copy diagnostics, Restart and Safe mode work from their buttons.
+- [ ] Reload plugins, Clear cache, Preview diagnostics and Copy reviewed report, Restart and Safe mode work from their
+      buttons.
+- [ ] Preview diagnostics shows the exact report before copying. Copy reviewed report copies that preview, Close preview
+      hides it, and no raw log lines or plugin text appear.
 
 ### Edits, state and privacy
 
@@ -79,6 +82,23 @@ fingerprint, Endcord commit, and outcome for every item in the release notes.
 - [ ] Offline mode stops new Endcord requests and cancels in-flight ones at the next check boundary.
 - [ ] In plugin settings, Message Logger's Clear saved history removes its saved file entries without removing visible
       messages.
+- [ ] On Privacy, each saved plugin storage file lists its size and last write time without showing its contents.
+      Clearing one plugin's storage removes only that file after restart; Clear plugin storage removes all plugin
+      storage; Clear logs removes current and previous log files after restart; Remove legacy installer backups removes
+      only old backup-bin and backup-gui folders. Each asks for confirmation and Cancel keeps the data.
+- [ ] Developer Log shows current and previous log sizes when present, and opens the log only if it exists.
+
+### Built-in plugins
+
+- [ ] With UnitConverter and DecodeBase64 on, `/convert 10 km to mi` shows the conversion and `/decodebase64 aGk` copies
+      `hi`; neither posts a message.
+- [ ] Right-click an observed message and run Word Count and Server Info. Word Count counts words and code points for
+      recent messages and forgets them after READY or restart; Server Info shows only observed server metadata.
+- [ ] Enable KeywordNotify, set retention to 0 and send a matching message: the notification still appears and
+      `storage/keyword-notify.json` stays empty. With retention above 0, entries expire after the chosen days and Copy
+      log drops expired entries.
+- [ ] With GlobalBadges on, Refetch shows a toast, overlapping requests are not duplicated, and a failed or invalid
+      reply keeps the previous badge list.
 
 ### Message Logger and context menu
 
