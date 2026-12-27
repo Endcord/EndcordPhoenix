@@ -277,20 +277,17 @@ fn run(commands: Receiver<Pending>) {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             }
         };
-        match command {
-            Some(Pending { number, spec }) => {
-                if active(number) {
-                    if let Some(pet) = Pet::new(number, spec) {
-                        pets.push(pet);
-                        // The cat moves first, so the others follow where it is now
-                        pets.sort_by_key(|pet| !matches!(pet.kind, Kind::Cat(_)));
-                    } else {
-                        remove(number);
-                    }
+        if let Some(Pending { number, spec }) = command {
+            if active(number) {
+                if let Some(pet) = Pet::new(number, spec) {
+                    pets.push(pet);
+                    // The cat moves first, so the others follow where it is now
+                    pets.sort_by_key(|pet| !matches!(pet.kind, Kind::Cat(_)));
+                } else {
+                    remove(number);
                 }
-                continue;
             }
-            None => {}
+            continue;
         }
         next_tick = Instant::now() + TICK;
         let page = page();
