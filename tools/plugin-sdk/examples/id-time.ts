@@ -2,12 +2,14 @@ import { definePlugin } from "@endcord/api";
 import { snowflakeTime } from "@endcord/utils";
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ID Time",
     description: "Shows when a Discord snowflake was created.",
     authors: [{ name: "Endcord" }],
     settings: {
         relative: { type: "boolean", default: false, description: "Use a relative Discord timestamp" }
     },
+    permissions: ["ui-actions"],
     start(ctx) {
         ctx.commands.register({
             name: "idtime",

@@ -72,9 +72,11 @@ export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]:
 export type SettingChange<S extends SettingsSchema> = { [K in keyof S & string]: [key: K, value: SettingValue<S[K]>] }[keyof S & string];
 
 /**
- * What a plugin may reach beyond settings, storage, the log, toasts, timers, commands, pets, buttons, the title, keys and
- * `discord.me`/`currentChannel`. A call it didn't declare throws an error naming the permission.
- * - `gateway`: `gateway.on`, `gateway.intercept`, `gateway.onSend`
+ * What a plugin may reach beyond settings, storage, the log, timers and `discord.me`/`currentChannel`.
+ * - `gateway-read`: `gateway.on`
+ * - `gateway-write`: `gateway.intercept`, `gateway.onSend`
+ * - `ui-actions`: commands, toasts, menus, settings actions, title, held keys, pets and sound playback
+ * - `gateway`: legacy combined capability (API version 1 only)
  * - `state`: `state.get`, `state.list`, `state.info` (observed client metadata; no messages)
  * - `requests`: `http.onRequest`, `http.onResponse`
  * - `discord-api`: `discord.request` (built-in Custom Profile, explicit opt-in, #profiles only)
@@ -83,15 +85,32 @@ export type SettingChange<S extends SettingsSchema> = { [K in keyof S & string]:
  * - `clipboard`: `ui.copy`
  * - `open`: `ui.open`
  */
-export type Permission = "gateway" | "state" | "requests" | "discord-api" | "net" | "users" | "clipboard" | "open";
+export type Permission = "gateway" | "gateway-read" | "gateway-write" | "ui-actions" | "state" | "requests" | "discord-api" | "net" | "users" | "clipboard" | "open";
 
 export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility" | "appearance";
+
+export type PluginUiNode =
+    | { type: "heading" | "text" | "code" | "notice" | "badge"; text: string }
+    | { type: "card"; title: string; nodes: readonly PluginUiNode[] }
+    | { type: "setting" | "button"; key: string };
+export interface PluginUiPage {
+    id: string;
+    title: string;
+    nodes: readonly PluginUiNode[];
+}
+export interface PluginUi {
+    pages: readonly PluginUiPage[];
+}
 
 export interface PluginDefinition<S extends SettingsSchema = {}> {
     name: string;
     description: string;
     authors: Author[];
     version?: string;
+    /** Use 2 for separate gateway and UI capabilities. Omit only for older plugins. */
+    apiVersion?: 1 | 2;
+    /** Bounded declarative layout for the plugin's own settings pages. */
+    ui?: PluginUi;
     /** Catalog section. Defaults to `utility` */
     category?: PluginCategory;
     /** Free-form labels. The catalog marks `popular` and `new` */
@@ -245,10 +264,20 @@ export interface StateRecords {
     };
 }
 
-/** Pure in-memory image work; static PNG only, maximum 512×512 and 2 MiB PNG data. */
+/** Bounded in-memory image work: static images up to 512×512, encoded data up to 2 MiB. */
 export interface Media {
     decodePng(bytes: Uint8Array): RgbaImage;
+    decodeJpeg(bytes: Uint8Array): RgbaImage;
+    decodeWebp(bytes: Uint8Array): RgbaImage;
+    /** A single static frame only. */
+    decodeGif(bytes: Uint8Array): RgbaImage;
     encodePng(image: RgbaImage): Uint8Array;
+    /** A single GIF frame with a bounded palette and binary transparency. */
+    encodeGif(image: RgbaImage): Uint8Array;
+    /** Returns a copy with the given rectangle painted in RGBA. */
+    fillRect(image: RgbaImage, x: number, y: number, width: number, height: number, color: Uint8Array): RgbaImage;
+    /** Printable ASCII, up to 64 characters, bitmap scale 1–8; returns a copy. */
+    drawText(image: RgbaImage, x: number, y: number, text: string, scale: number, color: Uint8Array): RgbaImage;
 }
 export interface RgbaImage {
     width: number;
@@ -421,7 +450,7 @@ export interface OutboundGatewayEvents {
 export type GatewayPayload<K extends string> = K extends keyof GatewayEvents ? GatewayEvents[K] : unknown;
 export type OutboundPayload<K extends string> = K extends keyof OutboundGatewayEvents ? OutboundGatewayEvents[K] : unknown;
 
-/** Needs `gateway` */
+/** Observation needs gateway-read; intercept/onSend need gateway-write (legacy gateway grants both). */
 export interface Gateway {
     /** Sees each event after every intercept has run */
     on<K extends string>(type: K, listener: (payload: GatewayPayload<K>) => void): Dispose;

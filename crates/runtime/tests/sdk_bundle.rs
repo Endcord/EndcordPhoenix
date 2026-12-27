@@ -23,7 +23,9 @@ fn typed_plugin_counts_observed_channels_locally() {
     let source = std::fs::read_to_string(path.with_file_name("channel-count.js")).unwrap();
     let host = StandIn::new();
     let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
-    engine.load("channel-count", &source).unwrap();
+    let info = engine.load("channel-count", &source).unwrap();
+    assert_eq!(info.api_version, 2);
+    assert_eq!(info.ui["pages"][0]["id"], "count");
     engine.start("channel-count").unwrap();
     let where_json = r#"{"channelId":"100"}"#;
     assert_eq!(engine.command_text("/channelcount", where_json).as_deref(), Some(""));

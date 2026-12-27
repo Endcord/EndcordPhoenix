@@ -1,14 +1,25 @@
 import { definePlugin } from "@endcord/api";
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Types test",
+    permissions: ["gateway-read", "gateway-write", "ui-actions", "state", "net", "users"],
     description: "Compile-time SDK checks",
     authors: [],
     settings: {
-        enabled: { type: "boolean", default: false, description: "Enabled" },
+        enabled: { type: "boolean", default: false, description: "Enabled", page: "test" },
         mode: { type: "select", default: "one", description: "Mode", options: [{ label: "One", value: "one" }, { label: "Two", value: "two" }] }
     },
+    ui: { pages: [{ id: "test", title: "Test", nodes: [
+        { type: "card", title: "Controls", nodes: [{ type: "setting", key: "enabled" }] },
+        { type: "notice", text: "Local content" }
+    ] }] },
     start(ctx) {
+        const image = ctx.media.decodeJpeg(new Uint8Array());
+        ctx.media.encodeGif(ctx.media.fillRect(image, 0, 0, 1, 1, new Uint8Array([0, 0, 0, 255])));
+        ctx.media.drawText(image, 0, 0, "test", 1, new Uint8Array([255, 255, 255, 255]));
+        // @ts-expect-error a URL is not media bytes
+        ctx.media.decodeWebp("https://example.com/image.webp");
         const enabled: boolean = ctx.settings.enabled;
         const mode: "one" | "two" = ctx.settings.mode;
         console.debug(enabled, mode);
@@ -78,5 +89,16 @@ definePlugin({
         // @ts-expect-error the default is not in options
         mode: { type: "select", default: "other", description: "Mode", options: [{ label: "One", value: "one" }] }
     },
+    start() {}
+});
+
+definePlugin({
+    name: "Invalid UI",
+    description: "Only the supported static nodes are allowed",
+    authors: [],
+    ui: { pages: [{ id: "test", title: "Test", nodes: [
+        // @ts-expect-error arbitrary remote images are not declarative UI nodes
+        { type: "image", url: "https://example.com/image.png" }
+    ] }] },
     start() {}
 });

@@ -1,13 +1,19 @@
 import { definePlugin, type StatePage } from "@endcord/api";
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Channel Count",
     description: "Shows how many channels Endcord has observed in the current server.",
     authors: [{ name: "Endcord" }],
-    permissions: ["state"],
+    permissions: ["state", "ui-actions"],
     settings: {
-        includeThreads: { type: "boolean", default: false, description: "Include threads" }
+        includeThreads: { type: "boolean", default: false, description: "Include threads", page: "count" }
     },
+    ui: { pages: [{ id: "count", title: "Channel count", nodes: [
+        { type: "heading", text: "Observed channels" },
+        { type: "notice", text: "Counts channels seen this session, not Discord's full cache." },
+        { type: "card", title: "Count options", nodes: [{ type: "setting", key: "includeThreads" }] }
+    ] }] },
     start(ctx) {
         ctx.commands.register({
             name: "channelcount",
