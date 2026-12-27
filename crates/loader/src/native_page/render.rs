@@ -728,25 +728,8 @@ impl Ui<'_> {
         if self.app == 0 {
             return None;
         }
-        // SAFETY: per [`Ui`]; `app` is the App Discord is drawing with. theme_of returns its live theme, the tag and
-        // pointer at 0x10 and 0x18 lie inside it as measured, and the colour word is checked readable before it is read.
-        unsafe {
-            let theme = (self.b.theme_of)(self.app as *mut u8);
-            if theme.is_null() {
-                return None;
-            }
-            let tag = std::ptr::read_unaligned(theme.add(0x10) as *const usize);
-            let at = std::ptr::read_unaligned(theme.add(0x18) as *const usize);
-            let colors = match tag {
-                0 => at,
-                1 => at + THEME_REF_ALT_OFFSET,
-                _ => at + 0x10,
-            };
-            if colors == 0 || !crate::settings::readable(colors + THEME_ICON_COLOR, 4) {
-                return None;
-            }
-            Some(std::ptr::read_unaligned((colors + THEME_ICON_COLOR) as *const u32))
-        }
+        // SAFETY: per [`Ui`]; the App and its theme remain live during the UI-thread render.
+        unsafe { theme_icon_color((self.b.theme_of)(self.app as *mut u8) as usize) }
     }
 
     /// One of Discord's icons, in the theme's icon colour
@@ -1271,5 +1254,51 @@ impl Ui<'_> {
                 set(style, style::BORDER_COLOR + 4, border);
             })
         }
+    }
+}
+
+/// The caller must keep the measured theme layout and its color allocation alive through this read.
+unsafe fn theme_icon_color(theme: usize) -> Option<u32> {
+    if theme == 0 {
+        return None;
+    }
+    let fields = theme.checked_add(0x10)?;
+    if !crate::settings::readable(fields, 2 * std::mem::size_of::<usize>()) {
+        return None;
+    }
+    // SAFETY: the two fields are readable and live for the duration specified by the caller.
+    let (tag, at) = unsafe { (std::ptr::read_unaligned(fields as *const usize), std::ptr::read_unaligned(fields.checked_add(8)? as *const usize)) };
+    if at == 0 {
+        return None;
+    }
+    let colors = match tag {
+        0 => at,
+        1 => at.checked_add(THEME_REF_ALT_OFFSET)?,
+        _ => at.checked_add(0x10)?,
+    };
+    let address = colors.checked_add(THEME_ICON_COLOR)?;
+    if !crate::settings::readable(address, 4) {
+        return None;
+    }
+    // SAFETY: the color word is readable and the allocation remains live.
+    Some(unsafe { std::ptr::read_unaligned(address as *const u32) })
+}
+
+#[test]
+fn theme_icon_read_rejects_missing_fields_and_overflow() {
+    let mut theme = [0usize; 4];
+    let mut colors = vec![0u8; THEME_ICON_COLOR + 4];
+    colors[THEME_ICON_COLOR..].copy_from_slice(&0x1122_3344u32.to_ne_bytes());
+    theme[3] = colors.as_ptr() as usize;
+    // SAFETY: both arrays are alive throughout the read; null and overflow are rejected before dereferencing.
+    unsafe {
+        assert_eq!(theme_icon_color(theme.as_ptr() as usize), Some(0x1122_3344));
+        assert_eq!(theme_icon_color(0), None);
+        assert_eq!(theme_icon_color(usize::MAX), None);
+        theme[2] = 1;
+        theme[3] = usize::MAX - 1;
+        assert_eq!(theme_icon_color(theme.as_ptr() as usize), None);
+        theme[3] = 0;
+        assert_eq!(theme_icon_color(theme.as_ptr() as usize), None);
     }
 }
