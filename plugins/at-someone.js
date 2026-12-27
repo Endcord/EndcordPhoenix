@@ -52,7 +52,7 @@ export default definePlugin({
             const pool = guildId ? [...(members.get(guildId) ?? [])] : (recipients.get(channelId) ?? []);
             return pool.length ? pool[Math.floor(pool.length * Math.random())] : null;
         };
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
+        const handle = request => {
             const content = request.body?.content;
             if (!content?.includes("@someone")) return;
             const channelId = request.path.split("/")[2];
@@ -61,6 +61,8 @@ export default definePlugin({
                 return user ? `<@${user}>` : "@someone";
             });
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
     }
 });

@@ -82,12 +82,14 @@ export default definePlugin({
             }
             return url.toString();
         };
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {
+        const outgoing = request => {
             const content = request.body?.content;
             if (!content || !/http(s)?:\/\//.test(content) || !rules.length) return;
             const changed = content.replace(/(https?:\/\/[^\s<]+[^<.,:;"'>)|\]\s])/g, replacer);
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, outgoing);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, outgoing);
 
         // Received messages use the parameter list from the settings
         const specs = () => ctx.settings.params.split(/[\s,]+/).map(part => part.trim().toLowerCase()).filter(Boolean);

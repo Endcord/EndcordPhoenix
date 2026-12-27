@@ -87,8 +87,9 @@ Phoenix is native Rust and GPUI. There is no DOM, no React and no webpack stores
 have no counterpart. A plugin works through what the loader hooks:
 
 - gateway events Discord receives (`gateway.on`, and `gateway.intercept` to change, drop or retype them)
-- the messages you send (`http.onRequest` on `POST /channels/:id/messages`, the content and sticker IDs), text
-  commands (`commands.register`, "/name words") and the names of files you send (`gateway.onSend("ATTACHMENT")`)
+- the messages you send and edit (`http.onRequest` on `POST /channels/:id/messages` with the content and sticker IDs,
+  and on `PATCH /channels/:id/messages/:id` with the content), text commands (`commands.register`, "/name words") and
+  the names of files you send (`gateway.onSend("ATTACHMENT")`)
 - your voice state (`gateway.onSend("VOICE_STATE_UPDATE")`), your typing (Silent Typing) and the profiles you open
   (`http.onResponse` on `GET /users/:id/profile`)
 - users' fields (`ui.overrideUser`) and pictures (`ui.image`, a stand-in hash Phoenix builds its avatar, banner or badge
@@ -271,9 +272,8 @@ Phoenix and the Electron build.
 - NoF1 holds F1 back from Discord's window (Phoenix binds it to `TOGGLE_HELP`).
 - PingNotifications reads mutes from what Discord sends at start and as you change them, and a click on its
   notification doesn't open the message.
-- PolishWording changes messages you send, not edits, since Phoenix's edits don't pass through Endcord. It leaves
-  links, mentions and custom emoji as typed, and doesn't turn "ill", "shed", "wed", "hed" or "wont" into
-  contractions, which Endcord's version did.
+- PolishWording fixes messages you send and edit. It leaves links, mentions and custom emoji as typed, and doesn't turn
+  "ill", "shed", "wed", "hed" or "wont" into contractions, which Endcord's version did.
 - RemindMe answers with desktop notifications, since Phoenix can't show a message only you see. The command is held
   back the way SecretGuard holds a message. Reminders that came due while Discord was closed show once at the next
   start, as in Endcord.
@@ -296,7 +296,8 @@ Phoenix and the Electron build.
 - VoiceJoinMessages tells you in a desktop notification, where Endcord writes a line only you see into the friend's
   DM. The setting that made those lines silent goes with them. Without Discord's permission data it can't tell which
   private channels you see, so it skips channels hidden from @everyone rather than name one you can't.
-- ZeroWidthSanitizer keeps a zero-width joiner between two emoji, since it makes them one, as in a family or a flag.
+- ZeroWidthSanitizer cleans messages you send and edit, with separate switches for each, and keeps a zero-width joiner
+  between two emoji since it makes them one, as in a family or a flag.
 
 ### All plugins
 
@@ -304,8 +305,9 @@ Phoenix and the Electron build.
   loads them, so they declare `restartNeeded`. Turning one on or off shows a "Restart required" card at the top of the
   Plugins page, as in Endcord. CustomProfile's own changes need no restart once saved.
 - Messages Discord loads from history (scrolling up, opening a channel) come through a request whose answer isn't
-  hooked, so plugins that change incoming messages reach live messages only. The message creation hook is POST only;
-  editing an already sent message (PATCH) is not hooked. Arbitrary REST routes are not intercepted.
+  hooked, so plugins that change incoming messages reach live messages only. New messages and edits go through
+  `http.onRequest`; an edit's content can be changed, though returning false leaves the edit unchanged. Arbitrary REST
+  routes are not intercepted.
 
 ## Not ported
 

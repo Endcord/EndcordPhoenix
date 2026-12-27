@@ -44,12 +44,14 @@ export default definePlugin({
         replaceMessageContents: { type: "boolean", default: true, description: "Turn times in backticks, like `18:30`, into timestamps" }
     },
     start(ctx) {
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {
+        const handle = request => {
             const content = request.body?.content;
             if (!ctx.settings.replaceMessageContents || typeof content !== "string") return;
             const changed = content.replace(/`\d{1,2}:\d{2} ?(?:AM|PM)?`/gi, parseTime);
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
         ctx.commands.register({
             name: "timestamp",
             description: "Send a time everyone sees in their own time zone: /timestamp 2026-12-24 18:00 R",

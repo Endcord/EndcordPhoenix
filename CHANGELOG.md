@@ -25,6 +25,10 @@ What the `architecture` branch adds over `main` (420c8b8).
 
 ### Plugin platform
 
+- Message edits now pass through `http.onRequest` as `PATCH /channels/:id/messages/:id`, so text plugins can clean or
+  rewrite them too. ZeroWidthSanitizer adds a separate edit switch; PolishWording, AutoVaporwave, ClearURLs,
+  EmbeddedURLs, NormalizeMessageLinks, SendTimestamps, TextReplace, WriteUpperCase, AtSomeone and Unindent apply to
+  edits as well. Returning false leaves an edit unchanged rather than cancelling it.
 - Permissioned `ctx.state` for observed guild, channel, user, relationship, presence and voice metadata.
 - `ui.contextMenu` adds scoped message-menu items and reports unavailable surfaces. Channel Details uses the new state API.
 - Plugin settings tabs, grouped draft controls, multiline fields and password masking.

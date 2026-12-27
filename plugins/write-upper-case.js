@@ -10,7 +10,7 @@ export default definePlugin({
         blockedWords: { type: "string", default: "http, https, ok", description: "Words not to capitalize, separated by commas" }
     },
     start(ctx) {
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
+        const handle = request => {
             const content = request.body?.content;
             if (!content) return;
             // empty entries are dropped, an empty word would match every sentence
@@ -24,6 +24,8 @@ export default definePlugin({
                 })
                 .join("");
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
     }
 });

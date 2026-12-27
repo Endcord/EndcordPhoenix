@@ -28,12 +28,14 @@ export default definePlugin({
     tags: ["Chat", "Utility"],
     permissions: ["gateway", "requests"],
     start(ctx) {
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
+        const handle = request => {
             const content = request.body?.content;
             if (!content?.includes("```")) return;
             const changed = unindentContent(content);
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
         const received = message => {
             if (typeof message?.content !== "string" || !message.content.includes("```")) return;
             const changed = unindentContent(message.content);

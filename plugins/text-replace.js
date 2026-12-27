@@ -62,11 +62,13 @@ export default definePlugin({
             }
             return content.trim();
         };
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {
+        const handle = request => {
             const content = request.body?.content;
-            if (typeof content !== "string" || request.path === `/channels/${RULES_CHANNEL_ID}/messages`) return;
+            if (typeof content !== "string" || request.path.startsWith(`/channels/${RULES_CHANNEL_ID}/messages`)) return;
             const changed = applyRules(content);
             if (changed !== content && changed.length) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
     }
 });

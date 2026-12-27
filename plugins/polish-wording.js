@@ -69,7 +69,7 @@ function addPeriods(text) {
 
 export default definePlugin({
     name: "PolishWording",
-    description: "Fixes apostrophes, capitals and punctuation in messages you send",
+    description: "Fixes apostrophes, capitals and punctuation in messages you send and edit",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
@@ -104,12 +104,14 @@ export default definePlugin({
             return text.replace(/__CODE_BLOCK_(\d+)__/g, (_, index) => code[Number(index)]);
         };
 
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, request => {
+        const handle = request => {
             const content = request.body?.content;
             if (ctx.settings.quickDisable || typeof content !== "string" || !content) return;
             const polished = polish(content);
             if (polished !== content) return { ...request, body: { ...request.body, content: polished } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
     },
     stop() {}
 });

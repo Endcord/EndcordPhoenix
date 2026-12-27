@@ -27,6 +27,20 @@ fn send(engine: &mut Engine, channel: &str, content: &str) -> Option<String> {
     }
 }
 
+/// What an edited message is saved as, if a plugin changed it
+fn edit(engine: &mut Engine, channel: &str, message: &str, content: &str) -> Option<String> {
+    let request = json!({
+        "method": "PATCH",
+        "path": format!("/channels/{channel}/messages/{message}"),
+        "query": {},
+        "body": { "content": content }
+    });
+    match engine.request(&request.to_string()) {
+        Outcome::Replace(json) => serde_json::from_str::<Value>(&json).unwrap()["body"]["content"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
 fn command(engine: &mut Engine, text: &str) -> Option<String> {
     engine.command_text(text, r#"{"channelId":"5"}"#)
 }
@@ -96,6 +110,52 @@ fn outgoing_text_plugins_change_what_is_sent() {
     let (mut engine, _) = with(&["at-someone"]);
     engine.gateway("GUILD_CREATE", &json!({ "id": "9", "channels": [{ "id": "5" }], "members": [{ "user": { "id": "77" } }] }).to_string());
     assert_eq!(send(&mut engine, "5", "hey @someone").as_deref(), Some("hey <@77>"));
+}
+
+#[test]
+fn outgoing_text_plugins_change_what_is_edited() {
+    let (mut engine, host) = with(&["zero-width-sanitizer"]);
+    assert_eq!(edit(&mut engine, "5", "99", "hi\u{200b}there\u{feff}").as_deref(), Some("hithere"));
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("Removed invisible characters")));
+    set_value(&mut engine, "zero-width-sanitizer", "sanitizeEdits", json!(false));
+    assert_eq!(edit(&mut engine, "5", "99", "hi\u{200b}there"), None, "the edit setting turns it off");
+    assert_eq!(send(&mut engine, "5", "hi\u{200b}there").as_deref(), Some("hithere"), "new messages still clean");
+    no_errors(&host);
+
+    let (mut engine, host) = with(&["polish-wording"]);
+    assert_eq!(edit(&mut engine, "5", "99", "dont do that, Im busy").as_deref(), Some("don't do that, I'm busy"));
+    assert_eq!(send(&mut engine, "5", "dont do that").as_deref(), Some("don't do that"));
+    no_errors(&host);
+
+    let (mut engine, _) = with(&["auto-vaporwave"]);
+    assert_eq!(edit(&mut engine, "5", "99", "hi you").as_deref(), Some("ｈｉ\u{3000}ｙｏｕ"));
+
+    let (mut engine, _) = with(&["write-upper-case"]);
+    assert_eq!(edit(&mut engine, "5", "99", "hello. world?").as_deref(), Some("Hello. World?"));
+
+    let (mut engine, _) = with(&["text-replace"]);
+    set_value(&mut engine, "text-replace", "stringRules", json!("brb => be right back"));
+    assert_eq!(edit(&mut engine, "5", "99", "brb").as_deref(), Some("be right back"));
+
+    let (mut engine, _) = with(&["normalize-message-links"]);
+    assert_eq!(edit(&mut engine, "5", "99", "https://canary.discord.com/channels/1/2/3").as_deref(), Some("https://discord.com/channels/1/2/3"));
+
+    let (mut engine, _) = with(&["embedded-urls"]);
+    assert_eq!(edit(&mut engine, "5", "99", "look https://x.com/a/status/1").as_deref(), Some("look https://www.fxtwitter.com/a/status/1"));
+
+    let (mut engine, _) = with(&["send-timestamps"]);
+    assert!(edit(&mut engine, "5", "99", "meet at `18:30`").is_some_and(|text| text.starts_with("meet at <t:")));
+
+    let (mut engine, _) = with(&["unindent"]);
+    assert_eq!(edit(&mut engine, "5", "99", "```js\n    a\n      b\n```").as_deref(), Some("```js\na\n  b\n```"));
+
+    let (mut engine, _) = with(&["at-someone"]);
+    engine.gateway("GUILD_CREATE", &json!({ "id": "9", "channels": [{ "id": "5" }], "members": [{ "user": { "id": "77" } }] }).to_string());
+    assert_eq!(edit(&mut engine, "5", "99", "hey @someone").as_deref(), Some("hey <@77>"));
+}
+
+fn set_value(engine: &mut Engine, id: &str, key: &str, value: Value) {
+    engine.set_setting(id, key, &value.to_string()).unwrap();
 }
 
 #[test]

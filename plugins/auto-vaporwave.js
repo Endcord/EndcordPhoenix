@@ -1,5 +1,3 @@
-// Edits go out as typed because Phoenix's edit request isn't reached yet.
-
 const toFullwidth = text => text.replace(/[ -~]/g, c => (c === " " ? String.fromCharCode(0x3000) : String.fromCharCode(c.charCodeAt(0) + 0xfee0)));
 
 export default definePlugin({
@@ -11,10 +9,12 @@ export default definePlugin({
     tags: ["Fun", "Chat"],
     permissions: ["requests"],
     start(ctx) {
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
+        const handle = request => {
             const content = request.body?.content;
             if (!content) return;
             return { ...request, body: { ...request.body, content: toFullwidth(content) } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
     }
 });

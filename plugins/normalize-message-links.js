@@ -11,11 +11,13 @@ export default definePlugin({
     tags: ["Chat"],
     permissions: ["requests"],
     start(ctx) {
-        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" },  request => {
+        const handle = request => {
             const content = request.body?.content;
             if (!content?.includes("discord.com/channels/")) return;
             const changed = content.replace(/https:\/\/([\w.]+)(\/channels\/[\d@me]+\/\d+(?:\/\d+)?)/g, (_, host, path) => `https://${normalizeHost(host)}${path}`);
             if (changed !== content) return { ...request, body: { ...request.body, content: changed } };
-        });
+        };
+        ctx.http.onRequest({ method: "POST", path: "/channels/:id/messages" }, handle);
+        ctx.http.onRequest({ method: "PATCH", path: "/channels/:id/messages/:id" }, handle);
     }
 });
