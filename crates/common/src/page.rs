@@ -3788,12 +3788,18 @@ mod tests {
         crate::write_atomic(&paths.root.join("backup-bin.123/file"), b"old").unwrap();
         let mut view = View::default();
         let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
-        let privacy = page.blocks.iter().find_map(|block| match block {
-            Block::Section(section) if section.title == "Privacy" => Some(section),
-            _ => None,
-        }).unwrap();
-        assert!(privacy.items.iter().any(|item| matches!(item, Item::Button { label, description, button }
-            if label == "one" && description.starts_with("7 B, last written ") && button.action == Action::PrivacyRequest(Purge::PluginStorage("one".into())))));
+        let privacy = page
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Section(section) if section.title == "Privacy" => Some(section),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            privacy.items.iter().any(|item| matches!(item, Item::Button { label, description, button }
+            if label == "one" && description.starts_with("7 B, last written ") && button.action == Action::PrivacyRequest(Purge::PluginStorage("one".into()))))
+        );
         assert!(privacy.items.iter().any(|item| matches!(item, Item::Button { button, .. } if button.action == Action::PrivacyRequest(Purge::Logs))));
         assert!(privacy.items.iter().any(|item| matches!(item, Item::Button { button, .. } if button.action == Action::PrivacyRequest(Purge::LegacyBackups))));
         let one = Purge::PluginStorage("one".into());
