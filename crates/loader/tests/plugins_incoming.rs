@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use endcord_common::BUILTIN;
-use endcord_runtime::{Engine, Level, Options, Outcome, StandIn};
+use endcord_runtime::{Area, Engine, Host, Level, Options, Outcome, StandIn};
 use serde_json::{Value, json};
 
 fn with(id: &str) -> (Engine, Arc<StandIn>) {
@@ -413,6 +413,27 @@ fn keywords_notify_and_are_logged() {
     set(&mut engine, "keyword-notify", "keywords", json!("v\\d+\\.\\d+"));
     event(&mut engine, "MESSAGE_CREATE", message("100", Some("200"), friend(), "out now: v2.4"));
     assert_eq!(host.toasts().iter().filter(|(_, text)| text.contains("v2.4")).count(), 1);
+    no_errors(&host);
+}
+
+#[test]
+fn keyword_log_expires_and_can_be_disabled_without_losing_notifications() {
+    let (mut engine, host) = with("keyword-notify");
+    let id = "keyword-notify";
+    engine.stop(id).unwrap();
+    host.write(id, Area::Data, r#"{"log":[{"at":"2000-01-01T00:00:00Z","content":"old private text"},{"at":"bad","content":"invalid date"}]}"#);
+    engine.start(id).unwrap();
+    assert_eq!(host.stored(id, Area::Data).as_deref(), Some("{}"));
+    set(&mut engine, id, "keywords", json!("deploy"));
+    event(&mut engine, "MESSAGE_CREATE", message("100", None, friend(), "deploy"));
+    assert!(host.stored(id, Area::Data).unwrap().contains("deploy"));
+    set(&mut engine, id, "retentionDays", json!(0));
+    assert_eq!(host.stored(id, Area::Data).as_deref(), Some("{}"));
+    event(&mut engine, "MESSAGE_CREATE", message("100", None, friend(), "deploy"));
+    assert_eq!(host.toasts().iter().filter(|(_, text)| text.contains("deploy")).count(), 2);
+    assert_eq!(host.stored(id, Area::Data).as_deref(), Some("{}"));
+    engine.action(id, "copy");
+    assert_eq!(host.copied().last().unwrap(), "");
     no_errors(&host);
 }
 

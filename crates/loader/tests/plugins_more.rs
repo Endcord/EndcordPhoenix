@@ -354,6 +354,37 @@ fn global_badges_show_on_profiles_with_their_pictures() {
 }
 
 #[test]
+fn global_badges_keep_the_previous_list_and_back_off_after_failures() {
+    use std::time::{Duration, Instant};
+
+    let (mut engine, host) = with(&["global-badges"]);
+    let id = "global-badges";
+    engine.action(id, "refetch");
+    assert_eq!(host.fetches().len(), 1, "an in-flight refresh isn't duplicated");
+    let (plugin, request, _) = host.fetches()[0].clone();
+    engine.fetched(&plugin, request, 200, r#"{"users":{"2":[{"tooltip":"Badge","badge":"https://badges.example/b.png","mod":"aero"}]}}"#, "");
+    set(&mut engine, id, "refreshMinutes", json!(15));
+    let delay = || Duration::from_secs(15 * 60);
+    assert!(engine.next_timer().unwrap().saturating_duration_since(Instant::now()) <= delay());
+
+    for (attempt, body) in [(0, r#"{"users":[]}"#), (1, r#"{"users":null}"#)] {
+        engine.action(id, "refetch");
+        let (plugin, request, _) = host.fetches().last().unwrap().clone();
+        engine.fetched(&plugin, request, 200, body, "");
+        assert!(matches!(profile(&mut engine, "2", json!({})), Outcome::Replace(_)));
+        let wait = engine.next_timer().unwrap().saturating_duration_since(Instant::now());
+        let target = Duration::from_secs(60 * (1 << attempt));
+        assert!(wait <= target && wait > target - Duration::from_secs(5), "retry delay: {wait:?}");
+    }
+    engine.action(id, "refetch");
+    let (plugin, request, _) = host.fetches().last().unwrap().clone();
+    engine.fetched(&plugin, request, 200, r#"{"users":{}}"#, "");
+    assert_eq!(profile(&mut engine, "2", json!({})), Outcome::Pass);
+    assert!(engine.next_timer().unwrap().saturating_duration_since(Instant::now()) > delay() - Duration::from_secs(5));
+    no_errors(&host);
+}
+
+#[test]
 fn custom_profile_pictures_come_from_discords_cdn() {
     let (mut engine, host) = with(&["custom-profile"]);
     set(&mut engine, "custom-profile", "avatar", json!("https://evil.example/me.png"));

@@ -1,4 +1,4 @@
-// Badges from the GlobalBadges API go before Discord's own on a profile. The list is fetched at start and every 30 minutes.
+// Badges from the GlobalBadges API go before Discord's own on a profile.
 
 const serviceMap = {
     badgevault: "BadgeVault",
@@ -12,7 +12,7 @@ const serviceMap = {
     paicord: "Paicord"
 };
 const blockedMods = ["vencord", "endcord"];
-const REFRESH_MS = 1000 * 60 * 30;
+const MINUTE = 60_000;
 
 export default definePlugin({
     name: "GlobalBadges",
@@ -36,7 +36,8 @@ export default definePlugin({
         showVelocity: { type: "boolean", default: true, description: "Show Velocity badges" },
         showEnmity: { type: "boolean", default: true, description: "Show Enmity badges" },
         showPaicord: { type: "boolean", default: true, description: "Show Paicord badges" },
-        apiUrl: { type: "string", default: "https://badges.equicord.org/", description: "Badge API URL" }
+        apiUrl: { type: "string", default: "https://badges.equicord.org/", description: "Badge API URL on the approved badge service" },
+        refreshMinutes: { type: "number", default: 30, min: 15, max: 1440, description: "Minutes between badge list refreshes" }
     },
     actions: {
         refetch: { label: "Refetch", description: "Fetch the badge list again" }
@@ -44,16 +45,38 @@ export default definePlugin({
     start(ctx) {
         // user id -> badges, as the API lists them
         let users = {};
-
+        let pending = null;
+        let timer = null;
+        let failures = 0;
+        const refreshDelay = () => Math.min(1440, Math.max(15, ctx.settings.refreshMinutes)) * MINUTE;
+        const nextDelay = () => failures ? Math.min(refreshDelay(), MINUTE * 2 ** (failures - 1)) : refreshDelay();
+        const schedule = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => loadBadges().catch(() => ctx.log.warn("Couldn't fetch the global badges")), nextDelay());
+        };
         const loadBadges = () => {
+            if (pending) return pending;
+            clearTimeout(timer);
             const base = ctx.settings.apiUrl || "https://badges.equicord.org/";
             const url = base.endsWith("/") ? `${base}users` : `${base}/users`;
-            return ctx.net
+            pending = ctx.net
                 .fetch(url, { headers: { "Cache-Control": "no-cache" } })
                 .then(response => (response.ok ? response.json() : Promise.reject(new Error(`status ${response.status}`))))
                 .then(data => {
-                    users = data && typeof data.users === "object" && data.users ? data.users : {};
+                    if (!data?.users || typeof data.users !== "object" || Array.isArray(data.users)) throw new Error("Invalid badge list");
+                    users = data.users;
+                })
+                .then(() => {
+                    failures = 0;
+                    pending = null;
+                    schedule();
+                }, error => {
+                    failures = Math.min(failures + 1, 12);
+                    pending = null;
+                    schedule();
+                    throw error;
                 });
+            return pending;
         };
 
         const badgesOf = userId => {
@@ -62,7 +85,7 @@ export default definePlugin({
                 aero: s.showAero, velocity: s.showVelocity, badgevault: s.showCustom, nekocord: s.showNekocord, reviewdb: s.showReviewDB,
                 aliucord: s.showAliucord, raincord: s.showRaincord, enmity: s.showEnmity, paicord: s.showPaicord
             };
-            const listed = Array.isArray(users[userId]) ? users[userId] : [];
+            const listed = Object.prototype.hasOwnProperty.call(users, userId) && Array.isArray(users[userId]) ? users[userId].slice(0, 64) : [];
             return listed
                 .filter(b => b && typeof b.mod === "string" && !blockedMods.includes(b.mod) && !(b.mod in conditionalMods && !conditionalMods[b.mod]))
                 .map(b => {
@@ -86,12 +109,18 @@ export default definePlugin({
             return { body: { ...body, badges: [...badges, ...(body.badges ?? [])] } };
         });
 
-        loadBadges().catch(error => ctx.log.warn(`Couldn't fetch the global badges: ${error.message}`));
-        setInterval(() => loadBadges().catch(error => ctx.log.warn(`Couldn't fetch the global badges: ${error.message}`)), REFRESH_MS);
+        loadBadges().catch(() => ctx.log.warn("Couldn't fetch the global badges"));
+        ctx.onSettingsChange(key => {
+            if (key === "refreshMinutes" && !pending) schedule();
+        });
         ctx.ui.onAction("refetch", () => {
+            if (pending) {
+                ctx.ui.toast("A badge refresh is already running");
+                return;
+            }
             loadBadges()
                 .then(() => ctx.ui.toast("Global badges refetched"))
-                .catch(error => ctx.ui.toast(`Couldn't refetch the global badges: ${error.message}`));
+                .catch(() => ctx.ui.toast("Couldn't refetch the global badges; the previous list is unchanged"));
         });
     }
 });

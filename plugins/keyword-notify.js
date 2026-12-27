@@ -17,7 +17,8 @@ export default definePlugin({
         ignoreBots: { type: "boolean", default: true, description: "Ignore messages from bots" },
         whitelist: { type: "string", default: "", description: "Only in these servers, channels or from these users (IDs, comma separated)" },
         blacklist: { type: "string", default: "", description: "Never in these servers, channels or from these users (IDs, comma separated)" },
-        amountToKeep: { type: "number", default: 50, min: 1, max: 1000, description: "Messages to keep in the log" }
+        amountToKeep: { type: "number", default: 50, min: 1, max: 1000, description: "Messages to keep in the log" },
+        retentionDays: { type: "number", default: 7, min: 0, max: 90, description: "Days to keep matched messages on disk (0 disables the saved log)" }
     },
     actions: {
         copy: { label: "Copy log", description: "Copy the messages that matched" },
@@ -53,6 +54,26 @@ export default definePlugin({
             return channel.name || "their dms";
         };
 
+        const retained = entries => {
+            const days = Math.min(90, Math.max(0, Math.floor(ctx.settings.retentionDays)));
+            if (!days || !Array.isArray(entries)) return [];
+            const cutoff = Date.now() - days * 86_400_000;
+            return entries.filter(entry => Date.parse(entry?.at) >= cutoff).slice(0, ctx.settings.amountToKeep);
+        };
+        const pruneLog = () => {
+            const saved = ctx.storage.get("log");
+            if (saved === undefined) return [];
+            const log = retained(saved);
+            if (!log.length) ctx.storage.delete("log");
+            else if (log.length !== saved.length) ctx.storage.set("log", log);
+            return log;
+        };
+        pruneLog();
+        ctx.onSettingsChange(key => {
+            if (key === "retentionDays" || key === "amountToKeep") pruneLog();
+        });
+        setInterval(pruneLog, 60 * 60 * 1000);
+
         const ids = key => ctx.settings[key].split(",").map(id => id.trim()).filter(Boolean);
         const patterns = () => {
             const flags = ctx.settings.caseSensitive ? "" : "i";
@@ -81,12 +102,15 @@ export default definePlugin({
             if (!hit) return;
             const who = message.author.global_name ?? message.author.username;
             ctx.ui.toast(`${who} in ${placeOf(message.channel_id)}: ${String(message.content ?? "").slice(0, 200)}`);
-            const log = ctx.storage.get("log") ?? [];
-            log.unshift({ id: message.id, channelId: message.channel_id, guildId: message.guild_id ?? null, author: who, content: message.content, at: new Date().toISOString() });
-            ctx.storage.set("log", log.slice(0, ctx.settings.amountToKeep));
+            if (ctx.settings.retentionDays > 0) {
+                const saved = retained(ctx.storage.get("log"));
+                saved.unshift({ id: message.id, channelId: message.channel_id, guildId: message.guild_id ?? null, author: who, content: message.content, at: new Date().toISOString() });
+                const log = retained(saved);
+                if (log.length) ctx.storage.set("log", log);
+            }
         });
         ctx.ui.onAction("copy", () => {
-            const log = ctx.storage.get("log") ?? [];
+            const log = pruneLog();
             ctx.ui.copy(log.map(entry => `[${entry.at}] ${entry.author}: ${entry.content} (https://discord.com/channels/${entry.guildId ?? "@me"}/${entry.channelId}/${entry.id})`).join("\n"));
             ctx.ui.toast(`${log.length} matched message${log.length === 1 ? "" : "s"} copied`);
         });
