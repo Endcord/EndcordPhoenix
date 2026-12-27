@@ -243,6 +243,7 @@ pub(super) fn estimated_height(popup: &Popup) -> f32 {
                 64.0 + 22.0 * lines.saturating_sub(1) as f32
             }
             Item::Note(text) => 20.0 * (1 + text.chars().count() / 60) as f32,
+            Item::KeyValue { key, value } => 20.0 * key.chars().count().max(value.chars().count()).div_ceil(28).max(1) as f32,
             Item::Static { line, .. } => 20.0 * line.text.split('\n').map(|text| text.chars().count().div_ceil(60).max(1)).sum::<usize>() as f32,
         }
     };

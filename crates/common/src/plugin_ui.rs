@@ -25,14 +25,74 @@ pub struct LayoutPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Node {
-    Heading { text: String },
-    Text { text: String },
-    Code { text: String },
-    Notice { text: String },
-    Badge { text: String },
-    Card { title: String, nodes: Vec<Node> },
-    Setting { key: String },
-    Button { key: String },
+    Heading {
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Notice {
+        text: String,
+        #[serde(default)]
+        style: Option<NoticeStyle>,
+    },
+    Badge {
+        text: String,
+        #[serde(default)]
+        style: Option<NoticeStyle>,
+    },
+    List {
+        items: Vec<String>,
+        #[serde(default)]
+        ordered: bool,
+    },
+    #[serde(rename = "key-value")]
+    KeyValue {
+        rows: Vec<KeyValue>,
+    },
+    Card {
+        title: String,
+        nodes: Vec<Node>,
+    },
+    Setting {
+        key: String,
+    },
+    Stepper {
+        key: String,
+        #[serde(default = "one")]
+        step: u32,
+    },
+    Button {
+        key: String,
+    },
+    #[serde(rename = "button-group")]
+    ButtonGroup {
+        label: String,
+        keys: Vec<String>,
+    },
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeStyle {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyValue {
+    pub key: String,
+    pub value: String,
 }
 
 impl Layout {
@@ -46,6 +106,7 @@ impl LayoutPage {
         fn contains(nodes: &[Node], key: &str) -> bool {
             nodes.iter().any(|node| match node {
                 Node::Button { key: found } => found == key,
+                Node::ButtonGroup { keys, .. } => keys.iter().any(|found| found == key),
                 Node::Card { nodes, .. } => contains(nodes, key),
                 _ => false,
             })
@@ -87,7 +148,7 @@ fn bounded(value: &Value, mut limit: usize) -> bool {
 fn display_text(text: &str, max: usize, multiline: bool) -> bool {
     !text.trim().is_empty()
         && text.len() <= max
-        && (!multiline || text.lines().count() <= 20)
+        && (!multiline || text.split('\n').count() <= 20)
         && text.chars().all(|c| (!c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) || (multiline && matches!(c, '\n' | '\t')))
 }
 
@@ -103,7 +164,54 @@ struct Validator<'a> {
     used_buttons: BTreeSet<String>,
 }
 
+/// Steppers use the existing numeric draft handling and never show a secret setting.
+pub fn stepper_bounds(setting: &Value, step: u32) -> Option<(f64, f64, f64)> {
+    if setting.get("type").and_then(Value::as_str) != Some("number")
+        || setting.get("secret").and_then(Value::as_bool) == Some(true)
+        || step == 0
+        || step > 1_000_000
+    {
+        return None;
+    }
+    let min = setting.get("min")?.as_f64()?;
+    let max = setting.get("max")?.as_f64()?;
+    let default = setting.get("default")?.as_f64()?;
+    (min >= -1_000_000.0 && max <= 1_000_000.0 && min < max && min <= default && default <= max).then_some((min, max, default))
+}
+
+fn count_rows(remaining: &mut usize, len: usize, min: usize, max: usize) -> Result<(), &'static str> {
+    if !(min..=max).contains(&len) || len > *remaining {
+        return Err("ui list, table or button group exceeds its row budget");
+    }
+    *remaining -= len;
+    Ok(())
+}
+
 impl Validator<'_> {
+    fn setting(&mut self, key: &str) -> Result<&Value, &'static str> {
+        let Some(setting) = self.settings.get(key) else { return Err("ui refers to an unknown setting") };
+        let known_type =
+            matches!(setting.get("type").and_then(Value::as_str), Some("boolean" | "select" | "number" | "string" | "multiline" | "password" | "color"));
+        if !display_text(key, 64, false)
+            || !on_page(setting, self.page)
+            || !known_type
+            || !self.used_settings.insert(key.into())
+            || !bounded(setting, MAX_BYTES)
+            || setting.get("options").and_then(Value::as_array).is_some_and(|options| options.len() > 64)
+        {
+            return Err("ui setting is invalid, repeated or belongs to another page");
+        }
+        Ok(setting)
+    }
+
+    fn button(&mut self, key: &str) -> Result<(), &'static str> {
+        let Some(action) = self.actions.get(key) else { return Err("ui refers to an unknown action") };
+        if !display_text(key, 64, false) || !on_page(action, self.page) || !self.used_buttons.insert(key.into()) || !bounded(action, 2048) {
+            return Err("ui action is invalid, repeated or belongs to another page");
+        }
+        Ok(())
+    }
+
     fn nodes(&mut self, nodes: &[Node], depth: usize, remaining: &mut usize) -> Result<(), &'static str> {
         if depth > MAX_DEPTH || nodes.is_empty() || nodes.len() > *remaining {
             return Err("ui node count, depth or empty group");
@@ -111,30 +219,35 @@ impl Validator<'_> {
         *remaining -= nodes.len();
         for node in nodes {
             match node {
-                Node::Heading { text } | Node::Badge { text } if display_text(text, 96, false) => {}
-                Node::Text { text } | Node::Notice { text } if display_text(text, 1024, true) => {}
+                Node::Heading { text } | Node::Badge { text, .. } if display_text(text, 96, false) => {}
+                Node::Text { text } | Node::Notice { text, .. } if display_text(text, 1024, true) => {}
                 Node::Code { text } if display_text(text, 2048, true) => {}
-                Node::Card { title, nodes } if display_text(title, 96, false) => self.nodes(nodes, depth + 1, remaining)?,
-                Node::Setting { key } => {
-                    let Some(setting) = self.settings.get(key) else { return Err("ui refers to an unknown setting") };
-                    let known_type = matches!(
-                        setting.get("type").and_then(Value::as_str),
-                        Some("boolean" | "select" | "number" | "string" | "multiline" | "password" | "color")
-                    );
-                    if !display_text(key, 64, false)
-                        || !on_page(setting, self.page)
-                        || !known_type
-                        || !self.used_settings.insert(key.clone())
-                        || !bounded(setting, MAX_BYTES)
-                        || setting.get("options").and_then(Value::as_array).is_some_and(|options| options.len() > 64)
-                    {
-                        return Err("ui setting is invalid, repeated or belongs to another page");
+                Node::List { items, .. } => {
+                    count_rows(remaining, items.len(), 1, 16)?;
+                    if items.iter().any(|text| !display_text(text, 256, false)) {
+                        return Err("ui list text is invalid");
                     }
                 }
-                Node::Button { key } => {
-                    let Some(action) = self.actions.get(key) else { return Err("ui refers to an unknown action") };
-                    if !display_text(key, 64, false) || !on_page(action, self.page) || !self.used_buttons.insert(key.clone()) || !bounded(action, 2048) {
-                        return Err("ui action is invalid, repeated or belongs to another page");
+                Node::KeyValue { rows } => {
+                    count_rows(remaining, rows.len(), 1, 16)?;
+                    if rows.iter().any(|row| !display_text(&row.key, 96, false) || !display_text(&row.value, 512, false)) {
+                        return Err("ui key-value text is invalid");
+                    }
+                }
+                Node::Card { title, nodes } if display_text(title, 96, false) => self.nodes(nodes, depth + 1, remaining)?,
+                Node::Setting { key } => {
+                    self.setting(key)?;
+                }
+                Node::Stepper { key, step } => {
+                    if stepper_bounds(self.setting(key)?, *step).is_none() {
+                        return Err("ui stepper requires a nonsecret number with a bounded range and a positive integer step");
+                    }
+                }
+                Node::Button { key } => self.button(key)?,
+                Node::ButtonGroup { label, keys } if display_text(label, 96, false) => {
+                    count_rows(remaining, keys.len(), 2, 4)?;
+                    for key in keys {
+                        self.button(key)?;
                     }
                 }
                 _ => return Err("ui text or card is invalid"),
@@ -181,6 +294,48 @@ pub fn parse(ui: &Value, settings: &Value, actions: &Value) -> Result<Option<Lay
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lists_rows_and_control_groups_share_the_layout_budget() {
+        let page = |nodes| json!({"pages":[{"id":"home","title":"Home","nodes":nodes}]});
+        let settings = json!({"limit":{"type":"number","default":1,"min":0,"max":5,"page":"home"}});
+        let actions = json!({"a":{"page":"home"},"b":{"page":"home"},"other":{"page":"other"}});
+        let valid = page(json!([
+            {"type":"list","items":["One","Two"],"ordered":true},
+            {"type":"key-value","rows":[{"key":"Mode","value":"Local"}]},
+            {"type":"notice","text":"Ready","style":"success"},
+            {"type":"stepper","key":"limit","step":2},
+            {"type":"button-group","label":"Actions","keys":["a","b"]}
+        ]));
+        let layout = parse(&valid, &settings, &actions).unwrap().unwrap();
+        assert!(layout.page("home").unwrap().contains_button("a"));
+        for node in [
+            json!({"type":"list","items":[]}),
+            json!({"type":"list","items":vec!["x";17]}),
+            json!({"type":"list","items":["a\nb"]}),
+            json!({"type":"key-value","rows":[{"key":"a","value":"x".repeat(513)}]}),
+            json!({"type":"key-value","rows":[{"key":"a","value":"b","url":"https://bad.test"}]}),
+            json!({"type":"notice","text":"Ready","style":"purple"}),
+            json!({"type":"notice","text":"line\n".repeat(20)}),
+            json!({"type":"button-group","label":"Actions","keys":["a","a"]}),
+            json!({"type":"button-group","label":"Actions","keys":["a","other"]}),
+            json!({"type":"html","body":"<script>bad</script>"}),
+        ] {
+            assert!(parse(&page(json!([{"type":"stepper","key":"limit"},node])), &settings, &actions).is_err());
+        }
+        let lists = vec![json!({"type":"list","items":vec!["x";16]}); 6];
+        assert!(parse(&page(json!(lists)), &Value::Null, &Value::Null).is_err());
+        for setting in [
+            json!({"type":"number","default":1,"min":0,"max":5,"page":"home","secret":true}),
+            json!({"type":"number","default":1,"min":0,"page":"home"}),
+            json!({"type":"number","default":1,"min":0,"max":1e10,"page":"home"}),
+            json!({"type":"boolean","default":true,"page":"home"}),
+        ] {
+            assert!(parse(&page(json!([{"type":"stepper","key":"limit"}])), &json!({"limit":setting}), &actions).is_err());
+        }
+        assert!(parse(&page(json!([{"type":"stepper","key":"limit","step":0}])), &settings, &actions).is_err());
+        assert!(parse(&page(json!([{"type":"stepper","key":"limit","step":0.5}])), &settings, &actions).is_err());
+    }
 
     #[test]
     fn rejects_bad_layouts() {

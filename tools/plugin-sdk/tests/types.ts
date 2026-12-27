@@ -8,11 +8,17 @@ export default definePlugin({
     authors: [],
     settings: {
         enabled: { type: "boolean", default: false, description: "Enabled", page: "test" },
+        limit: { type: "number", default: 2, min: 0, max: 10, description: "Limit", page: "test" },
         mode: { type: "select", default: "one", description: "Mode", options: [{ label: "One", value: "one" }, { label: "Two", value: "two" }] }
     },
+    actions: { first: { label: "First", page: "test" }, second: { label: "Second", page: "test" } },
     ui: { pages: [{ id: "test", title: "Test", nodes: [
         { type: "card", title: "Controls", nodes: [{ type: "setting", key: "enabled" }] },
-        { type: "notice", text: "Local content" }
+        { type: "notice", text: "Local content", style: "success" },
+        { type: "list", ordered: true, items: ["One", "Two"] },
+        { type: "key-value", rows: [{ key: "Scope", value: "Local" }] },
+        { type: "stepper", key: "limit", step: 2 },
+        { type: "button-group", label: "Actions", keys: ["first", "second"] }
     ] }] },
     start(ctx) {
         const image = ctx.media.decodeJpeg(new Uint8Array());
@@ -26,6 +32,9 @@ export default definePlugin({
         ctx.onSettingsChange((key, value) => {
             if (key === "enabled") {
                 const next: boolean = value;
+                console.log(next);
+            } else if (key === "limit") {
+                const next: number = value;
                 console.log(next);
             } else {
                 const next: "one" | "two" = value;
@@ -75,6 +84,17 @@ export default definePlugin({
             const typed = await response.json<{ id: string }>();
             console.log(typed.id);
         });
+        const menu: (() => void) | null = ctx.ui.contextMenu("message", { label: "Local" }, message => console.log(message.id));
+        menu?.();
+        for (const surface of ["user", "channel", "guild", "server", "role", "image", "attachment", "activity", "picker"] as const) {
+            const unavailable: null = ctx.ui.contextMenu(surface, { label: "Not available" }, target => {
+                const neverCalled: never = target;
+                console.log(neverCalled);
+            });
+            console.log(unavailable);
+        }
+        // @ts-expect-error unknown surfaces are not part of the API
+        ctx.ui.contextMenu("other", { label: "Unknown" }, () => {});
         ctx.ui.overrideUser("@me", { avatar_decoration_data: { asset: "example" }, premium_type: 1 });
         // @ts-expect-error not a local cosmetic override
         ctx.ui.overrideUser("@me", { email: "private@example.com" });
@@ -98,7 +118,13 @@ definePlugin({
     authors: [],
     ui: { pages: [{ id: "test", title: "Test", nodes: [
         // @ts-expect-error arbitrary remote images are not declarative UI nodes
-        { type: "image", url: "https://example.com/image.png" }
+        { type: "image", url: "https://example.com/image.png" },
+        // @ts-expect-error notice styles are finite, not arbitrary CSS
+        { type: "notice", text: "Notice", style: "purple" },
+        // @ts-expect-error lists are plain strings only
+        { type: "list", items: [{ type: "button", key: "bad" }] },
+        // @ts-expect-error no executable handlers in metadata
+        { type: "button-group", label: "Actions", keys: [() => {}] }
     ] }] },
     start() {}
 });

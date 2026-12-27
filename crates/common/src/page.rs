@@ -521,6 +521,10 @@ pub enum Item {
         line: Line,
         strong: bool,
     },
+    KeyValue {
+        key: String,
+        value: String,
+    },
 }
 
 /// Laid out like a browser's colour picker. The square shows one hue, saturation rising to the right and brightness
@@ -718,7 +722,7 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
                     picker_controls(picker, out);
                 }
             }
-            Item::Note(_) | Item::Static { .. } => {}
+            Item::Note(_) | Item::Static { .. } | Item::KeyValue { .. } => {}
         }
     }
 }
@@ -929,7 +933,7 @@ impl Page {
         for block in &mut self.blocks {
             match block {
                 Block::Section(section) => section.items.retain(|item| match item {
-                    Item::Note(_) | Item::Static { .. } => true,
+                    Item::Note(_) | Item::Static { .. } | Item::KeyValue { .. } => true,
                     Item::Choices { choices, .. } => take(choices.len()),
                     Item::Dropdown { dropdown, .. } => take(dropdown_count(dropdown)),
                     Item::Color { clear, picker, .. } => take(1 + usize::from(clear.is_some()) + picker.as_deref().map_or(0, picker_count)),
@@ -2373,16 +2377,58 @@ impl LayoutRender<'_> {
         }
     }
 
+    fn value(&self, key: &str, setting: &Value) -> Value {
+        self.view
+            .unsaved_value(self.id, key)
+            .map(|value| if value.is_null() { setting.get("default").cloned().unwrap_or(Value::Null) } else { value.clone() })
+            .unwrap_or_else(|| self.values.get(key).cloned().unwrap_or(Value::Null))
+    }
+
+    fn action_button(&self, key: &str) -> Option<Button> {
+        let action = self.meta.actions.get(key)?;
+        let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
+        let pressed = if let Some(target) = action.get("opens").and_then(Value::as_str).filter(|target| !target.is_empty()) {
+            if target == self.page || !self.pages.iter().any(|name| name == target) {
+                return None;
+            }
+            plugin_page_action(self.id, target)
+        } else if self.enabled {
+            let pressed = Action::PluginAction { plugin: self.id.to_owned(), key: key.to_owned() };
+            if action.get("saves").and_then(Value::as_bool) == Some(true) { Action::Draft(Box::new(pressed)) } else { pressed }
+        } else {
+            return None;
+        };
+        let primary = !self.unsaved && action.get("primary").and_then(Value::as_bool) == Some(true);
+        Some(Button { label, action: pressed, primary })
+    }
+
     fn nodes(&mut self, nodes: &[crate::plugin_ui::Node], section: &mut Section) {
-        use crate::plugin_ui::Node;
+        use crate::plugin_ui::{Node, NoticeStyle};
+        let tone = |style: NoticeStyle| match style {
+            NoticeStyle::Info => Tone::Brand,
+            NoticeStyle::Success => Tone::Good,
+            NoticeStyle::Warning => Tone::Warning,
+            NoticeStyle::Error => Tone::Bad,
+        };
 
         for node in nodes {
             let item = match node {
                 Node::Heading { text } => Item::Static { line: line(text, Tone::Plain), strong: true },
                 Node::Text { text } => Item::Static { line: line(text, Tone::Muted), strong: false },
                 Node::Code { text } => Item::Static { line: line(text, Tone::Plain), strong: true },
-                Node::Notice { text } => Item::Static { line: line(text, Tone::Warning), strong: false },
-                Node::Badge { text } => Item::Static { line: line(text, Tone::Brand), strong: true },
+                Node::Notice { text, style } => Item::Static { line: line(text, tone(style.unwrap_or(NoticeStyle::Warning))), strong: false },
+                Node::Badge { text, style } => Item::Static { line: line(text, tone(style.unwrap_or(NoticeStyle::Info))), strong: true },
+                Node::List { items, ordered } => {
+                    for (index, text) in items.iter().enumerate() {
+                        let marker = if *ordered { format!("{}.", index + 1) } else { "•".to_owned() };
+                        section.items.push(Item::Static { line: line(format!("{marker} {text}"), Tone::Plain), strong: false });
+                    }
+                    continue;
+                }
+                Node::KeyValue { rows } => {
+                    section.items.extend(rows.iter().map(|row| Item::KeyValue { key: row.key.clone(), value: row.value.clone() }));
+                    continue;
+                }
                 Node::Card { title, nodes } => {
                     self.flush(section);
                     let mut group = Section::new(title);
@@ -2394,30 +2440,35 @@ impl LayoutRender<'_> {
                     let Some((index, (_, setting))) = ordered(&self.meta.settings).into_iter().enumerate().find(|(_, (name, _))| *name == key) else {
                         continue;
                     };
-                    let value = self
-                        .view
-                        .unsaved_value(self.id, key)
-                        .map(|value| if value.is_null() { setting.get("default").cloned().unwrap_or(Value::Null) } else { value.clone() })
-                        .unwrap_or_else(|| self.values.get(key).cloned().unwrap_or(Value::Null));
+                    let value = self.value(key, setting);
                     setting_item(self.id, key, setting, &value, self.view, u16::try_from(index).ok(), true)
                 }
+                Node::Stepper { key, step } => {
+                    let Some(setting) = self.meta.settings.get(key) else { continue };
+                    let Some((min, max, default)) = crate::plugin_ui::stepper_bounds(setting, *step) else { continue };
+                    let value = self.value(key, setting).as_f64().filter(|value| *value >= min && *value <= max).unwrap_or(default);
+                    let choices = [(format!("-{step}"), (value - f64::from(*step)).max(min)), (format!("+{step}"), (value + f64::from(*step)).min(max))]
+                        .into_iter()
+                        .filter(|(_, next)| *next != value)
+                        .map(|(label, next)| {
+                            let next = if next.fract() == 0.0 { serde_json::json!(next as i64) } else { serde_json::json!(next) };
+                            button(label, Action::Draft(Box::new(Action::Choice { plugin: self.id.into(), key: key.clone(), value: next })))
+                        })
+                        .collect();
+                    let label = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map_or_else(|| prettify(key), str::to_owned);
+                    Item::Choices { label, description: format!("Current: {value} (min {min}, max {max})"), choices }
+                }
                 Node::Button { key } => {
-                    let Some(action) = self.meta.actions.get(key) else { continue };
-                    let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
-                    let description = action.get("description").and_then(Value::as_str).unwrap_or_default();
-                    let pressed = if let Some(target) = action.get("opens").and_then(Value::as_str).filter(|target| !target.is_empty()) {
-                        if target == self.page || !self.pages.iter().any(|name| name == target) {
-                            continue;
-                        }
-                        plugin_page_action(self.id, target)
-                    } else if self.enabled {
-                        let pressed = Action::PluginAction { plugin: self.id.to_owned(), key: key.clone() };
-                        if action.get("saves").and_then(Value::as_bool) == Some(true) { Action::Draft(Box::new(pressed)) } else { pressed }
-                    } else {
+                    let Some(button) = self.action_button(key) else { continue };
+                    let description = self.meta.actions.get(key).and_then(|action| action.get("description")).and_then(Value::as_str).unwrap_or_default();
+                    Item::Button { label: button.label.clone(), description: description.into(), button }
+                }
+                Node::ButtonGroup { label, keys } => {
+                    let choices: Vec<Button> = keys.iter().filter_map(|key| self.action_button(key)).collect();
+                    if choices.is_empty() {
                         continue;
-                    };
-                    let primary = !self.unsaved && action.get("primary").and_then(Value::as_bool) == Some(true);
-                    Item::Button { label: label.clone(), description: description.into(), button: Button { label, action: pressed, primary } }
+                    }
+                    Item::Choices { label: label.clone(), description: String::new(), choices }
                 }
             };
             section.items.push(item);
@@ -3722,6 +3773,56 @@ mod tests {
         let meta = catalog.get_mut(id).unwrap();
         meta.ui = json!({"pages":[{"id":"help","title":"Help","nodes":[{"type":"image","url":"https://example.test/a"}]}]});
         assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.is_empty());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn rich_layout_uses_local_rows_and_bounded_draft_controls() {
+        let paths = scratch("rich-declarative-ui");
+        let id = "silent-typing";
+        let mut catalog = silent_typing();
+        let meta = catalog.get_mut(id).unwrap();
+        meta.settings = json!({"limit":{"type":"number","description":"Limit","default":1.5,"min":0,"max":4,"page":"home"}});
+        meta.actions = json!({"apply":{"label":"Apply","page":"home","saves":true},"peek":{"label":"Peek","page":"home"}});
+        meta.ui = json!({"pages":[{"id":"home","title":"Home","nodes":[
+            {"type":"list","items":["First","Second"],"ordered":true},
+            {"type":"key-value","rows":[{"key":"Scope","value":"Local"}]},
+            {"type":"notice","text":"Ready","style":"success"},
+            {"type":"card","title":"Tools","nodes":[
+                {"type":"stepper","key":"limit","step":2},
+                {"type":"button-group","label":"Actions","keys":["apply","peek"]}
+            ]}
+        ]}]});
+        tab::set_plugin(&paths, id, true).unwrap();
+        let mut view = View::default();
+        act_in(&paths, &catalog, &plugin_page_action(id, "home"), true, &mut view).unwrap();
+        let current = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let items: Vec<_> = current.items().collect();
+        assert!(matches!(items[0], Item::Static { line, .. } if line.text == "1. First"));
+        assert!(matches!(items[1], Item::Static { line, .. } if line.text == "2. Second"));
+        assert!(matches!(items[2], Item::KeyValue { key, value } if key == "Scope" && value == "Local"));
+        assert!(matches!(items[3], Item::Static { line, .. } if line.text == "Ready" && line.tone == Tone::Good));
+        assert_eq!(current.buttons().iter().filter(|button| button.label == "Apply").count(), 1);
+        let click = |page: &Page, label: &str| page.buttons().into_iter().find(|button| button.label == label).unwrap().action.clone();
+        let plus = click(&current, "+2");
+        assert!(
+            matches!(&plus, Action::Draft(inner) if matches!(inner.as_ref(), Action::Choice { plugin, key, value } if plugin == id && key == "limit" && *value == json!(3.5)))
+        );
+        act_in(&paths, &catalog, &plus, true, &mut view).unwrap();
+        let current = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        act_in(&paths, &catalog, &click(&current, "+2"), true, &mut view).unwrap();
+        let at_max = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(at_max.buttons().iter().all(|button| button.label != "+2"));
+        assert_eq!(setting_values(&paths, id, &catalog[id].settings)["limit"], 1.5);
+        assert_eq!(
+            act_in(&paths, &catalog, &click(&at_max, "Apply"), true, &mut view).unwrap(),
+            Some(Effect::Saved { plugin: id.into(), then: Some("apply".into()) })
+        );
+        assert_eq!(setting_values(&paths, id, &catalog[id].settings)["limit"], 4);
+        tab::set_plugin(&paths, id, false).unwrap();
+        let disabled = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(disabled.buttons().iter().all(|button| button.label != "Apply" && button.label != "Peek"));
+        assert!(disabled.buttons().iter().any(|button| button.label == "-2"));
         _ = fs::remove_dir_all(&paths.root);
     }
 

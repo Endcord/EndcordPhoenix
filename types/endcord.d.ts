@@ -89,10 +89,16 @@ export type Permission = "gateway" | "gateway-read" | "gateway-write" | "ui-acti
 
 export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility" | "appearance";
 
+export type PluginUiNoticeStyle = "info" | "success" | "warning" | "error";
 export type PluginUiNode =
-    | { type: "heading" | "text" | "code" | "notice" | "badge"; text: string }
+    | { type: "heading" | "text" | "code"; text: string }
+    | { type: "notice" | "badge"; text: string; style?: PluginUiNoticeStyle }
+    | { type: "list"; items: readonly string[]; ordered?: boolean }
+    | { type: "key-value"; rows: readonly { key: string; value: string }[] }
     | { type: "card"; title: string; nodes: readonly PluginUiNode[] }
-    | { type: "setting" | "button"; key: string };
+    | { type: "setting" | "button"; key: string }
+    | { type: "stepper"; key: string; step?: number }
+    | { type: "button-group"; label: string; keys: readonly string[] };
 export interface PluginUiPage {
     id: string;
     title: string;
@@ -602,6 +608,8 @@ export interface Ui {
     messageMenu(label: string, handler: (message: MessageMenuTarget) => void): Dispose;
     /** Null when the native menu isn't available. Optional channels limit where the item appears. */
     contextMenu(surface: "message", item: { label: string; channels?: string[] }, handler: (message: MessageMenuTarget) => void): Dispose | null;
+    /** These surfaces have no verified native builder. The handler is never called. */
+    contextMenu(surface: "user" | "channel" | "guild" | "server" | "role" | "image" | "attachment" | "activity" | "picker", item: { label: string }, handler: (target: never) => void): null;
     /** Needs `open`. Opens an https link or an app's own link, never a file, script or shell location */
     open(url: string): void;
     /** Needs `net`. Plays the sound at an https address, volume 0 to 100 */

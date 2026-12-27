@@ -7,11 +7,18 @@ fn validates_layout_before_starting_and_stops_actions() {
             name: "Layout", description: "Local layout",
             apiVersion: 2, permissions: ["ui-actions"],
             authors: [{name:"Test"}],
-            settings: {enabled:{type:"boolean",default:true,description:"Enabled",page:"main"}},
-            actions: {show:{label:"Show",page:"main"}, open:{label:"Open",opens:"help"}},
+            settings: {
+                enabled:{type:"boolean",default:true,description:"Enabled",page:"main"},
+                limit:{type:"number",default:2,min:0,max:10,description:"Limit",page:"main"}
+            },
+            actions: {show:{label:"Show",page:"main"}, another:{label:"Another",page:"main"}, open:{label:"Open",opens:"help"}},
             ui: {pages:[
                 {id:"main",title:"Main",nodes:[{type:"card",title:"Actions",nodes:[
-                    {type:"setting",key:"enabled"}, {type:"button",key:"show"}
+                    {type:"list",items:["One","Two"]},
+                    {type:"key-value",rows:[{key:"Source",value:"Local"}]},
+                    {type:"notice",text:"Ready",style:"success"},
+                    {type:"setting",key:"enabled"}, {type:"stepper",key:"limit",step:2},
+                    {type:"button-group",label:"Actions",keys:["show","another"]}
                 ]}]},
                 {id:"help",title:"Help",nodes:[{type:"text",text:"Read this"}]}
             ]},
@@ -35,8 +42,11 @@ fn validates_layout_before_starting_and_stops_actions() {
 
     for bad in [
         source.replace(r#"type:"text",text:"Read this""#, r#"type:"image",url:"https://bad.test""#),
-        source.replace(r#"key:"show""#, r#"key:"open""#),
+        source.replace(r#"keys:["show","another"]"#, r#"keys:["show","open"]"#),
         source.replace(r#"key:"enabled""#, r#"key:"foreign""#),
+        source.replace(r#"items:["One","Two"]"#, r#"items:Array(17).fill("a")"#),
+        source.replace(r#"style:"success""#, r#"style:"css""#),
+        source.replace(r#"step:2"#, r#"step:0"#),
     ] {
         assert!(engine.load("invalid", &bad).is_err());
         assert_eq!(host.toasts().len(), 1);

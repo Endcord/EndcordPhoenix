@@ -472,6 +472,16 @@ impl Ui<'_> {
                     self.push(&mut column, field);
                     Some(self.finish(&mut column))
                 }
+                Item::KeyValue { key, value } => {
+                    let mut row = self.row(16.0, true);
+                    let key = self.text(TEXT_LABEL, key, Tone::Plain);
+                    let key = self.shared(key);
+                    self.push(&mut row, key);
+                    let value = self.text(TEXT_SMALL, value, Tone::Muted);
+                    let value = self.shared(value);
+                    self.push(&mut row, value);
+                    Some(self.finish(&mut row))
+                }
                 Item::Static { line, strong } => {
                     let mut column = self.column(2.0);
                     for text in line.text.split('\n') {
