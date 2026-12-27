@@ -10,7 +10,7 @@ or with other Phoenix projects.
 |---|---|---|
 | `runtime` | QuickJS plugin engine, a runtime per plugin with its own limits and permissions, and the `endcord` API. Talks to the client only through the `Host` trait | no |
 | `sigscan` | Finds code in a client build (PE or ELF, x86-64 in release) by strings, call shape and panic paths, never by fixed offsets. A one-pass `XrefIndex`, locators as a JSON manifest, and a `report` tool that checks a build | no |
-| `hook` | Inline hooks for x86-64 on Windows and Linux. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. The planners are pure and tested anywhere | no |
+| `hook` | Inline and call-site hooks for x86-64 on Windows and Linux. Moves a function's first whole instructions to a trampoline, with relative branches and PC-relative operands fixed up, and writes a jump to the detour. A call-site hook routes one direct or rip-relative call through a near stub without changing its arguments or return address. The planners are pure and tested anywhere | no |
 | `common` | What the loader and the launcher share through files: paths, the config, the status report, the built-in plugins, updates, and the content of Endcord's pages (`page`) | no |
 | `loader` | `endcord.dll` or `libendcord.so`, loaded into Discord. Finds the manifest's main functions in the live image, hooks what it finds (and stays out only if nothing can be hooked), runs `EngineThread` with a Phoenix `Host`, and draws Endcord's settings pages inside Discord's own settings | yes |
 | `launcher` | Installs a newer release if there is one, installs the app (desktop entry on Linux, Start menu shortcut and Apps & Features entry on Windows), starts Discord with the loader (suspended injection on Windows, `LD_PRELOAD` on Linux), and ships the `endcord-launch` CLI | barely |
@@ -85,11 +85,12 @@ section back before Discord's load path runs.
   settings show.
 - Errors stay with their plugin. A hook that throws is logged under the plugin's id, and the rest keep running.
 - Stopping a plugin removes everything it registered through its `ctx`.
-- Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text. Plugin-facing payloads are sanitized separately from the native Discord data; private native fields are not rewritten. `state` reads compact metadata projected from supported gateway events before plugin interception; bounded tables live in memory and reset on READY.
+- Gateway payloads, requests, settings and storage cross between Rust and JS as JSON text. Plugin-facing payloads are sanitized separately from the native Discord data; private native fields are not rewritten. `state` reads compact metadata, including guild member and role records, projected from supported gateway events before plugin interception; bounded tables live in memory and reset on READY.
 - Third-party `networkHosts` are reviewed with permissions and exact source hash. The transport checks the active grant before resolution, transmission and response delivery.
 - Endcord's own updates come as separate files checked against the release's `SHA256SUMS` and for being whole x86-64
-  binaries of the right kind, over WinHTTP on Windows and curl elsewhere. With the release keys pinned, `SHA256SUMS` itself must carry a signature
-  made off GitHub ([RELEASING.md](RELEASING.md)). Nothing downloaded is ever run as a program.
+  binaries of the right kind, over WinHTTP on Windows and curl elsewhere. `SHA256SUMS` itself must carry a signature made
+  off GitHub under the release keys built into `crates/common/src/update.rs` ([RELEASING.md](RELEASING.md)). Nothing
+  downloaded is ever run as a program.
 - Client binaries come only from Discord's own servers. There are no reuploads and no offsets in the repo: `sigscan`
   locators run against each build, so CI can check every new one.
 - A locator finds exactly one function or it fails. Locators are data in a JSON manifest, not code. Several matches is a

@@ -27,7 +27,7 @@ time, and Endcord keeps running on the web client.
 |---|---|
 | `crates/runtime` | The plugin engine: a QuickJS runtime per plugin with its own time and memory limits, the permissions it declares, the `endcord` API, and `StandIn`, a fake client for tests |
 | `crates/sigscan` | Finds code in a client build (PE, ELF or Mach-O; x86-64 or ARM64) by the strings it uses and the calls it makes, never by fixed offsets. `cargo run --release --example anchors -- <exe> <text>...` reports what a locator would match |
-| `crates/hook` | Inline hooks for x86-64 on Windows and Linux. A function's first instructions move to a trampoline and a jump to the detour takes their place |
+| `crates/hook` | Inline and call-site hooks for x86-64 on Windows and Linux. A function's first instructions move to a trampoline and a jump to the detour takes their place; a call-site hook routes one call through a near stub |
 | `crates/loader` | `endcord.dll`, loaded into Discord. Finds its code, hooks the gateway, runs the engine and draws Endcord's settings pages |
 | `crates/launcher` | Installs updates, then starts Discord with the loader. `endcord-launch` is the CLI |
 | `crates/common` | What the loader and the launcher share: config, status, updates, the built-in plugins, and the content of Endcord's pages |

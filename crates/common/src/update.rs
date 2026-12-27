@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::{Config, Paths, pe, sha256, write_atomic};
 
 /// `owner/name` on GitHub, matching the workspace manifest
-pub const DEFAULT_REPOSITORY: &str = "Endcord/Endcord";
-/// Names from before the move. A config still naming one gets the default.
-const OLD_REPOSITORIES: &[&str] = &["Endcord/EndcordNative", "Endcord/EndcordPhoenix", "rootpoii/EndcordPhoenix", "rootpoii/Endcord"];
+pub const DEFAULT_REPOSITORY: &str = "rootpoii/EndcordPhoenix";
+/// Names from before the move or unrelated Endcord repositories. A config still naming one gets the default.
+const OLD_REPOSITORIES: &[&str] = &["Endcord/Endcord", "Endcord/EndcordNative", "Endcord/EndcordPhoenix", "rootpoii/Endcord"];
 
 /// `owner/name`, each part letters, digits, dots, dashes or underscores
 pub fn valid_repository(repository: &str) -> bool {
@@ -844,8 +844,9 @@ mod tests {
         assert_eq!(repository(&config), "me/fork");
         config.update_repository = Some("not valid".into());
         assert_eq!(repository(&config), DEFAULT_REPOSITORY);
-        for old in OLD_REPOSITORIES {
-            config.update_repository = Some((*old).into());
+        assert_eq!(DEFAULT_REPOSITORY, "rootpoii/EndcordPhoenix");
+        for old in ["Endcord/Endcord", "rootpoii/EndcordPhoenix", "rootpoii/Endcord", "Endcord/EndcordPhoenix"] {
+            config.update_repository = Some(old.into());
             assert_eq!(repository(&config), DEFAULT_REPOSITORY, "{old} means the default");
         }
     }

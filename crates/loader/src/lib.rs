@@ -2,7 +2,8 @@
 //! It hooks what it finds and starts the plugin engine. What a build moved is left out and named in `status.json`; if
 //! nothing at all can be hooked, it stays out and Discord starts unmodified. Every entry point is wrapped so a failure
 //! leaves Discord alone.
-//! On Linux and macOS it is preloaded instead, and only reports and runs plugins: see `unix.rs`.
+//! On Linux it is preloaded, resolves and hooks the Linux sites, and runs plugins: see `unix.rs`. macOS builds are not
+//! release targets.
 
 mod api;
 pub mod check;
