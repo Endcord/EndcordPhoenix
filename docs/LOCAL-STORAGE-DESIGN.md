@@ -35,3 +35,20 @@ A single encrypted file API must replace all settings and storage readers and wr
 The OS providers and migration still need native Windows and Linux integration tests before this can be enabled.
 No encrypted file format or plaintext key fallback is shipped. Session-only plugin storage is a separate option
 for limiting new disk writes; saved settings and existing storage files remain unencrypted.
+
+## Experimental core
+
+The off-by-default `endcord-common/protected-data-experiment` feature contains an isolated prototype. It uses
+XChaCha20-Poly1305 with random per-file nonces, a random installation key, and authenticated installation/area/ID
+binding. The key providers wrap a key with user-scope DPAPI on Windows or call the fixed system libsecret
+`secret-tool` executable on Linux, passing the secret by stdin rather than arguments. A successful native key
+lookup is cached in zeroizing process memory until replacement or exit; a failed lookup has a cooldown.
+The executable is not called in tests.
+
+Synthetic provider tests exercise authenticated envelopes, an interrupted mixed plaintext/ciphertext migration,
+missing keys, lost markers, tampered files and exclusive locking. If both key metadata files are lost, a bounded
+scan of known settings and storage entries rejects remaining ciphertext before any plaintext write. The prototype is not wired to existing
+readers, writers, cleanup or any CLI command. Do not enable it against existing installations: native keyring
+behavior, all concurrent access paths, backup transactions, migration interruption and locked purge semantics
+must be tested together first. Old unknown backups are outside the prototype's known-file migration. No actual
+user keyring or settings files have been inspected.

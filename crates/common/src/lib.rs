@@ -34,6 +34,8 @@ pub mod pe;
 pub mod plugin_catalog;
 pub mod plugin_ui;
 pub mod privacy_data;
+#[cfg(feature = "protected-data-experiment")]
+pub mod protected_data;
 pub mod sha256;
 pub mod snapshot;
 pub mod tab;
