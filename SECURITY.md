@@ -26,7 +26,11 @@ Endcord runs inside Discord and can see what Discord sends and what you type bef
 - The network client restricts destinations, headers and redirects. Third-party exact host grants are tied to the source
   hash, reviewed permissions and the live activation; revoking a grant invalidates pending requests. On Linux the authorization secret does not go in
   a temporary curl configuration file or command-line argument. Offline mode prevents new Endcord requests.
-- Data files use owner-only permissions on Unix; this is not encryption at rest. Logs and diagnostics omit plugin text.
+- Data files use owner-only permissions on Unix; this is not encryption at rest. Windows custom folders get a
+  conservative read-only ACL warning, not an ACL change or security guarantee. Native key-provider experiments are
+  not wired into the production storage path. Logs and diagnostics omit plugin text.
+- Media caches reject malformed, oversized or linked files. Sound and sprite bytes are structurally verified before use,
+  not claimed to have a content-hash pin.
   The Privacy section's network activity list is memory-only and records hosts and counts, never URLs or content.
 - Updates are checked against signed `SHA256SUMS` and binary headers. The release signing keys are not in the repository;
   see `docs/RELEASING.md`.
