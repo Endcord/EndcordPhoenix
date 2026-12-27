@@ -970,6 +970,17 @@ const EDIT_BUILDS: &[EditBuild] = &[
     EditBuild { function: 0x5fed420, len: 0x28e6, hash: 0xddd5fa62eaee8fa9, call: 0x5fee72a, call_len: 5, target: 0x10c372cc, slot: 0, content: 0x418 },
     // Windows Canary 2.0.102221
     EditBuild { function: 0x575addb, len: 0x29ff, hash: 0x61037adf5bf4ecd5, call: 0x575c11d, call_len: 5, target: 0x11a02ef8, slot: 0, content: 0x440 },
+    // Linux Stable 2.0.102204 and PTB 2.0.102199
+    EditBuild {
+        function: 0xe86d4ff,
+        len: 0x277a,
+        hash: 0x70c7ab037b4761de,
+        call: 0xe86e3c7,
+        call_len: 6,
+        target: 0x13654379,
+        slot: 0x1b585240,
+        content: 0x418,
+    },
     // Linux Canary 2.0.102221
     EditBuild {
         function: 0xe7972a5,
