@@ -276,7 +276,7 @@ export interface Media {
     encodeGif(image: RgbaImage): Uint8Array;
     /** Returns a copy with the given rectangle painted in RGBA. */
     fillRect(image: RgbaImage, x: number, y: number, width: number, height: number, color: Uint8Array): RgbaImage;
-    /** Printable ASCII, up to 64 characters, bitmap scale 1–8; returns a copy. */
+    /** Printable ASCII, up to 64 characters, bitmap scale 1 to 8; returns a copy. */
     drawText(image: RgbaImage, x: number, y: number, text: string, scale: number, color: Uint8Array): RgbaImage;
 }
 export interface RgbaImage {

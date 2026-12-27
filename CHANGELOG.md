@@ -1,22 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- API version 2 separates gateway observation, gateway interception and UI actions. All shipped plugins declare their
-  capabilities; reviewed version 1 plugins remain compatible.
-- Plugin-owned settings support validated declarative pages, cards, text, notices, badges and existing bound controls.
-  No new Discord chat/profile/menu hooks are installed.
-- Extend in-memory media with static JPEG/WebP/GIF decoding, GIF encoding and bounded rectangle/ASCII bitmap drawing.
-  Animation, remote media input and native sound packs are not supported.
-- Add 17 local plugins for observed state search, message links and session bookmarks, Unicode/URL/JSON/CSV tools,
-  color contrast and image inspection. The catalog now has 93 built-ins.
-- Opt-in session-only plugin storage and log age retention. Previous disk storage stays untouched in session-only mode.
-  Local encryption and custom Windows data-folder ACL validation remain unshipped.
-- Measure candidate history/cache, context menu, composer and theme paths on six x64 binaries. No new native ABI
-  was verified, so those surfaces remain disabled.
-- Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and preview
-  recorded approval differences without opening Discord, fetching or installing code.
-
 ## 0.1.0 - 2026-12-27
 
 ### Platforms
@@ -48,11 +31,18 @@
 - Permissioned `ctx.state` for observed guild, channel, user, relationship, presence and voice metadata, now with guild
   member and role metadata plus richer channel/guild layout fields. Channel Details shows slowmode and voice limits.
 - `ui.contextMenu` adds scoped message-menu items and reports unavailable surfaces. Channel Details uses the new state API.
-- Plugin settings tabs, grouped draft controls, multiline fields and password masking.
+- Plugin settings tabs, grouped draft controls, multiline fields and password masking. Validated declarative plugin
+  pages add cards, tabs, headings, text, notices, badges and settings-bound controls.
+- API version 2 separates gateway observation, gateway interception and UI actions. All shipped plugins declare their
+  capabilities; reviewed version 1 plugins remain compatible.
 - Third-party `networkHosts` grants tied to reviewed source, permissions and active runtime. Exact public HTTPS destinations only.
-- Bounded in-memory PNG decode/encode, with no disk or network access.
+- Bounded in-memory PNG, static JPEG, WebP and GIF decoding, PNG and GIF encoding, and rectangle/ASCII bitmap drawing.
+  Animation, remote media input and native sound packs are not supported.
 - Local portable preference export, preview and confirmed import with an undo file.
-- TypeScript SDK with strict checks, typed state and UI settings, and bundled plugin smoke tests in QuickJS.
+- TypeScript SDK with strict checks, typed state, UI settings, declarative pages and media operations, and bundled plugin
+  smoke tests in QuickJS.
+- Measured candidate history/cache, context menu, composer and theme paths on six x64 binaries. No new native ABI was
+  verified, so those surfaces remain disabled.
 
 ### Security and privacy hardening
 
@@ -75,12 +65,18 @@
   can still notify without saving messages. Local encryption remains a separate proposal.
 - Rename the legacy EncryptedMessage display to Legacy Message Obfuscation and make its lack of confidentiality explicit.
   Mark Title and oneko unavailable on Linux until their native implementation exists.
+- Opt-in session-only plugin storage and log age retention. Previous disk storage stays untouched in session-only mode.
+  Local encryption and custom Windows data-folder ACL validation remain unshipped.
+- Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and preview
+  recorded approval differences without opening Discord, fetching or installing code.
 - Validated with synthetic tests and Linux/Windows builds; live Windows Stable/PTB validation is still required before
   publishing. GET message history and arbitrary HTTP routes are not intercepted.
 
 ### Plugins and settings
 
 - Added WordCount, UnitConverter, DecodeBase64 and ServerInfo, bringing the built-in catalog to 76.
+- Added 17 local plugins for observed state search, message links and session bookmarks, Unicode/URL/JSON/CSV tools,
+  color contrast and image inspection, bringing the catalog to 93 built-ins.
 - GlobalBadges retains the previous list when refresh fails, coalesces overlapping requests and retries failed
   refreshes with increasing delays.
 - CustomProfile reads the whole #profiles channel as the signed-in user instead of only live messages and a mirror,

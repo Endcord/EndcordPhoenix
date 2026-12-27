@@ -51,11 +51,11 @@ This is a repeatable synthetic load test, not the time Discord spends starting o
 
 Time per plugin was about 6.6 ms and 6.5 ms respectively. The Stable Linux full static checker took 11.41 s
 before the changes and 11.30 s on the API v2 candidate; these are single runs, not a statistically significant
-speedup. The six candidate full scans took 10.87–14.67 s each (about 653–874 MiB peak RSS).
+speedup. The six candidate full scans took 10.87 to 14.67 s each (about 653 to 874 MiB peak RSS).
 A synthetic 512×512 GIF encode/decode took 2.18/1.31 ms in release mode. Full client startup and actual
 Discord memory/render latency still need isolated live measurements.
 
-The release workspace suite passed 436 tests with no failures (11 ignored by default). Both SDK bundle tests
+The release workspace suite passed 437 tests with no failures (11 ignored by default). Both SDK bundle tests
 were then run explicitly, and the five Node SDK, six pin and four mirror tests passed. Linux and Windows x64
 Clippy passed with warnings denied. The unknown ELF test returned exit 1 with all 17 native checks refused.
 

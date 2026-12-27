@@ -113,7 +113,7 @@ counts distinct functions with known bounds, overlapping labels and decoded call
 from the file, not live memory. Indirect dispatch, inlining and source-free functions can still hide edges.
 
 On the six versions above, Stable/PTB each have 69 Linux or 74 Windows message-operation functions. Canary has 76 or 78,
-respectively. The route group has no candidates on Stable/PTB and two on either Canary (roughly 0.9–1 KiB each). The
+respectively. The route group has no candidates on Stable/PTB and two on either Canary (roughly 0.9 to 1 KiB each). The
 pagination literals `before`, `after` and `around` converge on the same large Stable/PTB function (47,904 bytes on Linux,
 50,907 on Windows). Disassembly also labels it with unrelated client operations such as game art, invites and activity
 frames. On Canary the three literals instead share a caller of a mixed message/invite/outbox function. No decoded call
@@ -147,7 +147,7 @@ These are candidates with known bounds, not proven builders. No decoded link to 
 owned menu or typed target argument for any new surface. The role and attachment groups sometimes have one function,
 but their size alone cannot determine what they return. The composer, focus, selection and draft groups did not expose a
 verified selected-channel or reply-target accessor. Reading a last observed message or typing event does not establish
-focus. In Windows builds several composer, icon, activity and message-menu functions call the same 366–367-byte theme
+focus. In Windows builds several composer, icon, activity and message-menu functions call the same 366 to 367 byte theme
 function. It is the existing `theme_of` used by native settings to *read* an icon colour, not a new palette setter. No
 font replacement, stable token layout or reversible palette mutation was measured. On Linux these cross-calls are not
 established by this probe. Leave all new surfaces unavailable until the missing ownership and layout witnesses exist.

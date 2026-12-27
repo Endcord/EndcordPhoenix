@@ -63,7 +63,7 @@ export default definePlugin({
                 const page = input ? Number(/^page ([1-9]\d*)$/.exec(input)?.[1]) : 1;
                 const pages = Math.max(1, Math.ceil(entries.length / 6));
                 if (!Number.isInteger(page) || page < 1 || page > pages) {
-                    ctx.ui.toast(`Use /bookmarks page 1–${pages}, copy N, remove N or clear.`);
+                    ctx.ui.toast(`Use /bookmarks page 1 to ${pages}, copy N, remove N or clear.`);
                     return "";
                 }
                 const lines = entries.reverse().slice((page - 1) * 6, page * 6).map(([, bookmark]) => {

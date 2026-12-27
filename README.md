@@ -41,6 +41,7 @@ Docs:
 - [PLATFORMS.md](docs/PLATFORMS.md): what works on Windows and Linux, and what is set aside
 - [PLUGINS.md](docs/PLUGINS.md): every built-in plugin and how it differs from Endcord's
 - [PLUGIN-SDK.md](docs/PLUGIN-SDK.md): write and bundle TypeScript plugins
+- [PLUGIN-UI.md](docs/PLUGIN-UI.md): declarative plugin settings pages
 - [SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md): how the pages are drawn inside Discord, and a live-test checklist
 - [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
 - [ROADMAP.md](docs/ROADMAP.md): what the client turned out to be, and what comes next
