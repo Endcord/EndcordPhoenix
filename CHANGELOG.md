@@ -17,8 +17,9 @@
 - Windows Phoenix 2.0 has its own measured page tables, layout constants and Canary overrides; the base checker reports
   all 16 checks passing on Stable, PTB and Canary, and `--full` adds the Message Logger menu, local update receivers and
   deleted colour checks. Linux Canary 102221 adds its relocated message menu layout and deleted colour builder.
-- `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
-  workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
+- `endcord-check --full` passed all 17 shipped checks on the six local x64 Stable/PTB/Canary executables. Linux Stable
+  2.0.102204 and PTB 2.0.102199 package hashes also match their manifests. These are static checks, not live client tests.
+  Compatibility CI pins all six channels/platforms and checks their package hashes.
 
 ### Plugin platform
 
@@ -33,7 +34,7 @@
 - Third-party `networkHosts` grants tied to reviewed source, permissions and active runtime. Exact public HTTPS destinations only.
 - Bounded in-memory PNG decode/encode, with no disk or network access.
 - Local portable preference export, preview and confirmed import with an undo file.
-- TypeScript SDK with strict checks and bundled plugin smoke test in QuickJS. Compatibility CI pins six official x64 builds.
+- TypeScript SDK with strict checks, typed state and UI settings, and bundled plugin smoke tests in QuickJS.
 
 ### Security and privacy hardening
 
@@ -48,13 +49,21 @@
 - The Privacy section shows session-only plugin network activity: each plugin and host with allowed and blocked counts
   and bytes, held in memory only and clearable from the page. URLs, queries and content are never recorded.
 - Protect Unix data and log files, omit plugin-supplied log text and raw diagnostics, and write cached pet images atomically.
-  New snapshots contain only plugin switches. Add confirmed cleanup on restart and optional Message Logger retention.
+  Catalog evaluation cannot read live account data or saved plugin storage. Session lookup is bounded and cools down
+  after failures.
+- New snapshots contain only plugin switches. The Privacy section shows per-plugin storage size and last write time, and
+  offers confirmed cleanup of individual storage files, logs and old installer backup folders on restart. Diagnostics
+  can be reviewed before copying. Message Logger supports optional expiry; KeywordNotify defaults to seven days and
+  can still notify without saving messages. Local encryption remains a separate proposal.
 - Rename the legacy EncryptedMessage display to Legacy Message Obfuscation and make its lack of confidentiality explicit.
   Mark Title and oneko unavailable on Linux until their native implementation exists.
 - Validated with synthetic tests and Linux/Windows builds; live Windows Stable/PTB validation is still required before
   publishing. GET message history and arbitrary HTTP routes are not intercepted.
 
 ### Plugins and settings
+
+- Added WordCount, UnitConverter, DecodeBase64 and ServerInfo, bringing the built-in catalog to 76.
+- GlobalBadges retains the previous list when refresh fails, coalesces overlapping requests and retries with backoff.
 
 - CustomProfile reads the whole #profiles channel as the signed-in user instead of only live messages and a mirror,
   pages through every message, applies thousands of profiles in batches, and has a "Refresh shared profiles" action.
