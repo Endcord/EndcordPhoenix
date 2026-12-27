@@ -25,6 +25,32 @@ fn calls(body: &[u8], address: u64, resolve_slot: impl Fn(u64) -> Option<u64>) -
     targets
 }
 
+fn exact_function(image: &Image<'_>, rva: u32) -> Option<Function> {
+    image.function_containing(rva).filter(|function| function.begin == rva && !function.guessed)
+}
+
+fn decoded_callees(image: &Image<'_>, function: Function) -> Vec<Function> {
+    let Some(body) = image.read(function.begin, (function.end - function.begin) as usize) else { return Vec::new() };
+    let got = |address: u64| {
+        if image.format() != Format::Elf {
+            return None;
+        }
+        let slot = address.checked_sub(image.image_base).and_then(|offset| u32::try_from(offset).ok())?;
+        image.pointer(slot).filter(|target| *target != 0)
+    };
+    calls(body, image.image_base + u64::from(function.begin), got)
+        .into_iter()
+        .filter_map(|target| target.checked_sub(image.image_base).and_then(|offset| u32::try_from(offset).ok()))
+        .filter_map(|rva| exact_function(image, image.through_thunks(rva)))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn parse_rva(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.strip_prefix("0x").unwrap_or(text), 16).ok()
+}
+
 fn inspect(path: &str, specs: &[(String, String)]) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let image = Image::parse(&bytes, Layout::File).map_err(|error| error.to_string())?;
@@ -37,8 +63,26 @@ fn inspect(path: &str, specs: &[(String, String)]) -> Result<(), String> {
     let mut functions = BTreeMap::<u32, Function>::new();
     println!("{path}");
     for (name, spec) in specs {
-        let candidates =
-            if let Some(text) = spec.strip_prefix("str:") { index.functions_using_str(&image, text) } else { index.functions_in_file(&image, &table, spec) };
+        let candidates = if let Some(text) = spec.strip_prefix("str:") {
+            index.functions_using_str(&image, text)
+        } else if let Some(text) = spec.strip_prefix("rva:") {
+            let start = parse_rva(text).ok_or("invalid function RVA")?;
+            exact_function(&image, start).into_iter().collect()
+        } else if let Some(text) = spec.strip_prefix("callees:") {
+            let start = parse_rva(text).ok_or("invalid function RVA")?;
+            let function = exact_function(&image, start).ok_or("callee probe needs a function with known bounds")?;
+            decoded_callees(&image, function)
+        } else if let Some(text) = spec.strip_prefix("callers:") {
+            let start = parse_rva(text).ok_or("invalid function RVA")?;
+            exact_function(&image, start).ok_or("caller probe needs a function with known bounds")?;
+            index
+                .callers_of(&image, start)
+                .into_iter()
+                .filter(|function| !function.guessed && decoded_callees(&image, *function).iter().any(|target| target.begin == start))
+                .collect()
+        } else {
+            index.functions_in_file(&image, &table, spec)
+        };
         let known: Vec<_> = candidates.iter().copied().filter(|function| !function.guessed).collect();
         let smallest = known.iter().map(|f| f.end - f.begin).min().unwrap_or_default();
         let largest = known.iter().map(|f| f.end - f.begin).max().unwrap_or_default();
@@ -63,17 +107,8 @@ fn inspect(path: &str, specs: &[(String, String)]) -> Result<(), String> {
 
     let mut edges = BTreeMap::<(&str, &str), BTreeSet<(u32, u32)>>::new();
     for function in functions.values() {
-        let Some(body) = image.read(function.begin, (function.end - function.begin) as usize) else { continue };
-        let got = |address: u64| {
-            if image.format() != Format::Elf {
-                return None;
-            }
-            let slot = address.checked_sub(image.image_base).and_then(|offset| u32::try_from(offset).ok())?;
-            image.pointer(slot).filter(|target| *target != 0)
-        };
-        for target in calls(body, image.image_base + u64::from(function.begin), got) {
-            let Some(rva) = target.checked_sub(image.image_base).and_then(|offset| u32::try_from(offset).ok()) else { continue };
-            let target = image.through_thunks(rva);
+        for callee in decoded_callees(&image, *function) {
+            let target = callee.begin;
             let Some(destinations) = memberships.get(&target) else { continue };
             for &from in &memberships[&function.begin] {
                 for &to in destinations {
@@ -108,7 +143,7 @@ fn main() {
     let path = args.next();
     let specs: Option<Vec<_>> = args.map(|arg| arg.split_once('=').map(|(name, spec)| (name.to_owned(), spec.to_owned()))).collect();
     let (Some(path), Some(specs)) = (path, specs) else {
-        eprintln!("usage: native_witnesses <exe> name=<source suffix or str:literal> ...");
+        eprintln!("usage: native_witnesses <exe> name=<source suffix, str:literal, rva:hex, callees:hex, or callers:hex> ...");
         std::process::exit(2);
     };
     let unique: BTreeSet<_> = specs.iter().map(|(name, _)| name).collect();

@@ -151,3 +151,53 @@ focus. In Windows builds several composer, icon, activity and message-menu funct
 function. It is the existing `theme_of` used by native settings to *read* an icon colour, not a new palette setter. No
 font replacement, stable token layout or reversible palette mutation was measured. On Linux these cross-calls are not
 established by this probe. Leave all new surfaces unavailable until the missing ownership and layout witnesses exist.
+
+### Ownership and argument follow-up
+
+The next pass disassembled the same six executables. `native_witnesses` accepts `rva:`, `callees:` and `callers:` groups
+for a known function start. `callers:` checks candidates from the call index against decoded instructions. It cannot
+recover arbitrary indirect calls. These probes are diagnostic only; the reported addresses are not new hook sites.
+
+**HTTP and message cache.** Both Canary route candidates begin by branching on a byte at offset `0x370` of their second
+argument, construct a route from two words after the first field and write the literal `flags` into a five-byte buffer.
+They initialize an owned future state, then call a poll adapter with an inner pointer/vtable and branch on a pending
+sentinel before dropping the temporary state. This is not a buffer/length JSON response parser. The earlier pagination
+anchor is in a broad dispatcher, not this route body. The Stable/PTB cache group additionally contains a VecDeque source
+witness; Canary's two state-domain functions call container helpers (the Windows second function calls a BTreeMap
+routine). Neither establishes a GET-list response origin, a selected channel or the lifetime of an owned result. The
+fetched-history/HTTP response hook remains off.
+
+**Composer, draft, focus and selected channel.** All six short conversation-focus candidates have the same recognizable
+shape: copy five words from the second argument, atomically retain a shared object, form a stack state and call an
+adapter with that state. Its byte discriminator moved from `0x418` to `0x420` in Canary on both platforms. No decoded
+caller to this short adapter was recovered on any of the six images; the larger function in the same file also carries
+conversation, discovery and Tokio watch paths. Neither proves which word is the selected channel, whether the UI is
+foreground, or when the asynchronous state is committed. Draft candidates also carry client/cache-lock and i18n or
+soundboard paths. Their presence does not identify a safe unsent-text read. Stable/PTB lack the reply-bar source group
+found in Canary. No draft/composer/reply/selected-channel API was enabled.
+
+**Menus and native UI.** The already-verified message menu body calls 106 distinct known-bound functions on Linux
+Stable/PTB, 102 on Linux Canary, 87 on Windows Stable/PTB and 84 on Windows Canary. Counting how many of those targets
+are also called from other candidate source groups gives:
+
+| Group | Linux Stable/PTB | Linux Canary | Windows Stable/PTB | Windows Canary |
+|---|---:|---:|---:|---:|
+| User menu | 12 | 13 | 9 | 11 |
+| Channel menu | 13 | 14 | 13 | 14 |
+| Guild menu | 11 | 11 | 11 | 11 |
+| Attach menu | 13 | 14 | 7 | 8 |
+| Activity | 17 | 17 | 15 | 15 |
+| Picker options | 9 | 9 | 2 | 2 |
+| Profile roles | 2 | 2 | 2 | 2 |
+| Composer buttons | 2 | 2 | 2 | 2 |
+| Profile overflow | 3 | 3 | 3 | 3 |
+
+These are shared callees, not equivalent builder signatures. On the four images with recorded exact helper addresses
+(Linux Canary and three Windows channels), the attachment candidate actually calls both the message menu's existing
+ID builder and growth helper; user/channel candidates call the growth helper but not that ID builder. The Stable/PTB
+Linux probe compared the relocated message builder's complete callee set, not guessed helper addresses. The attachment
+function also carries GPUI `entity_map.rs`; Canary has a second candidate referencing `pane_context_menu.rs` and
+`app.rs`. The singleton role function shares `guild_role_connections.rs` (and Canary `guild_admin.rs`). Growth and
+ID helpers demonstrate shared internals, but are not proof that the outer function returns an owned menu Vec, uses
+MessageContextMenuInput, or captures a stable typed target. No user/channel/guild/role/attachment/activity/picker
+registration, chat button or profile/member render hook was added without those argument and ownership witnesses.
