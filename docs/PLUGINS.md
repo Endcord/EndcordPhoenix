@@ -1,6 +1,6 @@
 # Plugins
 
-The 103 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
+The 113 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
 
@@ -33,6 +33,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | DecodeBase64 | `decode-base64` | /decodebase64 copies valid UTF-8 text from base64 without posting it | Commands, Utility | clipboard, ui-actions |
 | DM Directory | `dm-directory` | List locally observed direct and group message channel IDs | Commands, Utility, new | state, ui-actions |
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
+| EncodeBase64 | `encode-base64` | Copies a UTF-8 string as base64 | Commands, Utility, new | clipboard, ui-actions |
 | FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway-write, ui-actions |
 | FakeNitro | `fake-nitro` | Send any emoji or sticker as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway-read, gateway-write, requests, users, ui-actions |
 | FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard, ui-actions |
@@ -40,16 +41,23 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Friend Status | `friend-status` | /friendstatus shows the latest observed friend presence by user ID, without tracking history | Friends, Commands, Utility, new | state, ui-actions |
 | GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance | requests, net, users, ui-actions |
 | GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility | ui-actions |
+| HexCodec | `hex-codec` | Encodes UTF-8 to hexadecimal and decodes hexadecimal back to text | Commands, Utility, new | clipboard, ui-actions |
 | Hide Endcord | `hide-endcord` | Press F8 to hide or bring back Endcord's settings and buttons. Plugins keep working, and badges stay. | popular | none |
 | HopOn | `hop-on` | Opens a link, Fortnite by default, when a message in your channel matches a regex | Fun | gateway-read, open |
 | ID Translater | `id-translater` | Turns Discord IDs in messages into clickable mentions | Chat, Utility | gateway-read, gateway-write |
 | iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat | gateway-write |
 | ImageProbe | `image-probe` | Inspects a small pasted base64 PNG, JPEG, WebP or GIF with the in-memory media decoders | Commands, Utility, new | ui-actions |
 | JSONFormat | `json-format` | Formats or minifies pasted JSON without changing its number or string literals | Commands, Utility, new | clipboard, ui-actions |
+| JSONKeys | `json-keys` | Copies the top-level keys of a JSON object as a JSON array | Commands, Utility, new | clipboard, ui-actions |
 | KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat | gateway-read, clipboard, ui-actions |
 | LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k | Commands, Fun | ui-actions |
 | Legacy Message Obfuscation | `encrypted-message` | Obscures messages for legacy compatibility; provides no encryption or confidentiality | Chat | gateway-write, requests, ui-actions |
+| LineDedupe | `line-dedupe` | Removes duplicate lines while retaining the first occurrence and original order | Commands, Utility, new | clipboard, ui-actions |
+| LineDiff | `line-diff` | Compares two text blocks separated by a line containing === and copies a line-by-line diff | Commands, Utility, new | clipboard, ui-actions |
+| LineNumber | `line-number` | Adds aligned line numbers to pasted text for easier reference | Commands, Utility, new | clipboard, ui-actions |
+| LineSort | `line-sort` | Sorts pasted lines by code unit, keeping duplicates and original spelling | Commands, Utility, new | clipboard, ui-actions |
 | MarkdownEscape | `markdown-escape` | Copies text with Markdown formatting punctuation escaped, without sending it | Commands, Utility, new | clipboard, ui-actions |
+| MarkdownQuote | `markdown-quote` | Quotes or removes one level of Markdown blockquotes from pasted text | Commands, Utility, new | clipboard, ui-actions |
 | Member Finder | `member-finder` | Search observed members of your command's server and copy a mention by ID | Commands, Servers, Utility, new | state, clipboard, ui-actions |
 | Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility | gateway-read, gateway-write, ui-actions |
 | MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications | gateway-read, ui-actions |
@@ -68,6 +76,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Place Finder | `place-finder` | Find observed servers and channels by name or ID without opening them | Servers, Commands, Utility, new | state, ui-actions |
 | PolishWording | `polish-wording` | Fixes apostrophes, capitals and punctuation in messages you send | Chat | requests |
 | Presence Breakdown | `presence-breakdown` | Count observed presence statuses in this server | Commands, Utility, new | state, ui-actions |
+| QueryInspector | `query-inspector` | Decodes a URL query string into ordered name and value pairs, including repeated names | Commands, Utility, new | clipboard, ui-actions |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway-read, ui-actions |
 | RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests, ui-actions |
 | ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway-write |
@@ -102,6 +111,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | UnicodeInspect | `unicode-inspect` | Copies Unicode code points and encoding sizes, including invisible characters | Commands, Utility, new | clipboard, ui-actions |
 | Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility | gateway-write, requests |
 | UnitConverter | `unit-converter` | /convert 10 km to mi shows the conversion locally | Commands, Utility | ui-actions |
+| UnixTime | `unix-time` | Converts seconds or milliseconds since the Unix epoch to UTC and back | Commands, Utility, new | clipboard, ui-actions |
 | URLCodec | `url-codec` | Copies encoded or decoded URL components without opening a link or making a request | Commands, Utility, new | clipboard, ui-actions |
 | VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun | ui-actions |
 | Voice Overview | `voice-overview` | /voiceroster summarizes observed voice occupancy in the server where you type it | Commands, Voice, Utility, new | state, ui-actions |

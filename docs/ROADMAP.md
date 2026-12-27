@@ -6,7 +6,7 @@ Endcord Phoenix is not a port of Endcord, and the client forces that. Phoenix ha
 Endcord's 482 plugins, 267 (55%) rewrite Discord's JavaScript and 173 (36%) more look its internals up through webpack,
 so neither group has anything to attach to. 26 (5%) need only behaviour (gateway events, request rewriting, commands)
 and run on the engine as it stands. Everything else is re-implemented natively, feature by feature, or stays in
-[Endcord](https://endcord.com) on the web client, which keeps working as long as that client is JavaScript. The 103
+[Endcord](https://endcord.com) on the web client, which keeps working as long as that client is JavaScript. The 113
 built-ins are listed in [PLUGINS.md](PLUGINS.md).
 
 ## What the client is
