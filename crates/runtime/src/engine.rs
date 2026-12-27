@@ -818,9 +818,14 @@ impl Engine {
         let saved: serde_json::Value =
             self.host.read(id, Area::Settings).and_then(|json| serde_json::from_str(json.trim_start_matches('\u{feff}')).ok()).unwrap_or_default();
         let mut out = text;
-        for (key, setting) in schema.iter().filter(|(_, setting)| setting.get("secret") == Some(&serde_json::Value::Bool(true))) {
+        for (key, setting) in schema {
+            let password = setting.get("type").and_then(serde_json::Value::as_str) == Some("password");
+            let secret = password || setting.get("secret") == Some(&serde_json::Value::Bool(true));
+            if !secret {
+                continue;
+            }
             for value in [saved.get(key), setting.get("default")].into_iter().flatten().filter_map(serde_json::Value::as_str) {
-                if value.len() >= 4 {
+                if !value.is_empty() && (password || value.len() >= 4) {
                     out = out.replace(value, "••••••");
                 }
             }

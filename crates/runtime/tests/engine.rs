@@ -323,6 +323,14 @@ fn declarative_settings_pages_and_text_types_are_validated() {
     assert_eq!(stored["rules"], "one\ntwo\nthree");
     assert!(engine.load("bad-page", &source.replace("opens:\"advanced\"", "opens:\"updater\"")).is_err());
     assert!(engine.load("bad-type", &source.replace("default:\"test-password\"", "default:42")).is_err());
+    let failed = r#"export default definePlugin({ name:"Failure", description:"Failure", authors:[],
+        settings:{ password:{ type:"password", default:"private-password", description:"Password" } },
+        start(ctx) { throw new Error(`bad ${ctx.settings.password}`); }
+    });"#;
+    engine.load("failed", failed).unwrap();
+    let error = engine.start("failed").unwrap_err().to_string();
+    assert!(!error.contains("private-password"), "{error}");
+    assert!(host.logs().iter().all(|line| !line.message.contains("private-password")));
 }
 
 #[test]
