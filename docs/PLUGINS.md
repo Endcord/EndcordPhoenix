@@ -1,6 +1,6 @@
 # Plugins
 
-The 113 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
+The 123 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
 
@@ -23,7 +23,10 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | ui-actions |
 | ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway-write, requests, net |
 | Client-Side Block | `client-side-block` | Hides messages, replies and typing from chosen users without blocking them on Discord | Chat, Privacy, Utility | gateway-write |
+| ColorBlend | `color-blend` | Mix two opaque colors by a percentage in sRGB | Commands, Utility, new | clipboard, ui-actions |
 | ColorContrast | `color-contrast` | Checks the WCAG contrast ratio of two opaque hex colors locally | Commands, Utility, new | ui-actions |
+| ColorConvert | `color-convert` | Convert hex or RGB colors to hex, RGB and HSL | Commands, Utility, new | clipboard, ui-actions |
+| ColorSwatch | `color-swatch` | Generate a local PNG strip of up to eight opaque color swatches | Commands, Utility, new | clipboard, ui-actions |
 | ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | ui-actions |
 | Copy IDs | `copy-ids` | Adds Copy Message ID and Copy Channel ID to the message menu | Chat, Utility | clipboard, ui-actions |
 | Copy Message Link | `copy-message-link` | Copy a canonical Discord message link from its native message menu | Chat, Utility, new | state, clipboard, ui-actions |
@@ -46,7 +49,12 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | HopOn | `hop-on` | Opens a link, Fortnite by default, when a message in your channel matches a regex | Fun | gateway-read, open |
 | ID Translater | `id-translater` | Turns Discord IDs in messages into clickable mentions | Chat, Utility | gateway-read, gateway-write |
 | iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat | gateway-write |
+| ImageCrop | `image-crop` | Crop a rectangle from a pasted PNG | Commands, Utility, new | clipboard, ui-actions |
+| ImageFormat | `image-format` | Convert a small static image to PNG or GIF locally | Commands, Utility, new | clipboard, ui-actions |
+| ImagePalette | `image-palette` | Extract up to eight frequent nontransparent colors from a PNG | Commands, Utility, new | clipboard, ui-actions |
 | ImageProbe | `image-probe` | Inspects a small pasted base64 PNG, JPEG, WebP or GIF with the in-memory media decoders | Commands, Utility, new | ui-actions |
+| ImageResize | `image-resize` | Resize a pasted PNG using nearest-neighbor sampling | Commands, Utility, new | clipboard, ui-actions |
+| ImageTransform | `image-transform` | Mirror or rotate a pasted PNG without resampling | Commands, Utility, new | clipboard, ui-actions |
 | JSONFormat | `json-format` | Formats or minifies pasted JSON without changing its number or string literals | Commands, Utility, new | clipboard, ui-actions |
 | JSONKeys | `json-keys` | Copies the top-level keys of a JSON object as a JSON array | Commands, Utility, new | clipboard, ui-actions |
 | KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat | gateway-read, clipboard, ui-actions |
@@ -72,7 +80,9 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
 | oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | ui-actions |
 | OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway-read, gateway-write |
+| PaletteLibrary | `palette-library` | Save, preview and exchange named local color palettes without changing the client theme | Commands, Utility, new | clipboard, ui-actions |
 | PingNotifications | `ping-notifications` | Notifications for mentions, DMs and friends' messages | Chat, Friends, Notifications, Servers | gateway-read, ui-actions |
+| PixelSample | `pixel-sample` | Copy the RGBA hex color of a PNG pixel | Commands, Utility, new | clipboard, ui-actions |
 | Place Finder | `place-finder` | Find observed servers and channels by name or ID without opening them | Servers, Commands, Utility, new | state, ui-actions |
 | PolishWording | `polish-wording` | Fixes apostrophes, capitals and punctuation in messages you send | Chat | requests |
 | Presence Breakdown | `presence-breakdown` | Count observed presence statuses in this server | Commands, Utility, new | state, ui-actions |
