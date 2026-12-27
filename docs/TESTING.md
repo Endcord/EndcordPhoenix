@@ -23,7 +23,7 @@ cd tools/plugin-sdk
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm test
-npm run build -- examples/id-time.ts dist/id-time.js
+npm run build
 cd ../..
 ENDCORD_SDK_PLUGIN="$PWD/tools/plugin-sdk/dist/id-time.js" cargo test --locked -p endcord-runtime --test sdk_bundle -- --ignored
 ```

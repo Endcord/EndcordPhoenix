@@ -2,12 +2,17 @@
 // A plugin is an ES module whose default export is definePlugin({ ... }). Bundle TypeScript to one ES module first.
 
 declare global {
-    function definePlugin<S extends SettingsSchema = {}>(plugin: PluginDefinition<S>): PluginDefinition<S>;
+    function definePlugin<const S extends SettingsSchema = {}>(plugin: PluginDefinition<S> & { settings?: CheckedSettings<S> }): PluginDefinition<S>;
     /** Cleared when the plugin stops */
     function setTimeout<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): number;
     function setInterval<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): number;
     function clearTimeout(id: number): void;
     function clearInterval(id: number): void;
+    interface Console extends Log {
+        log(...values: unknown[]): void;
+        debug(...values: unknown[]): void;
+    }
+    var console: Console;
 }
 
 export interface Author {
@@ -42,7 +47,7 @@ export interface SettingLayout {
 export type SettingDefinition = SettingLayout & (
     | { type: "boolean"; default: boolean; description: string }
     | { type: "number"; default: number; description: string; min?: number; max?: number }
-    | { type: "select"; default: string | number | boolean; description: string; options: { label: string; value: string | number | boolean }[] }
+    | { type: "select"; default: string | number | boolean; description: string; options: readonly { label: string; value: string | number | boolean }[] }
     /** `#rrggbb`, or "" for none. Shown as a field that opens a colour picker */
     | { type: "color"; default: string; description: string }
     /** `secret` masks the value in the settings UI, including while typing, and in the plugin's log lines. */
@@ -54,7 +59,17 @@ export type SettingDefinition = SettingLayout & (
 
 export type SettingsSchema = Record<string, SettingDefinition>;
 
-export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]: S[K]["default"] };
+export type SettingValue<T extends SettingDefinition> =
+    T extends { type: "boolean" } ? boolean :
+    T extends { type: "number" } ? number :
+    T extends { type: "select"; options: readonly { value: infer V }[] } ? V : string;
+export type CheckedSettings<S extends SettingsSchema> = {
+    [K in keyof S]: S[K] extends { type: "select"; options: readonly { value: infer V }[]; default: infer D }
+        ? D extends V ? S[K] : never
+        : S[K]
+};
+export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]: SettingValue<S[K]> };
+export type SettingChange<S extends SettingsSchema> = { [K in keyof S & string]: [key: K, value: SettingValue<S[K]>] }[keyof S & string];
 
 /**
  * What a plugin may reach beyond settings, storage, the log, toasts, timers, commands, pets, buttons, the title, keys and
@@ -123,7 +138,7 @@ export interface PluginContext<S extends SettingsSchema = {}> {
     /** The language Endcord's pages are in ("en" for now), read each time so a change shows at once */
     readonly language: string;
     readonly settings: SettingValues<S>;
-    onSettingsChange(listener: (key: keyof S & string, value: unknown) => void): Dispose;
+    onSettingsChange(listener: (...change: SettingChange<S>) => void): Dispose;
     readonly log: Log;
     readonly storage: Storage;
     readonly gateway: Gateway;
@@ -146,10 +161,11 @@ export interface ClientState {
     /** Presence and voice use `guildId:userId` keys, or `@me:userId` when no guild ID was supplied. */
     get<K extends StateKind>(kind: K, key: string): StateRecords[K] | null;
     /** Pages sorted by key; use the returned next cursor as after. Maximum 128 entries per page. */
-    list<K extends StateKind>(kind: K, options?: { after?: string; limit?: number; guildId?: string }): { entries: StateRecords[K][]; next: string | null };
+    list<K extends StateKind>(kind: K, options?: { after?: string | null; limit?: number; guildId?: string }): StatePage<K>;
     info(): { ready: boolean; counts: Record<StateKind, number>; truncated: StateKind[] };
 }
 export type StateKind = keyof StateRecords;
+export interface StatePage<K extends StateKind> { entries: StateRecords[K][]; next: string | null }
 export interface StateRecords {
     guild: {
         key: string;
@@ -250,12 +266,27 @@ export interface FetchInit {
 
 /** Needs `net`. HTTPS only, through WinHTTP on Windows and curl elsewhere, never with Discord's cookies or credentials. Answers up to 8 MB */
 export interface Net {
-    fetch(url: string, init?: FetchInit): Promise<{ status: number; ok: boolean; text(): Promise<string>; json(): Promise<any> }>;
+    fetch(url: string, init?: FetchInit): Promise<FetchResponse>;
     /**
      * Returns the answer directly, within 2.5 s, and throws on a timeout or failure. For request handlers, which can't
      * wait for a promise. Register the handler with `{ slow: true }` so the client waits for it.
      */
-    fetchSync(url: string, init?: FetchInit): { status: number; ok: boolean; text(): string; json(): any };
+    fetchSync(url: string, init?: FetchInit): SyncFetchResponse;
+}
+
+export interface FetchResponse {
+    readonly status: number;
+    readonly ok: boolean;
+    text(): Promise<string>;
+    /** Parses JSON but does not validate its shape. */
+    json<T = unknown>(): Promise<T>;
+}
+export interface SyncFetchResponse {
+    readonly status: number;
+    readonly ok: boolean;
+    text(): string;
+    /** Parses JSON but does not validate its shape. */
+    json<T = unknown>(): T;
 }
 
 export interface Log {
@@ -280,6 +311,12 @@ export interface User {
     global_name?: string | null;
     avatar?: string | null;
     bot?: boolean;
+    system?: boolean;
+    discriminator?: string | null;
+    banner?: string | null;
+    accent_color?: number | null;
+    public_flags?: number;
+    premium_type?: number;
 }
 
 export interface Message {
@@ -295,16 +332,74 @@ export interface Message {
     [field: string]: unknown;
 }
 
-/** Gateway events with typed payloads. Any other event name works too, untyped */
+export interface ChannelEvent {
+    id: string;
+    guild_id?: string | null;
+    parent_id?: string | null;
+    name?: string | null;
+    type?: number;
+    [field: string]: unknown;
+}
+export interface RoleEvent {
+    id: string;
+    name?: string;
+    color?: number;
+    position?: number;
+    [field: string]: unknown;
+}
+export interface GuildEvent {
+    id: string;
+    name?: string;
+    unavailable?: boolean;
+    channels?: ChannelEvent[];
+    threads?: ChannelEvent[];
+    roles?: RoleEvent[];
+    [field: string]: unknown;
+}
+export interface GuildMember {
+    user?: Pick<User, "id"> & Partial<User>;
+    user_id?: string;
+    nick?: string | null;
+    roles?: string[];
+    [field: string]: unknown;
+}
+
+export interface MemberEvent extends GuildMember {
+    guild_id: string;
+}
+
+/** Known fields in gateway payloads, with private fields removed. Other events require narrowing their payload. */
 export interface GatewayEvents {
+    READY: { user?: User; guilds?: GuildEvent[]; private_channels?: ChannelEvent[]; [field: string]: unknown };
+    RESUMED: { [field: string]: unknown };
+    GUILD_CREATE: GuildEvent;
+    GUILD_UPDATE: GuildEvent;
+    GUILD_DELETE: { id: string; unavailable?: boolean };
+    CHANNEL_CREATE: ChannelEvent;
+    CHANNEL_UPDATE: ChannelEvent;
+    CHANNEL_DELETE: ChannelEvent;
+    THREAD_CREATE: ChannelEvent;
+    THREAD_UPDATE: ChannelEvent;
+    THREAD_DELETE: ChannelEvent;
+    THREAD_LIST_SYNC: { guild_id: string; channel_ids?: string[]; threads: ChannelEvent[]; [field: string]: unknown };
+    GUILD_MEMBER_ADD: MemberEvent;
+    GUILD_MEMBER_UPDATE: MemberEvent;
+    GUILD_MEMBER_REMOVE: MemberEvent;
+    GUILD_MEMBERS_CHUNK: { guild_id: string; members: GuildMember[]; chunk_index?: number; chunk_count?: number; [field: string]: unknown };
+    GUILD_ROLE_CREATE: { guild_id: string; role: RoleEvent };
+    GUILD_ROLE_UPDATE: { guild_id: string; role: RoleEvent };
+    GUILD_ROLE_DELETE: { guild_id: string; role_id: string };
+    USER_UPDATE: User;
+    VOICE_STATE_UPDATE: { user_id: string; guild_id?: string | null; channel_id?: string | null; mute?: boolean; deaf?: boolean; self_mute?: boolean; self_deaf?: boolean; self_video?: boolean; self_stream?: boolean; suppress?: boolean; [field: string]: unknown };
     MESSAGE_CREATE: Message;
     MESSAGE_UPDATE: Partial<Message> & { id: string; channel_id: string };
     MESSAGE_DELETE: { id: string; channel_id: string; guild_id?: string };
     MESSAGE_DELETE_BULK: { ids: string[]; channel_id: string; guild_id?: string };
     TYPING_START: { channel_id: string; guild_id?: string; user_id: string; timestamp: number };
-    PRESENCE_UPDATE: { user: Pick<User, "id">; guild_id?: string; status: string; activities: unknown[] };
+    PRESENCE_UPDATE: { user?: Pick<User, "id">; user_id?: string; guild_id?: string | null; status: string; activities?: unknown[] };
     RELATIONSHIP_ADD: { id: string; type: number; user: User };
-    RELATIONSHIP_REMOVE: { id: string; type: number };
+    RELATIONSHIP_UPDATE: { id: string; type: number; user?: User };
+    RELATIONSHIP_REMOVE: { id: string; type?: number };
     /**
      * Endcord's own event: you did something in Discord yourself. `relationships` is adding, removing, blocking,
      * accepting or ignoring someone. `group_dms` is leaving or changing a group, or closing a DM. `leave_guild` is
@@ -319,29 +414,33 @@ export interface Retyped {
     readonly payload: unknown;
 }
 
+export interface OutboundGatewayEvents {
+    VOICE_STATE_UPDATE: { self_mute: boolean; self_deaf: boolean; self_video: boolean };
+    ATTACHMENT: { filename: string; uploaded_filename: string | null };
+}
+export type GatewayPayload<K extends string> = K extends keyof GatewayEvents ? GatewayEvents[K] : unknown;
+export type OutboundPayload<K extends string> = K extends keyof OutboundGatewayEvents ? OutboundGatewayEvents[K] : unknown;
+
 /** Needs `gateway` */
 export interface Gateway {
     /** Sees each event after every intercept has run */
-    on<K extends keyof GatewayEvents>(type: K, listener: (payload: GatewayEvents[K]) => void): Dispose;
-    on(type: string, listener: (payload: any) => void): Dispose;
+    on<K extends string>(type: K, listener: (payload: GatewayPayload<K>) => void): Dispose;
     /**
      * Return nothing to keep the payload, a new payload to replace it, null to drop the event, or `retype(...)` to send
      * it on as another event. A retype or a drop ends the intercepts, and nothing after it sees the event.
      */
-    intercept<K extends keyof GatewayEvents>(type: K, handler: (payload: GatewayEvents[K]) => GatewayEvents[K] | Retyped | null | void): Dispose;
-    intercept(type: string, handler: (payload: any) => any): Dispose;
+    intercept<K extends string>(type: K, handler: (payload: GatewayPayload<K>) => GatewayPayload<NoInfer<K>> | Retyped | null | void): Dispose;
     /**
      * Inside an intercept, sends the event on as `type` with `payload`. The client and `on` listeners then see `type`.
      * Turning a MESSAGE_DELETE into a MESSAGE_UPDATE this way keeps a deleted message on screen.
      */
-    retype<K extends keyof GatewayEvents>(type: K, payload: GatewayEvents[K]): Retyped;
-    retype(type: string, payload: unknown): Retyped;
+    retype<K extends string>(type: K, payload: GatewayPayload<NoInfer<K>> & object): Retyped;
     /**
      * What the client is about to send, as `@send:TYPE`. `VOICE_STATE_UPDATE` carries `{ self_mute, self_deaf,
      * self_video }`, and a changed `self_mute` goes out. `ATTACHMENT` carries `{ filename, uploaded_filename }`, and a
      * changed `filename` is the name the file is posted under. Return a changed payload, or nothing.
      */
-    onSend(type: "VOICE_STATE_UPDATE" | "ATTACHMENT" | string, handler: (payload: any) => any): Dispose;
+    onSend<K extends string>(type: K, handler: (payload: OutboundPayload<K>) => Partial<OutboundPayload<NoInfer<K>>> | void): Dispose;
 }
 
 /**
@@ -369,11 +468,11 @@ export interface ResponseView {
 /** Needs `requests` */
 export interface Http {
     /**
-     * Return nothing to send it as is, a changed request to send that instead, or false to block it. A new message
+     * Return nothing to send it as is, a changed request to send that instead, or false/null to block it. A new message
      * (`POST /channels/:id/messages`) can be held back; an edit (`PATCH /channels/:id/messages/:id`) is left unchanged,
      * since its content is already being built for Discord.
      */
-    onRequest(route: Route, handler: (request: RequestView) => RequestView | false | void): Dispose;
+    onRequest(route: Route, handler: (request: RequestView) => RequestView | false | null | void): Dispose;
     /** Return nothing to keep the answer, or the fields to change. Currently runs for opened profiles only */
     onResponse(route: Route, handler: (response: ResponseView) => Partial<Omit<ResponseView, "request">> | void): Dispose;
 }
@@ -385,19 +484,27 @@ export interface CommandOption {
     required?: boolean;
 }
 
-export interface Command {
+export type CommandValue<T extends CommandOption["type"]> = T extends "number" ? number : T extends "boolean" ? boolean : string;
+export type CommandArgs<O extends readonly CommandOption[]> =
+    { [P in O[number] as P extends { required: true } ? P["name"] : never]: CommandValue<P["type"]> } &
+    { [P in O[number] as P extends { required: true } ? never : P["name"]]?: CommandValue<P["type"]> };
+export interface CommandLocation {
+    channelId: string;
+    guildId?: string;
+}
+export interface Command<O extends readonly CommandOption[] = readonly CommandOption[]> {
     name: string;
     description: string;
-    options?: CommandOption[];
+    options?: O;
     /**
      * Typed as "/name words". The words fill the options in order, and the last string option takes the rest. Returned
-     * text is sent as the message. Returning nothing sends the text as typed.
+     * text is sent as the message. Return an empty string to hold it back, or nothing to send the text as typed.
      */
-    execute(args: Record<string, unknown>, where: { channelId: string; guildId?: string }): string | { content: string } | void;
+    execute(args: CommandArgs<O>, where: CommandLocation): string | { content: string } | null | void;
 }
 
 export interface Commands {
-    register(command: Command): Dispose;
+    register<const O extends readonly CommandOption[] = readonly []>(command: Command<O>): Dispose;
 }
 
 export interface DiscordApi {
@@ -429,24 +536,48 @@ export interface OnekoPet {
     kind: "oneko";
 }
 
+export interface CosmeticDecoration {
+    asset?: string | null;
+    sku_id?: string | null;
+    expires_at?: string | null;
+}
+export interface CosmeticNameplate extends CosmeticDecoration {
+    label?: string | null;
+    palette?: string | null;
+}
+export interface CosmeticUserFields {
+    username?: string | null;
+    global_name?: string | null;
+    avatar?: string | null;
+    banner?: string | null;
+    accent_color?: number | null;
+    public_flags?: number;
+    member_since?: number;
+    premium_type?: 0 | 1 | 2 | 3;
+    avatar_decoration_data?: CosmeticDecoration | null;
+    collectibles?: { nameplate?: CosmeticNameplate | null } | null;
+    display_name_styles?: { font_id?: number; effect_id?: number; colors?: readonly number[] } | null;
+}
+export type MessageMenuTarget = { id: string; channelId: string };
+
 export interface Ui {
     /** A desktop notification titled with the plugin's name; its text is not logged. */
     toast(text: string): void;
-    /** A pet that walks over Discord's window while the plugin runs */
+    /** A pet that walks over Discord's window while the plugin runs, on supported Windows builds */
     pet(spec: PixelPet | OnekoPet): Dispose;
     /** Needs `clipboard`. Puts text on the clipboard */
     copy(text: string): void;
     /**
      * Legacy convenience API for the native message menu on supported Windows/Linux builds. Returns a no-op disposer if unavailable.
      */
-    messageMenu(label: string, handler: (message: { id: string; channelId: string }) => void): Dispose;
+    messageMenu(label: string, handler: (message: MessageMenuTarget) => void): Dispose;
     /** Null when the native menu isn't available. Optional channels limit where the item appears. */
-    contextMenu(surface: "message", item: { label: string; channels?: string[] }, handler: (message: { id: string; channelId: string }) => void): Dispose | null;
+    contextMenu(surface: "message", item: { label: string; channels?: string[] }, handler: (message: MessageMenuTarget) => void): Dispose | null;
     /** Needs `open`. Opens an https link or an app's own link, never a file, script or shell location */
     open(url: string): void;
     /** Needs `net`. Plays the sound at an https address, volume 0 to 100 */
     playSound(url: string, volume?: number): void;
-    /** Sets Discord's window title while the plugin runs. "" gives Discord's back */
+    /** Sets Discord's window title on supported Windows builds. "" gives Discord's back */
     setTitle(title: string): void;
     /** Keeps F1 to F12 from reaching Discord's window while the plugin runs. Throws for any other key */
     blockKey(key: string): Dispose;
@@ -454,7 +585,7 @@ export interface Ui {
      * Needs `users`. Overrides only allowlisted cosmetic fields on each user object with this id ("@me" for you) that Discord receives, and on profiles.
      * `member_since` (Unix ms) isn't a Discord field: it changes the Member Since date on the user's profile.
      */
-    overrideUser(user: string, fields: Record<string, unknown> & { member_since?: number }): Dispose;
+    overrideUser(user: string, fields: CosmeticUserFields): Dispose;
     /**
      * Needs `users`. A stand-in hash for a picture at an https address. Put it where Discord expects an avatar, banner or badge icon
      * hash and the picture loads there. Null for an address that can't be one. Forgotten when the plugin stops.

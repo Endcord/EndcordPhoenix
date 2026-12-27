@@ -50,7 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: tools/plugin-sdk
-      - run: npm run check && npm test && npm run build -- examples/id-time.ts dist/id-time.js
+      - run: npm run check && npm test && npm run build
         working-directory: tools/plugin-sdk
       - name: Run the bundled plugin in QuickJS
         env:
