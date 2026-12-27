@@ -29,7 +29,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   rewrite them too. ZeroWidthSanitizer adds a separate edit switch; PolishWording, AutoVaporwave, ClearURLs,
   EmbeddedURLs, NormalizeMessageLinks, SendTimestamps, TextReplace, WriteUpperCase, AtSomeone and Unindent apply to
   edits as well. Returning false leaves an edit unchanged rather than cancelling it.
-- Permissioned `ctx.state` for observed guild, channel, user, relationship, presence and voice metadata.
+- Permissioned `ctx.state` for observed guild, channel, user, relationship, presence and voice metadata, now with guild
+  member and role metadata plus richer channel/guild layout fields. Channel Details shows slowmode and voice limits.
 - `ui.contextMenu` adds scoped message-menu items and reports unavailable surfaces. Channel Details uses the new state API.
 - Plugin settings tabs, grouped draft controls, multiline fields and password masking.
 - Third-party `networkHosts` grants tied to reviewed source, permissions and active runtime. Exact public HTTPS destinations only.

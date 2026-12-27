@@ -6,14 +6,16 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 const MAX_PAGE: usize = 128;
-const KINDS: [&str; 6] = ["guild", "channel", "user", "relationship", "presence", "voice"];
-const LIMITS: [usize; 6] = [512, 8192, 16384, 4096, 8192, 4096];
+const KINDS: [&str; 8] = ["guild", "channel", "user", "relationship", "presence", "voice", "member", "role"];
+const LIMITS: [usize; 8] = [512, 8192, 16384, 4096, 8192, 4096, 32768, 8192];
 const GUILD: usize = 0;
 const CHANNEL: usize = 1;
 const USER: usize = 2;
 const RELATIONSHIP: usize = 3;
 const PRESENCE: usize = 4;
 const VOICE: usize = 5;
+const MEMBER: usize = 6;
+const ROLE: usize = 7;
 
 type Entry = Map<String, Value>;
 
@@ -25,6 +27,9 @@ pub(crate) fn observes(event: &str) -> bool {
             | "GUILD_CREATE"
             | "GUILD_UPDATE"
             | "GUILD_DELETE"
+            | "GUILD_ROLE_CREATE"
+            | "GUILD_ROLE_UPDATE"
+            | "GUILD_ROLE_DELETE"
             | "CHANNEL_CREATE"
             | "CHANNEL_UPDATE"
             | "CHANNEL_DELETE"
@@ -35,6 +40,7 @@ pub(crate) fn observes(event: &str) -> bool {
             | "USER_UPDATE"
             | "GUILD_MEMBER_ADD"
             | "GUILD_MEMBER_UPDATE"
+            | "GUILD_MEMBER_REMOVE"
             | "GUILD_MEMBERS_CHUNK"
             | "RELATIONSHIP_ADD"
             | "RELATIONSHIP_UPDATE"
@@ -68,6 +74,16 @@ fn integers(value: &Value) -> Option<Value> {
 }
 fn boolean(value: &Value) -> Option<Value> {
     value.as_bool().map(Value::Bool)
+}
+fn nullable_id(value: &Value) -> Option<Value> {
+    if value.is_null() {
+        return Some(Value::Null);
+    }
+    id(value).map(|id| json!(id))
+}
+fn id_list(value: &Value) -> Option<Value> {
+    let items = value.as_array()?;
+    Some(Value::Array(items.iter().filter_map(id).take(64).map(|id| json!(id)).collect()))
 }
 fn fields(entry: &mut Entry, from: &Value, keys: &[&str], project: impl Fn(&Value) -> Option<Value>) {
     for key in keys {
@@ -140,7 +156,7 @@ struct ListOptions {
 
 #[derive(Default)]
 pub(crate) struct State {
-    tables: [Table; 6],
+    tables: [Table; 8],
     ready: bool,
 }
 
@@ -152,23 +168,66 @@ impl State {
         let Some(user_id) = field_id(user, "id") else { return };
         let mut entry = Entry::from_iter([("id".into(), json!(user_id))]);
         fields(&mut entry, user, &["username", "global_name", "avatar", "discriminator"], text);
+        fields(&mut entry, user, &["banner"], text);
         fields(&mut entry, user, &["bot", "system"], boolean);
+        fields(&mut entry, user, &["accent_color", "public_flags", "premium_type"], integers);
         self.upsert(USER, user_id, entry);
     }
-    fn member(&mut self, member: &Value) {
+    fn member(&mut self, member: &Value, guild: Option<&str>) {
         if let Some(user) = member.get("user") {
             self.user(user);
         }
+        let Some(user_id) = member.get("user").and_then(|user| field_id(user, "id")).or_else(|| field_id(member, "user_id")) else {
+            return;
+        };
+        let Some(guild_id) = field_id(member, "guild_id").or(guild) else { return };
+        let key = scope_key(Some(guild_id), user_id);
+        let mut entry = Entry::from_iter([("user_id".into(), json!(user_id)), ("guild_id".into(), json!(guild_id))]);
+        fields(&mut entry, member, &["nick", "avatar"], text);
+        if let Some(roles) = member.get("roles").and_then(id_list) {
+            entry.insert("roles".into(), roles);
+        }
+        fields(&mut entry, member, &["pending", "deaf", "mute"], boolean);
+        fields(&mut entry, member, &["flags"], integers);
+        self.upsert(MEMBER, &key, entry);
+    }
+    fn remove_member(&mut self, member: &Value) {
+        let Some(user_id) = member.get("user").and_then(|user| field_id(user, "id")).or_else(|| field_id(member, "user_id")) else {
+            return;
+        };
+        let Some(guild_id) = field_id(member, "guild_id") else { return };
+        self.tables[MEMBER].remove(&scope_key(Some(guild_id), user_id));
+    }
+    fn role(&mut self, role: &Value, guild: Option<&str>) {
+        let Some(role_id) = field_id(role, "id") else { return };
+        let Some(guild_id) = field_id(role, "guild_id").or(guild) else { return };
+        let key = scope_key(Some(guild_id), role_id);
+        let mut entry = Entry::from_iter([("id".into(), json!(role_id)), ("guild_id".into(), json!(guild_id))]);
+        fields(&mut entry, role, &["name"], text);
+        fields(&mut entry, role, &["color", "position", "flags"], integers);
+        fields(&mut entry, role, &["mentionable", "hoist", "managed"], boolean);
+        self.upsert(ROLE, &key, entry);
+    }
+    fn remove_role(&mut self, payload: &Value) {
+        let Some(guild_id) = field_id(payload, "guild_id") else { return };
+        let Some(role_id) = field_id(payload, "role_id").or_else(|| payload.get("role").and_then(|role| field_id(role, "id"))) else { return };
+        self.tables[ROLE].remove(&scope_key(Some(guild_id), role_id));
     }
     fn channel(&mut self, channel: &Value, guild: Option<&str>) {
         let Some(channel_id) = field_id(channel, "id") else { return };
         let mut entry = Entry::from_iter([("id".into(), json!(channel_id))]);
         field_scope(&mut entry, channel, guild);
         fields(&mut entry, channel, &["name"], text);
-        fields(&mut entry, channel, &["type"], integers);
+        fields(&mut entry, channel, &["type", "position", "rate_limit_per_user", "bitrate", "user_limit", "flags"], integers);
         fields(&mut entry, channel, &["nsfw"], boolean);
         if let Some(parent) = channel.get("parent_id").filter(|value| value.is_null() || id(value).is_some()) {
             entry.insert("parent_id".into(), parent.clone());
+        }
+        if let Some(last) = channel.get("last_message_id").and_then(nullable_id) {
+            entry.insert("last_message_id".into(), last);
+        }
+        if let Some(thread) = channel.get("thread_metadata") {
+            fields(&mut entry, thread, &["archived", "locked", "pinned"], boolean);
         }
         for user in items(channel, "recipients").take(32) {
             self.user(user);
@@ -193,11 +252,11 @@ impl State {
         self.upsert(PRESENCE, &scope_key(guild, user_id), entry);
     }
     fn voice(&mut self, voice: &Value, guild: Option<&str>) {
+        let guild = field_id(voice, "guild_id").or(guild);
         if let Some(member) = voice.get("member") {
-            self.member(member);
+            self.member(member, guild);
         }
         let Some(user_id) = field_id(voice, "user_id") else { return };
-        let guild = field_id(voice, "guild_id").or(guild);
         let key = scope_key(guild, user_id);
         if voice.get("channel_id").is_some_and(Value::is_null) {
             self.tables[VOICE].remove(&key);
@@ -224,8 +283,11 @@ impl State {
         for channel in items(guild, "channels").chain(items(guild, "threads")) {
             self.channel(channel, Some(guild_id));
         }
+        for role in items(guild, "roles") {
+            self.role(role, Some(guild_id));
+        }
         for member in items(guild, "members") {
-            self.member(member);
+            self.member(member, Some(guild_id));
         }
         for presence in items(guild, "presences") {
             self.presence(presence, Some(guild_id));
@@ -238,7 +300,16 @@ impl State {
         let Some(guild_id) = field_id(guild, "id") else { return };
         let mut entry = Entry::from_iter([("id".into(), json!(guild_id))]);
         fields(&mut entry, guild, &["name", "icon"], text);
+        if let Some(owner) = guild.get("owner_id").and_then(nullable_id) {
+            entry.insert("owner_id".into(), owner);
+        }
         fields(&mut entry, guild, &["unavailable"], boolean);
+        fields(
+            &mut entry,
+            guild,
+            &["premium_tier", "verification_level", "nsfw_level", "default_message_notifications", "explicit_content_filter", "afk_timeout", "member_count"],
+            integers,
+        );
         if create && !entry.contains_key("unavailable") {
             entry.insert("unavailable".into(), json!(false));
         }
@@ -252,7 +323,7 @@ impl State {
         } else {
             self.tables[GUILD].remove(guild_id);
         }
-        for kind in [CHANNEL, PRESENCE, VOICE] {
+        for kind in [CHANNEL, PRESENCE, VOICE, MEMBER, ROLE] {
             self.tables[kind].remove_where("guild_id", guild_id);
         }
     }
@@ -311,13 +382,21 @@ impl State {
                 }
             }
             "USER_UPDATE" => self.user(&payload),
-            "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => self.member(&payload),
+            "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
+                if let Some(role) = payload.get("role") {
+                    self.role(role, field_id(&payload, "guild_id"));
+                }
+            }
+            "GUILD_ROLE_DELETE" => self.remove_role(&payload),
+            "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => self.member(&payload, None),
+            "GUILD_MEMBER_REMOVE" => self.remove_member(&payload),
             "GUILD_MEMBERS_CHUNK" => {
+                let guild = field_id(&payload, "guild_id");
                 for member in items(&payload, "members") {
-                    self.member(member);
+                    self.member(member, guild);
                 }
                 for presence in items(&payload, "presences") {
-                    self.presence(presence, field_id(&payload, "guild_id"));
+                    self.presence(presence, guild);
                 }
             }
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" | "RELATIONSHIP_REMOVE" => self.relationship(&payload, event == "RELATIONSHIP_REMOVE"),
@@ -351,8 +430,8 @@ impl State {
         {
             return Err("invalid client state cursor or guild ID");
         }
-        if options.guild_id.is_some() && !matches!(kind, "channel" | "presence" | "voice") {
-            return Err("guildId filter is only supported for channel, presence and voice state");
+        if options.guild_id.is_some() && !matches!(kind, "channel" | "presence" | "voice" | "member" | "role") {
+            return Err("guildId filter is only supported for channel, presence, voice, member and role state");
         }
         Ok(table.list(options).to_string())
     }
@@ -366,6 +445,51 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_role_and_channel_layout_metadata_is_projected_scoped_and_removed() {
+        let mut state = State::default();
+        state.observe(
+            "GUILD_CREATE",
+            &json!({
+                "id":"9","name":"guild","owner_id":"1","premium_tier":2,"member_count":3,
+                "roles":[{"id":"30","name":"mod","color":255,"position":1,"mentionable":true,"permissions":"8","extra":"private"}],
+                "members":[{"user":{"id":"2","username":"user","email":"private"},"nick":"Nicky","roles":["30","bad"],"flags":1,"extra":"private"}],
+                "channels":[{"id":"10","type":2,"name":"voice","position":4,"bitrate":64000,"user_limit":8,"last_message_id":"99"}]
+            })
+            .to_string(),
+        );
+        let guild: Value = serde_json::from_str(&state.get("guild", "9").unwrap().unwrap()).unwrap();
+        assert_eq!((guild["owner_id"].as_str(), guild["premium_tier"].as_u64(), guild["member_count"].as_u64()), (Some("1"), Some(2), Some(3)));
+        let member: Value = serde_json::from_str(&state.get("member", "9:2").unwrap().unwrap()).unwrap();
+        assert_eq!(member["nick"], "Nicky");
+        assert_eq!(member["roles"], json!(["30"]));
+        assert!(member.get("email").is_none() && member.get("extra").is_none());
+        let role: Value = serde_json::from_str(&state.get("role", "9:30").unwrap().unwrap()).unwrap();
+        assert_eq!((role["name"].as_str(), role["color"].as_u64(), role["mentionable"].as_bool()), (Some("mod"), Some(255), Some(true)));
+        assert!(role.get("permissions").is_none() && role.get("extra").is_none());
+        let channel: Value = serde_json::from_str(&state.get("channel", "10").unwrap().unwrap()).unwrap();
+        assert_eq!((channel["position"].as_u64(), channel["bitrate"].as_u64(), channel["user_limit"].as_u64()), (Some(4), Some(64000), Some(8)));
+        assert_eq!(channel["last_message_id"], "99");
+        let members: Value = serde_json::from_str(&state.list("member", r#"{"guildId":"9"}"#).unwrap()).unwrap();
+        assert_eq!(members["entries"].as_array().unwrap().len(), 1);
+        assert!(state.list("user", r#"{"guildId":"9"}"#).is_err());
+
+        state.observe("GUILD_MEMBER_UPDATE", r#"{"guild_id":"9","user":{"id":"2"},"nick":"Renamed","roles":[]}"#);
+        let member: Value = serde_json::from_str(&state.get("member", "9:2").unwrap().unwrap()).unwrap();
+        assert_eq!((member["nick"].as_str(), &member["roles"]), (Some("Renamed"), &json!([])));
+        state.observe("GUILD_ROLE_UPDATE", r#"{"guild_id":"9","role":{"id":"30","name":"renamed role","color":1}}"#);
+        let role: Value = serde_json::from_str(&state.get("role", "9:30").unwrap().unwrap()).unwrap();
+        assert_eq!((role["name"].as_str(), role["color"].as_u64(), role["mentionable"].as_bool()), (Some("renamed role"), Some(1), Some(true)));
+        state.observe("GUILD_MEMBER_REMOVE", r#"{"guild_id":"9","user":{"id":"2"}}"#);
+        assert!(state.get("member", "9:2").unwrap().is_none());
+        state.observe("GUILD_ROLE_DELETE", r#"{"guild_id":"9","role_id":"30"}"#);
+        assert!(state.get("role", "9:30").unwrap().is_none());
+        state.observe("GUILD_ROLE_CREATE", r#"{"guild_id":"9","role":{"id":"31","name":"new"}}"#);
+        assert!(state.get("role", "9:31").unwrap().is_some());
+        state.observe("GUILD_DELETE", r#"{"id":"9"}"#);
+        assert!(state.get("role", "9:31").unwrap().is_none() && state.get("channel", "10").unwrap().is_none());
+    }
 
     #[test]
     fn bounded_tables_keep_updates_and_pages_are_bounded() {

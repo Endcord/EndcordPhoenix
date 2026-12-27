@@ -17,7 +17,18 @@ export default definePlugin({
             }
             const server = channel.guild_id ? ctx.state.get("guild", channel.guild_id) : null;
             const parent = channel.parent_id ? ctx.state.get("channel", channel.parent_id) : null;
-            const lines = [channel.name || kinds[channel.type] || "Channel", kinds[channel.type], server?.name, parent?.name && `Parent: ${parent.name}`, `ID: ${channelId}`];
+            const slow = channel.rate_limit_per_user ? `Slowmode: ${channel.rate_limit_per_user}s` : null;
+            const voice = channel.bitrate ? `Voice: ${Math.round(channel.bitrate / 1000)} kbps, ${channel.user_limit || "unlimited"} users` : null;
+            const lines = [
+                channel.name || kinds[channel.type] || "Channel",
+                kinds[channel.type],
+                server?.name,
+                parent?.name && `Parent: ${parent.name}`,
+                channel.nsfw && "Age-restricted",
+                slow,
+                voice,
+                `ID: ${channelId}`
+            ];
             ctx.ui.toast(lines.filter(Boolean).join("\n"));
         });
     }

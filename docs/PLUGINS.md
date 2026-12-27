@@ -100,7 +100,7 @@ have no counterpart. A plugin works through what the loader hooks:
 - the message context menu (`ui.contextMenu("message", { label, channels? }, handler)`) on builds with the native menu
   hook. An optional list of channel IDs scopes the item; an unavailable surface returns `null`. The old
   `ui.messageMenu(label, handler)` still works. Other native menu surfaces aren't hooked yet.
-- read-only observed metadata (`ctx.state`) for guilds, channels, public users, relationships, presence and voice.
+- read-only observed metadata (`ctx.state`) for guilds, channels, public users, members, roles, relationships, presence and voice.
 
 What changes, plugin by plugin, is where Endcord draws into Discord's views: a menu entry, a button, a tooltip, a box
 under a message. On Phoenix that becomes a setting, a settings button, a notification, or a small `-#` line in the
@@ -146,19 +146,24 @@ message you send goes through `http.onRequest`, so it is `requests`.
 
 The `state` permission gives a best-effort snapshot of metadata the gateway has delivered since the current READY.
 It is not a query into Discord's SQLite cache or message history and does not infer a selected channel. Records are
-copies: changing them in JS does not change Discord. For example:
+copies: changing them in JS does not change Discord. Besides guilds, channels, public users, relationships, presence and
+voice, it tracks guild members and roles (with `roles`, `nick`, `color`, `position` and similar layout metadata; message
+content, topics, permission bitfields and account fields are not included). For example:
 
 ```js
 const channel = ctx.state.get("channel", channelId);
 if (channel?.guild_id) {
     const guild = ctx.state.get("guild", channel.guild_id);
     const page = ctx.state.list("channel", { guildId: channel.guild_id, limit: 50 });
+    const roles = ctx.state.list("role", { guildId: channel.guild_id, limit: 50 });
+    const member = ctx.state.get("member", `${channel.guild_id}:${userId}`);
 }
 ```
 
 List results contain `entries` and `next`; pass `next` as `after` for the next page. `info()` reports observed counts
-and truncated tables. Presence and voice keys are `guildId:userId` (`@me:userId` without a guild). A new READY resets
-state; RESUMED does not. Missing records can mean the client has not observed them yet.
+and truncated tables. Presence and voice keys are `guildId:userId` (`@me:userId` without a guild); member and role keys
+are `guildId:userId` and `guildId:roleId`. A new READY resets state; RESUMED does not. Missing records can mean the
+client has not observed them yet.
 
 ## External network hosts
 

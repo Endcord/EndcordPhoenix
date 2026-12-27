@@ -137,9 +137,10 @@ export interface PluginContext<S extends SettingsSchema = {}> {
 }
 
 /**
- * Requires `state`. Best-effort, bounded snapshots of gateway metadata seen by the engine before plugin interceptors.
- * State resets on a new READY; absent data is not proof of absence. No messages, credentials, or live API calls.
- * Entries are independent copies and cannot modify native Discord state.
+ * Requires `state`. Best-effort, bounded snapshots of gateway metadata seen by the engine before plugin interceptors,
+ * including guild members and roles. State resets on a new READY; absent data is not proof of absence. No message
+ * bodies, topics, permission bitfields, credentials or live API calls. Entries are independent copies and cannot modify
+ * native Discord state.
  */
 export interface ClientState {
     /** Presence and voice use `guildId:userId` keys, or `@me:userId` when no guild ID was supplied. */
@@ -150,12 +151,82 @@ export interface ClientState {
 }
 export type StateKind = keyof StateRecords;
 export interface StateRecords {
-    guild: { key: string; id: string; name?: string | null; icon?: string | null; unavailable?: boolean };
-    channel: { key: string; id: string; guild_id?: string | null; parent_id?: string | null; name?: string | null; type?: number; nsfw?: boolean };
-    user: { key: string; id: string; username?: string | null; global_name?: string | null; avatar?: string | null; discriminator?: string | null; bot?: boolean; system?: boolean };
+    guild: {
+        key: string;
+        id: string;
+        name?: string | null;
+        icon?: string | null;
+        owner_id?: string | null;
+        unavailable?: boolean;
+        premium_tier?: number;
+        verification_level?: number;
+        nsfw_level?: number;
+        default_message_notifications?: number;
+        explicit_content_filter?: number;
+        afk_timeout?: number;
+        member_count?: number;
+    };
+    channel: {
+        key: string;
+        id: string;
+        guild_id?: string | null;
+        parent_id?: string | null;
+        name?: string | null;
+        type?: number;
+        nsfw?: boolean;
+        position?: number;
+        rate_limit_per_user?: number;
+        bitrate?: number;
+        user_limit?: number;
+        flags?: number;
+        last_message_id?: string | null;
+        archived?: boolean;
+        locked?: boolean;
+        pinned?: boolean;
+    };
+    user: {
+        key: string;
+        id: string;
+        username?: string | null;
+        global_name?: string | null;
+        avatar?: string | null;
+        discriminator?: string | null;
+        banner?: string | null;
+        bot?: boolean;
+        system?: boolean;
+        accent_color?: number;
+        public_flags?: number;
+        premium_type?: number;
+    };
     relationship: { key: string; user_id: string; type: number };
     presence: { key: string; user_id: string; guild_id: string | null; status: "online" | "offline" | "idle" | "dnd" | "invisible" };
     voice: { key: string; user_id: string; guild_id: string | null; channel_id: string; mute?: boolean; deaf?: boolean; self_mute?: boolean; self_deaf?: boolean; self_video?: boolean; self_stream?: boolean; suppress?: boolean };
+    /** Guild members use `guildId:userId` keys. `guildId` may filter list() results. */
+    member: {
+        key: string;
+        user_id: string;
+        guild_id: string;
+        nick?: string | null;
+        avatar?: string | null;
+        roles?: string[];
+        pending?: boolean;
+        deaf?: boolean;
+        mute?: boolean;
+        flags?: number;
+    };
+    /** Guild roles use `guildId:roleId` keys. `guildId` may filter list() results. */
+    role: {
+        key: string;
+        id: string;
+        guild_id: string;
+        name?: string | null;
+        color?: number;
+        position?: number;
+        flags?: number;
+        mentionable?: boolean;
+        hoist?: boolean;
+        managed?: boolean;
+    };
 }
 
 /** Pure in-memory image work; static PNG only, maximum 512×512 and 2 MiB PNG data. */
