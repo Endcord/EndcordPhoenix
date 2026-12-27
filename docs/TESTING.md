@@ -73,6 +73,35 @@ This verifies startup and hook activation, not visual settings navigation, comma
 activity or a signed-in session. The page, built-in, plugin-wave, host and log synthetic tests passed;
 the remaining interaction items below still require a test account.
 
+## Candidate verification (0.1.0, ff2f218)
+
+The release workspace passed 484 tests, with 11 ignored by default and no failures. Both SDK bundle
+tests were run explicitly. SDK type checking, five Node SDK tests, the SDK build, six pin tests and
+four mirror tests passed. Release Clippy passed on Linux and Windows x64 with warnings denied.
+The optional protected-data experiment passed five synthetic tests; the default runtime does not
+use it. No OS keyring or real user data was used.
+
+All six pinned executables passed the full static checker (17/17). An unrelated ELF was rejected
+with exit 1 and all 17 checks refused. Times include concurrent test workload:
+
+| Target | Full check | Wall time | Peak RSS (KiB) |
+|---|---:|---:|---:|
+| Linux Stable | 17/17 | 15.72 s | 667836 |
+| Linux PTB | 17/17 | 15.79 s | 668116 |
+| Linux Canary | 17/17 | 13.14 s | 695096 |
+| Windows Stable | 17/17 | 13.75 s | 851728 |
+| Windows PTB | 17/17 | 10.98 s | 852200 |
+| Windows Canary | 17/17 | 11.93 s | 895708 |
+
+The 123-entry synthetic catalog load test took 0.74, 0.72 and 0.73 s (median 0.73 s,
+13248 KiB median peak RSS). This is about 5.9 ms per plugin, not a live client benchmark.
+
+A second isolated Linux Canary 2.0.102221 startup reached running in 13.26 s, with a 1.93 s
+locator scan, 19/19 active hooks, five enabled VMs and 396176 KiB process RSS. The launcher
+exited successfully, the client terminated cleanly and the temporary profile was removed.
+There were no crash/fault markers or gateway events. Virtual display capture was unavailable.
+Signed-in interactions, visual settings and live Windows runs remain unverified.
+
 ## Live release checklist
 
 Use a clean unpacked candidate archive and a separate `ENDCORD_HOME` for each Phoenix channel. Start with Stable and PTB
@@ -142,6 +171,14 @@ fingerprint, Endcord commit, and outcome for every item in the release notes.
       log drops expired entries.
 - [ ] With GlobalBadges on, Refetch shows a toast, overlapping requests are not duplicated, and a failed or invalid
       reply keeps the previous badge list.
+
+- [ ] Try the new text and state tools with disposable inputs. Check that results stay local and state tools
+      show only observed data.
+- [ ] Open Palette Library, save a palette, export and import it, then preview and delete it. No native theme
+      change should occur. Try an image command with a small synthetic PNG and reject oversized input.
+- [ ] In a separate test home, exercise the signed local catalog with a test fixture: preview, install, approve,
+      update and rollback. Changed sources must stay disabled until reviewed again. Reject a tampered index or
+      source; do not use a production signing key for the fixture.
 
 ### Message Logger and context menu
 
