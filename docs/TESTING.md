@@ -59,6 +59,20 @@ The release workspace suite passed 437 tests with no failures (11 ignored by def
 were then run explicitly, and the five Node SDK, six pin and four mirror tests passed. Linux and Windows x64
 Clippy passed with warnings denied. The unknown ELF test returned exit 1 with all 17 native checks refused.
 
+## Isolated Linux startup smoke (0.1.0, 49d2d07)
+
+Fedora 45 x64, Canary 2.0.102221, private mount/PID/network namespaces and virtual KWin Wayland.
+A new HOME, XDG profile and ENDCORD_HOME were used with offline mode and updates disabled.
+The launcher exited successfully, status reached running after 12.46 s (locator scan 1.91 s),
+19/19 reported hooks were active and the five enabled plugin VMs started. Process RSS was about
+390 MiB shortly after startup. No gateway events were received or messages sent. The process and
+its temporary profile were removed after the test.
+
+The disposable profile has no authenticated account and virtual screen capture was unavailable.
+This verifies startup and hook activation, not visual settings navigation, commands, Message Logger
+activity or a signed-in session. The page, built-in, plugin-wave, host and log synthetic tests passed;
+the remaining interaction items below still require a test account.
+
 ## Live release checklist
 
 Use a clean unpacked candidate archive and a separate `ENDCORD_HOME` for each Phoenix channel. Start with Stable and PTB
