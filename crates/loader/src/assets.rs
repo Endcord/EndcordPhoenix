@@ -317,7 +317,7 @@ mod tests {
     fn mp3_fixture() -> Vec<u8> {
         // Synthetic structural MPEG-1 Layer III frames; not decoded or played.
         let mut bytes = vec![0; 417 * 2];
-        for frame in bytes.chunks_exact_mut(417) {
+        for frame in bytes.as_chunks_mut::<417>().0 {
             frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
         }
         bytes

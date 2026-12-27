@@ -46,8 +46,8 @@ pub(super) fn parse(text: &str) -> Option<Spec> {
         return None;
     }
     let spec: Spec = serde_json::from_str(text).ok()?;
-    if let Spec::Pixel { id, palette, frames, follows, speed, sleep_after } = &spec {
-        if !valid_id(id)
+    if let Spec::Pixel { id, palette, frames, follows, speed, sleep_after } = &spec
+        && (!valid_id(id)
             || palette.len() > 64
             || palette.iter().any(|(key, value)| key.chars().count() != 1 || key.chars().any(char::is_control) || color(value).is_none())
             || frames.len() != FRAME_NAMES.len()
@@ -55,10 +55,9 @@ pub(super) fn parse(text: &str) -> Option<Spec> {
             || follows.len() > 8
             || follows.iter().any(|id| !valid_id(id))
             || !speed.is_finite()
-            || *sleep_after > 864_000
-        {
-            return None;
-        }
+            || *sleep_after > 864_000)
+    {
+        return None;
     }
     Some(spec)
 }
