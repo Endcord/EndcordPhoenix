@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::time::{Duration, Instant};
 
 use endcord_common::{HookStatus, Paths, write_atomic};
-use endcord_hook::Hook;
+use endcord_hook::{CallHook, Hook};
 use endcord_runtime::Outcome;
 use endcord_sigscan::{Format, Function, Image};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -44,6 +44,8 @@ static FILENAME_OFFSET: AtomicU32 = AtomicU32::new(0);
 static ATTACHMENT_SELF_SECOND: AtomicBool = AtomicBool::new(false);
 static MEDIA_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static URL_OFFSET: AtomicU32 = AtomicU32::new(0);
+static EDIT_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static EDIT_CONTENT_OFFSET: AtomicU32 = AtomicU32::new(0);
 
 /// How a detour calls the original: six integer arguments in, one out. A site taking fewer gets the caller's spare
 /// registers and stack slots passed along, which it ignores.
@@ -745,6 +747,7 @@ pub unsafe fn install_at(
             }
         }
     }
+    install_edit(image, base, log, statuses);
     log.info(&format!("serde hooks ready in {} ms", started.elapsed().as_millis()));
 }
 
@@ -945,6 +948,230 @@ struct Rewrite {
 
 fn held_command(stickers: Option<&[u64]>) -> Rewrite {
     Rewrite { content: Some(String::new()), stickers: stickers.filter(|ids| !ids.is_empty()).map(|_| Vec::new()) }
+}
+
+/// One measured build's update-message body builder. It writes `content` into a `serde_json::Value` through
+/// `target` at `call`; the message's channel and message IDs sit 16 and 8 bytes before the borrowed content string.
+#[derive(Clone, Copy)]
+struct EditBuild {
+    function: u32,
+    len: u32,
+    hash: u64,
+    call: u32,
+    call_len: u8,
+    target: u32,
+    /// Nonzero for a rip-relative call through this GOT slot (Linux PIE)
+    slot: u32,
+    content: u32,
+}
+
+const EDIT_BUILDS: &[EditBuild] = &[
+    // Windows Stable 2.0.102170 and PTB 2.0.102154
+    EditBuild { function: 0x5fed420, len: 0x28e6, hash: 0xddd5fa62eaee8fa9, call: 0x5fee72a, call_len: 5, target: 0x10c372cc, slot: 0, content: 0x418 },
+    // Windows Canary 2.0.102221
+    EditBuild { function: 0x575addb, len: 0x29ff, hash: 0x61037adf5bf4ecd5, call: 0x575c11d, call_len: 5, target: 0x11a02ef8, slot: 0, content: 0x440 },
+    // Linux Canary 2.0.102221
+    EditBuild {
+        function: 0xe7972a5,
+        len: 0x2976,
+        hash: 0xf3a188d1c5c99962,
+        call: 0xe798244,
+        call_len: 6,
+        target: 0x14440d07,
+        slot: 0x1c8f9c70,
+        content: 0x440,
+    },
+];
+
+struct ResolvedEdit {
+    build: EditBuild,
+    call: usize,
+    call_len: usize,
+    target: usize,
+}
+
+fn edit_code<'a>(image: &'a Image<'_>, base: Option<usize>, rva: u32, len: usize) -> Option<&'a [u8]> {
+    if let Some(base) = base {
+        let end = rva.checked_add(u32::try_from(len).ok()?)?;
+        // SAFETY: install_at only passes the live main image base, and `rva..end` was checked.
+        unsafe { crate::live_code(image, Some(base), rva, end) }
+    } else {
+        image.read(rva, len)
+    }
+}
+
+/// Finds the measured update-message body builder and the call that turns its content into a JSON string.
+/// When `live` is true the call's resolved target is checked too, so a moved GOT entry or call target refuses the hook.
+fn resolve_edit(image: &Image<'_>, base: Option<usize>, live: bool) -> Result<ResolvedEdit, String> {
+    let module_base = base.unwrap_or(image.image_base as usize);
+    for build in EDIT_BUILDS {
+        let Some(bytes) = edit_code(image, base, build.function, build.len as usize) else { continue };
+        let Some(masked) = crate::shape::mask(bytes, build.function) else { continue };
+        if crate::shape::hash(&masked) != build.hash {
+            continue;
+        }
+        let Some(offset) = build.call.checked_sub(build.function).map(|offset| offset as usize) else { continue };
+        let Some(call) = bytes.get(offset..offset + build.call_len as usize) else { continue };
+        if build.slot == 0 {
+            if call.len() != 5 || call[0] != 0xE8 {
+                continue;
+            }
+            let rel = i32::from_le_bytes(call[1..5].try_into().expect("four bytes"));
+            let target_rva = i64::from(build.call) + 5 + i64::from(rel);
+            if target_rva != i64::from(build.target) {
+                continue;
+            }
+            let Some(target) = module_base.checked_add(build.target as usize) else { continue };
+            if live && (target == 0 || !crate::readable(target, 16)) {
+                continue;
+            }
+            return Ok(ResolvedEdit { build: *build, call: call.as_ptr() as usize, call_len: call.len(), target });
+        }
+        if call.len() != 6 || call[0] != 0xFF || call[1] != 0x15 {
+            continue;
+        }
+        let disp = i32::from_le_bytes(call[2..6].try_into().expect("four bytes"));
+        let slot_rva = i64::from(build.call) + 6 + i64::from(disp);
+        if slot_rva != i64::from(build.slot) {
+            continue;
+        }
+        let Some(target) = module_base.checked_add(build.target as usize) else { continue };
+        if live {
+            let Some(slot) = module_base.checked_add(build.slot as usize) else { continue };
+            if !crate::readable(slot, 8) {
+                continue;
+            }
+            // SAFETY: the GOT slot is readable for eight bytes and lives in the mapped image.
+            let resolved = unsafe { std::ptr::read_unaligned(slot as *const usize) };
+            if resolved != target || target == 0 || !crate::readable(target, 16) {
+                continue;
+            }
+        }
+        return Ok(ResolvedEdit { build: *build, call: call.as_ptr() as usize, call_len: call.len(), target });
+    }
+    Err("not found on this build".into())
+}
+
+/// What the checker reports for the update-message hook without changing the image.
+pub fn check_edit(image: &Image<'_>) -> Result<String, String> {
+    let site = resolve_edit(image, None, false)?;
+    Ok(format!("{:#x}, field at {:#x}", site.build.call, site.build.content))
+}
+
+type EditValueString = unsafe extern "C-unwind" fn(usize, usize) -> usize;
+
+/// The channel and message IDs are Snowflakes: positive, at most 20 decimal digits.
+fn snowflake(id: u64) -> bool {
+    id > 0 && id <= 9_999_999_999_999_999_999
+}
+
+/// # Safety
+/// `source` must point at the content `&str` of the update-message future on Discord's thread, with its two ID fields
+/// immediately before it, for the duration of this call.
+unsafe fn edit_fields<'a>(source: usize) -> Option<(&'a str, u64, u64)> {
+    let ids = source.checked_sub(16)?;
+    if !crate::readable(source, 16) || !crate::readable(ids, 16) {
+        return None;
+    }
+    // SAFETY: both ranges were checked readable and hold unaligned integers.
+    let (channel, message) = unsafe { (std::ptr::read_unaligned(ids as *const u64), std::ptr::read_unaligned((ids + 8) as *const u64)) };
+    if !snowflake(channel) || !snowflake(message) {
+        return None;
+    }
+    // SAFETY: the `&str` is the live value at `source`, checked readable above.
+    let (pointer, length) = unsafe { (std::ptr::read_unaligned(source as *const usize), std::ptr::read_unaligned((source + 8) as *const usize)) };
+    if length == 0 || length > MOST || pointer == 0 || !crate::readable(pointer, length) {
+        return None;
+    }
+    // SAFETY: the bytes at `pointer..pointer+length` were checked readable.
+    let text = unsafe { std::str::from_utf8(std::slice::from_raw_parts(pointer as *const u8, length)).ok()? };
+    Some((text, channel, message))
+}
+
+fn rewrite_edit(original: &str, channel: u64, message: u64) -> Option<String> {
+    let request = serde_json::json!({
+        "method": "PATCH",
+        "path": format!("/channels/{channel}/messages/{message}"),
+        "query": {},
+        "body": { "content": original },
+    });
+    let wait = if crate::running::slow_requests() { SLOW_WAIT } else { WAIT };
+    match crate::running::ask_request(request.to_string(), wait)? {
+        Outcome::Replace(json) => {
+            let changed: serde_json::Value = serde_json::from_str(&json).ok()?;
+            let content = changed["body"]["content"].as_str()?;
+            (content != original).then(|| content.to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// # Safety
+/// See [`edit_fields`].
+unsafe fn rewrite_edit_at(source: usize) -> Option<String> {
+    // SAFETY: forwarded from this function's contract.
+    let (original, channel, message) = unsafe { edit_fields(source)? };
+    rewrite_edit(original, channel, message)
+}
+
+/// Detour at the update-message body's `Value::String` call. The replacement string is copied by the original call,
+/// so only the local fat pointer changes and Discord's own string is never touched.
+unsafe extern "C-unwind" fn edit_content_detour(dest: usize, source: usize) -> usize {
+    let _scope = guard::enter(Feature::Messages);
+    let original_address = EDIT_ORIGINAL.load(Ordering::Relaxed);
+    if original_address == 0 {
+        return 0;
+    }
+    // SAFETY: the call hook is installed only after EDIT_ORIGINAL holds the measured Value::String target.
+    let original: EditValueString = unsafe { std::mem::transmute(original_address) };
+    // SAFETY: `source` is the content `&str` argument of the update-message call on Discord's thread.
+    let replacement = std::panic::catch_unwind(|| unsafe { rewrite_edit_at(source) }).ok().flatten();
+    match replacement {
+        Some(text) => {
+            let slice: &str = text.as_str();
+            let source = (&slice as *const &str) as usize;
+            // SAFETY: `slice` lives through the call, and the original call only reads its pointer and length.
+            guard::discord(|| unsafe { original(dest, source) })
+        }
+        // SAFETY: the original, with the arguments it came with.
+        None => guard::discord(|| unsafe { original(dest, source) }),
+    }
+}
+
+fn install_edit(image: &Image<'_>, base: Option<usize>, log: &Arc<Log>, statuses: &mut Vec<HookStatus>) {
+    const NAME: &str = "client.edit_message";
+    if guard::held_back(Feature::Messages, NAME, statuses) {
+        return;
+    }
+    let result = (|| -> Result<String, String> {
+        let site = resolve_edit(image, base, true)?;
+        if site.call == 0 || !crate::readable(site.call, site.call_len) {
+            return Err("the edit call site isn't readable".into());
+        }
+        // SAFETY: resolve_edit verified the whole build body and that this range is mapped call code.
+        let call = unsafe { std::slice::from_raw_parts(site.call as *const u8, site.call_len) };
+        EDIT_CONTENT_OFFSET.store(site.build.content, Ordering::Relaxed);
+        // SAFETY: the call instruction was verified by the whole-function hash and its target was resolved above.
+        let hook = match unsafe { CallHook::install(call, edit_content_detour as *const () as usize, site.target) } {
+            Ok(hook) => hook,
+            Err(error) => {
+                EDIT_CONTENT_OFFSET.store(0, Ordering::Relaxed);
+                return Err(error.to_string());
+            }
+        };
+        EDIT_ORIGINAL.store(hook.original(), Ordering::SeqCst);
+        Ok(format!("{:#x}, call at {:#x}, field at {:#x}", site.build.function, site.build.call, site.build.content))
+    })();
+    match &result {
+        Ok(found) => {
+            log.info(&format!("{NAME}: hooked {found}"));
+            statuses.push(HookStatus { name: NAME.into(), active: true, problem: None });
+        }
+        Err(problem) => {
+            log.warn(&format!("{NAME}: not found ({problem})"));
+            statuses.push(HookStatus { name: NAME.into(), active: false, problem: Some(problem.clone()) });
+        }
+    }
 }
 
 /// The content and stickers the plugins want instead, if any. The channel is the one last typed in.
@@ -1324,4 +1551,39 @@ fn a_command_returning_empty_text_does_not_send_its_name_or_stickers() {
     assert_eq!(held.content.as_deref(), Some(""));
     assert_eq!(held.stickers.as_deref(), Some(&[][..]));
     assert!(held_command(None).stickers.is_none());
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[repr(C)]
+    struct EditState {
+        channel: u64,
+        message: u64,
+        pointer: usize,
+        length: usize,
+    }
+
+    #[test]
+    fn edit_fields_read_the_state_layout_and_reject_zero_ids() {
+        let text = "edit me";
+        let state = EditState { channel: 123456789012345678, message: 987654321098765432, pointer: text.as_ptr() as usize, length: text.len() };
+        let source = (&state.pointer as *const usize) as usize;
+        // SAFETY: state and text outlive the call and follow the layout edit_fields reads.
+        let (content, channel, message) = unsafe { edit_fields(source) }.expect("valid state");
+        assert_eq!((content, channel, message), (text, 123456789012345678, 987654321098765432));
+        let zero = EditState { channel: 0, ..state };
+        let source = (&zero.pointer as *const usize) as usize;
+        // SAFETY: zero and text outlive the call and have the same layout.
+        assert!(unsafe { edit_fields(source) }.is_none(), "a zero channel id is refused");
+    }
+
+    #[test]
+    fn snowflakes_are_positive_and_at_most_twenty_digits() {
+        assert!(snowflake(1));
+        assert!(snowflake(9_999_999_999_999_999_999));
+        assert!(!snowflake(0));
+        assert!(!snowflake(10_000_000_000_000_000_000));
+    }
 }

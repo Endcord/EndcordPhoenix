@@ -115,16 +115,20 @@ allocator are never touched.
 
 ### Requests
 
-Requests go through `http.onRequest` the same way (`false` or `null` blocks one), and answers through
-`http.onResponse`. Paths have no `/api/vN` prefix: `/channels/123/messages`. `ctx.discord.request` is separate from
-these hooks: the host only sends the approved profiles-channel operations through its own HTTPS client. These sites are hooked,
-each found by its shape and cached per build:
+Requests go through `http.onRequest` the same way (`false` or `null` blocks a new message, while an edit is left
+unchanged), and answers through `http.onResponse`. Paths have no `/api/vN` prefix: `/channels/123/messages`.
+`ctx.discord.request` is separate from these hooks: the host only sends the approved profiles-channel operations through
+its own HTTPS client. These sites are hooked, each found by its shape and cached per build:
 
 - `POST /channels/:id/typing`, asked from the function Phoenix's `typing` command calls (`typing.rs`).
 - `POST /channels/:id/messages`, the content and sticker IDs. The create-message body's `Serialize` impl is lent the
   plugins' text and sticker IDs for the call, and text commands ("/name words") are answered first (`serde_hooks.rs`).
   A route registered with `{ slow: true }` makes the client wait up to 3 s instead of 250 ms, for a handler that
   fetches something with `net.fetchSync`.
+- `PATCH /channels/:id/messages/:id`, the edited content and the channel/message IDs. The call that turns the update
+  body's `content` into a JSON string is routed through a near call stub after the whole update-message builder's hash is
+  checked and its channel/message fields are read (`serde_hooks.rs`). The replacement string is copied by the original
+  call, so Discord's own string is never modified. Unknown builds leave this hook off.
 - `@send:VOICE_STATE_UPDATE` (`self_mute`) and `@send:ATTACHMENT` (`filename`) through `gateway.onSend`, from the
   `Serialize` impls of the voice state update and of a message attachment.
 - `GET /users/:id/profile`, the answer, from the function that parses a profile's body. Users' overrides

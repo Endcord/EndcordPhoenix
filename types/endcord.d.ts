@@ -272,8 +272,10 @@ export interface Gateway {
 }
 
 /**
- * "/channels/:id/messages", "/guilds/*", a RegExp, or one of those with a method. Set `slow: true` on a request route
- * whose handler fetches something first (`net.fetchSync`), and the client waits up to 3 s for it instead of 250 ms.
+ * "/channels/:id/messages", "/channels/:id/messages/:id", "/guilds/*", a RegExp, or one of those with a method.
+ * New messages use `POST /channels/:id/messages`; edits use `PATCH /channels/:id/messages/:id`. Set `slow: true` on
+ * a request route whose handler fetches something first (`net.fetchSync`), and the client waits up to 3 s for it
+ * instead of 250 ms.
  */
 export type Route = string | RegExp | { method?: string; path: string | RegExp; slow?: boolean };
 
@@ -293,9 +295,13 @@ export interface ResponseView {
 
 /** Needs `requests` */
 export interface Http {
-    /** Return nothing to send it as is, a changed request to send that instead, or false to block it */
+    /**
+     * Return nothing to send it as is, a changed request to send that instead, or false to block it. A new message
+     * (`POST /channels/:id/messages`) can be held back; an edit (`PATCH /channels/:id/messages/:id`) is left unchanged,
+     * since its content is already being built for Discord.
+     */
     onRequest(route: Route, handler: (request: RequestView) => RequestView | false | void): Dispose;
-    /** Return nothing to keep the answer, or the fields to change */
+    /** Return nothing to keep the answer, or the fields to change. Currently runs for opened profiles only */
     onResponse(route: Route, handler: (response: ResponseView) => Partial<Omit<ResponseView, "request">> | void): Dispose;
 }
 

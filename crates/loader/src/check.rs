@@ -112,6 +112,7 @@ fn hooked_sites(image: &Image<'_>, index: &LazyIndex<'_, '_>, checks: &mut Vec<C
         };
         checks.push(Check { name: name.into(), feature, result, millis: 0 });
     }
+    checks.push(Check { name: "edit body".into(), feature: "plugins changing messages you edit", result: serde_hooks::check_edit(image), millis: 0 });
 
     checks.push(timed("typing", "hiding your typing", || typing::derive(index).and_then(|function| hookable(image, function))));
     checks.push(timed("member since", "CustomProfile's Member Since date", || member_since::derive(image).and_then(|function| hookable(image, function))));
