@@ -715,15 +715,6 @@ pub(crate) fn open_link(url: &str) -> bool {
     true
 }
 
-fn sound_file_for(url: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in url.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
-    let extension = url.split(['?', '#']).next().and_then(|path| path.rsplit('.').next()).filter(|ext| ["mp3", "wav", "ogg"].contains(ext)).unwrap_or("mp3");
-    format!("{hash:016x}.{extension}")
-}
-
 /// Fetches an https sound into `cache/sounds` and plays it with the first installed player
 pub(crate) fn play_sound(url: &str, volume: f64) -> bool {
     let Some(folder) = SOUND_FOLDER.get().cloned() else { return false };
@@ -734,18 +725,14 @@ pub(crate) fn play_sound(url: &str, volume: f64) -> bool {
     let url = url.to_owned();
     let clamped = volume.clamp(0.0, 100.0);
     let started = std::thread::Builder::new().name("endcord-sound".into()).spawn(move || {
-        let path = folder.join(sound_file_for(&url));
-        if !path.is_file() {
-            match crate::net::get_bytes(&url) {
-                Ok((200, bytes)) if !bytes.is_empty() && bytes.len() < (16 << 20) => {
-                    _ = endcord_common::write_atomic(&path, &bytes);
-                }
-                _ => {
-                    SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
-                    return;
-                }
-            }
-        }
+        let Some(path) = crate::assets::sound_path(&folder, &url, || match crate::net::get_bytes(&url) {
+            Ok((200, bytes)) => Some(bytes),
+            _ => None,
+        }) else {
+            crate::settings::log_warn("sound: refused or unavailable cached asset");
+            SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
+            return;
+        };
         play_cached_sound(&path, clamped);
         SOUNDS_PLAYING.fetch_sub(1, Ordering::Relaxed);
     });

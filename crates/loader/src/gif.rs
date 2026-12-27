@@ -1,4 +1,6 @@
-//! Minimal GIF decoder for sprite sheets: the first frame only, as RGBA.
+//! Bounded single-frame GIF decoder for sprite sheets, as RGBA.
+
+pub const MAX_BYTES: usize = 1 << 20;
 
 /// A picture, four bytes a pixel (red, green, blue, alpha), rows top to bottom
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +38,9 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, length: usize) -> Option<&'a [u8]> {
-        let slice = self.bytes.get(self.at..self.at + length)?;
-        self.at += length;
+        let end = self.at.checked_add(length)?;
+        let slice = self.bytes.get(self.at..end)?;
+        self.at = end;
         Some(slice)
     }
 
@@ -54,15 +57,18 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The first picture of a GIF file
+/// A complete single-frame GIF, without trailing or animated data.
 pub fn decode(bytes: &[u8]) -> Option<Picture> {
+    if bytes.len() > MAX_BYTES || bytes.last() != Some(&0x3b) {
+        return None;
+    }
     let mut reader = Reader { bytes, at: 0 };
     let signature = reader.take(6)?;
     if signature != b"GIF87a" && signature != b"GIF89a" {
         return None;
     }
     let (width, height) = (reader.word()?, reader.word()?);
-    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+    if width == 0 || height == 0 || width > 512 || height > 512 {
         return None;
     }
     let flags = reader.byte()?;
@@ -77,14 +83,16 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
             0x21 => {
                 let label = reader.byte()?;
                 let data = reader.blocks()?;
-                if label == 0xf9 && data.len() >= 4 && data[0] & 1 != 0 {
-                    transparent = Some(data[3]);
+                if label == 0xf9 {
+                    if data.len() != 4 {
+                        return None;
+                    }
+                    transparent = (data[0] & 1 != 0).then_some(data[3]);
                 }
             }
             0x2c => {
                 let (left, top, w, h) = (reader.word()?, reader.word()?, reader.word()?, reader.word()?);
-                // Frames can't exceed the capped picture, or a bad file could ask for gigabytes
-                if w > width || h > height {
+                if w == 0 || h == 0 || left.checked_add(w)? > width || top.checked_add(h)? > height {
                     return None;
                 }
                 let packed = reader.byte()?;
@@ -96,7 +104,20 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
                 if !(2..=8).contains(&minimum) {
                     return None;
                 }
-                let indexes = lzw(&reader.blocks()?, minimum, w * h);
+                if palette.is_empty() || transparent.is_some_and(|index| usize::from(index) >= palette.len() / 3) {
+                    return None;
+                }
+                let indexes = lzw(&reader.blocks()?, minimum, w * h)?;
+                loop {
+                    match reader.byte()? {
+                        0x3b if reader.at == bytes.len() => break,
+                        0x21 => {
+                            reader.byte()?;
+                            reader.blocks()?;
+                        }
+                        _ => return None,
+                    }
+                }
                 let mut rgba = vec![0u8; width * height * 4];
                 let rows: Vec<usize> = if interlaced {
                     (0..h).step_by(8).chain((4..h).step_by(8)).chain((2..h).step_by(4)).chain((1..h).step_by(2)).collect()
@@ -105,12 +126,12 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
                 };
                 for (row_index, &row) in rows.iter().enumerate() {
                     for column in 0..w {
-                        let Some(&index) = indexes.get(row_index * w + column) else { break };
+                        let &index = indexes.get(row_index * w + column)?;
                         let (x, y) = (left + column, top + row);
-                        if x >= width || y >= height || Some(index) == transparent {
+                        if Some(index) == transparent {
                             continue;
                         }
-                        let Some(color) = palette.get(usize::from(index) * 3..usize::from(index) * 3 + 3) else { continue };
+                        let color = palette.get(usize::from(index) * 3..usize::from(index) * 3 + 3)?;
                         let at = (y * width + x) * 4;
                         rgba[at..at + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
                     }
@@ -122,8 +143,8 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
     }
 }
 
-/// GIF's LZW: up to `count` colour indexes from `data`, codes starting `minimum + 1` bits wide
-fn lzw(data: &[u8], minimum: u8, count: usize) -> Vec<u8> {
+/// Require exactly `count` colour indexes and a terminating LZW end code.
+fn lzw(data: &[u8], minimum: u8, count: usize) -> Option<Vec<u8>> {
     const MAX: usize = 4096;
     let clear = 1usize << minimum;
     let end = clear + 1;
@@ -140,9 +161,10 @@ fn lzw(data: &[u8], minimum: u8, count: usize) -> Vec<u8> {
     let (mut bits, mut held, mut at) = (0u32, 0u32, 0usize);
     let mut out = Vec::with_capacity(count);
     let mut string = Vec::new();
-    while out.len() < count {
+    let mut initialized = false;
+    loop {
         while held < width {
-            let Some(&byte) = data.get(at) else { return out };
+            let &byte = data.get(at)?;
             bits |= u32::from(byte) << held;
             held += 8;
             at += 1;
@@ -151,17 +173,24 @@ fn lzw(data: &[u8], minimum: u8, count: usize) -> Vec<u8> {
         bits >>= width;
         held -= width;
         if code == clear {
+            initialized = true;
             width = u32::from(minimum) + 1;
             next = end + 1;
             previous = None;
             continue;
         }
+        if !initialized {
+            return None;
+        }
         if code == end {
-            break;
+            return (out.len() == count && at == data.len()).then_some(out);
+        }
+        if out.len() == count {
+            return None;
         }
         let Some(last) = previous else {
             if code >= clear {
-                break;
+                return None;
             }
             out.push(code as u8);
             previous = Some(code);
@@ -172,7 +201,7 @@ fn lzw(data: &[u8], minimum: u8, count: usize) -> Vec<u8> {
         } else if code == next {
             first[last]
         } else {
-            break;
+            return None;
         };
         if next < MAX {
             prefix[next] = last as u16;
@@ -186,15 +215,23 @@ fn lzw(data: &[u8], minimum: u8, count: usize) -> Vec<u8> {
         string.clear();
         let mut walk = code;
         while walk >= clear {
+            if walk <= end || walk >= next || string.len() >= count - out.len() {
+                return None;
+            }
             string.push(suffix[walk]);
-            walk = usize::from(prefix[walk]);
+            let lower = usize::from(prefix[walk]);
+            if lower >= walk {
+                return None;
+            }
+            walk = lower;
         }
         string.push(suffix[walk]);
+        if string.len() > count - out.len() {
+            return None;
+        }
         out.extend(string.iter().rev());
         previous = Some(code);
     }
-    out.truncate(count);
-    out
 }
 
 #[cfg(test)]
@@ -246,6 +283,28 @@ mod tests {
         let row = |y| (0..4).map(|x| picture.at(x, y)).collect::<Vec<_>>();
         assert_eq!(row(0), [red, red, blue, blue]);
         assert_eq!(row(1), [blue, blue, red, red]);
+    }
+
+    #[test]
+    fn rejects_truncated_oversized_and_extra_frame_data() {
+        let bytes =
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+        assert!(decode(bytes).is_some());
+        for len in 0..bytes.len() {
+            assert!(decode(&bytes[..len]).is_none());
+        }
+        let mut bad = bytes.to_vec();
+        bad[6..8].copy_from_slice(&513u16.to_le_bytes());
+        assert!(decode(&bad).is_none());
+        let mut bad = bytes.to_vec();
+        bad[bytes.len() - 3] = 0; // removes LZW end code
+        assert!(decode(&bad).is_none());
+        let mut bad = bytes.to_vec();
+        bad.pop();
+        let image = bytes.iter().position(|byte| *byte == b',').unwrap();
+        bad.extend_from_slice(&bytes[image..]);
+        assert!(decode(&bad).is_none());
+        assert!(decode(&vec![0; MAX_BYTES + 1]).is_none());
     }
 
     #[test]

@@ -45,9 +45,12 @@ pub fn key_for(url: &str) -> String {
 /// https, plain ASCII, no spaces, quotes or control characters
 fn acceptable(url: &str) -> bool {
     url.len() <= LONGEST
-        && url.strip_prefix("https://").is_some_and(|rest| {
-            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        && crate::net::https_host(url).is_some_and(|host| {
             ["cdn.discordapp.com", "media.discordapp.net", "badges.equicord.org"].contains(&host)
+                && url
+                    .strip_prefix("https://")
+                    .and_then(|rest| rest.strip_prefix(host))
+                    .is_some_and(|path| path.split('?').next().is_some_and(|path| path.starts_with('/') && path.len() > 1))
         })
         && url.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`'))
 }
@@ -147,6 +150,11 @@ mod tests {
         assert!(add("t", "https://127.0.0.1/image.png").is_none());
         assert!(add("t", "https://cdn.discordapp.com.evil.example/image.png").is_none());
         assert!(add("t", "https://cdn.discordapp.com:444/image.png").is_none());
+        assert!(add("t", "https://cdn.discordapp.com/a.png#fragment").is_none());
+        assert!(add("t", "https://cdn.discordapp.com").is_none());
+        assert!(add("t", "https://cdn.discordapp.com/?format=png").is_none());
+        assert!(add("t", "https://cdn.discordapp.com%2Fexample.test/a.png").is_none());
+        assert!(acceptable("https://cdn.discordapp.com/a.png?ex=1&is=2&hm=3"));
         assert!(add("t", "https://x.example/a.png").is_none());
         assert!(add("t", &format!("https://x.example/{}", "a".repeat(1000))).is_none());
     }

@@ -94,37 +94,38 @@ fn fetch_sheet() {
     if SHEET.get().is_some() || FETCHING.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    _ = std::thread::Builder::new().name("endcord-oneko".into()).spawn(|| {
+    let started = std::thread::Builder::new().name("endcord-oneko".into()).spawn(|| {
         let cached = CACHE.get().map(|folder| folder.join("oneko.gif"));
-        let bytes = cached
-            .as_ref()
-            .and_then(|path| {
-                endcord_common::restrict_file(path);
-                std::fs::read(path).ok()
-            })
-            .filter(|bytes| gif::decode(bytes).is_some())
-            .or_else(|| {
-                let bytes = download(CAT_SHEET)?;
-                if let Some(path) = &cached {
-                    _ = endcord_common::write_atomic(path, &bytes);
-                }
-                Some(bytes)
-            });
-        let sheet = bytes.as_deref().and_then(gif::decode);
-        match &sheet {
-            Some(sheet) => log_info(&format!("pets: the cat's sheet is in ({}x{})", sheet.width, sheet.height)),
-            None => log_warn("pets: couldn't load the cat. The other pets still show, and turning the cat off and on retries."),
-        }
-        if sheet.is_some() {
-            _ = SHEET.set(sheet);
+        let sheet = match cached.as_deref().map(|path| crate::assets::read_bounded(path, gif::MAX_BYTES)) {
+            Some(Ok(Some(bytes))) => cat_sheet(&bytes),
+            Some(Err(_)) => None,
+            Some(Ok(None)) | None => {
+                let downloaded = crate::net::get_bytes(CAT_SHEET).ok().filter(|(status, _)| *status == 200);
+                downloaded.and_then(|(_, bytes)| {
+                    let picture = cat_sheet(&bytes)?;
+                    if let Some(path) = &cached {
+                        _ = endcord_common::write_atomic(path, &bytes);
+                    }
+                    Some(picture)
+                })
+            }
+        };
+        if let Some(sheet) = sheet {
+            log_info("pets: the cat's sheet is in");
+            _ = SHEET.set(Some(sheet));
+        } else {
+            log_warn("pets: invalid or unavailable cat sheet; clear its cache to try again");
         }
         FETCHING.store(false, std::sync::atomic::Ordering::Relaxed);
     });
+    if started.is_err() {
+        FETCHING.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
-fn download(url: &str) -> Option<Vec<u8>> {
-    let (status, bytes) = crate::net::get_bytes(url).ok()?;
-    ((200..300).contains(&status) && !bytes.is_empty()).then_some(bytes)
+fn cat_sheet(bytes: &[u8]) -> Option<Picture> {
+    let picture = gif::decode(bytes)?;
+    (picture.width == 256 && picture.height == 128).then_some(picture)
 }
 
 /// What a pet shows this tick

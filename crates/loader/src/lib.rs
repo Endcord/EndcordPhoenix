@@ -6,6 +6,8 @@
 //! release targets.
 
 mod api;
+#[cfg(any(unix, windows))]
+mod assets;
 pub mod check;
 pub mod gateway;
 pub mod guard;
