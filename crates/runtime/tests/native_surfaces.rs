@@ -9,8 +9,9 @@ fn unmeasured_context_menus_do_not_register_message_actions() {
             "menus",
             r#"export default definePlugin({
                 name: "Menus", description: "Context menu probes", authors: [],
+                apiVersion: 2, permissions: ["ui-actions"],
                 start(ctx) {
-                    for (const surface of ["user", "channel", "guild", "server"]) {
+                    for (const surface of ["user", "channel", "guild", "server", "role", "image", "attachment", "activity", "picker"]) {
                         if (ctx.ui.contextMenu(surface, { label: surface }, () => {}) !== null)
                             throw new Error("Unexpected menu: " + surface);
                     }
