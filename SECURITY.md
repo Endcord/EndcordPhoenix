@@ -20,6 +20,7 @@ Endcord runs inside Discord and can see what Discord sends and what you type bef
   hash, reviewed permissions and the live activation; revoking a grant invalidates pending requests. On Linux the authorization secret does not go in
   a temporary curl configuration file or command-line argument. Offline mode prevents new Endcord requests.
 - Data files use owner-only permissions on Unix; this is not encryption at rest. Logs and diagnostics omit plugin text.
+  The Privacy section's network activity list is memory-only and records hosts and counts, never URLs or content.
 - Updates are checked against signed `SHA256SUMS` and binary headers. The release signing keys are not in the repository;
   see `docs/RELEASING.md`.
 - Locators resolve to one function or fail. Discord builds Endcord does not recognise are left alone rather than

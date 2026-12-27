@@ -37,6 +37,10 @@ Offline mode stops new Endcord-managed fetches and cancels in-flight network wor
 network calls may only stop at a blocking-call boundary. Native Discord traffic, already-open external applications,
 and already-cached local media are separate.
 
+The Endcord Privacy section also shows a session-only list of plugin network destinations: plugin id, host, allowed and
+blocked counts and byte total. This list lives only in memory and can be cleared from the page; it is never written to
+disk and does not include URLs, query strings, headers or content.
+
 ## Local storage and diagnostics
 
 Endcord keeps settings, plugin storage, snapshots, logs, caches and update data in `%APPDATA%\EndcordPhoenix` on Windows

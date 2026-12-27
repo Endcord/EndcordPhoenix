@@ -288,6 +288,8 @@ pub enum Action {
     CleanLinks,
     /// Block all external network requests made by Endcord itself
     OfflineMode,
+    /// Forget the in-memory host and request counts shown on the Privacy section
+    ClearNetworkActivity,
     /// Delete the locator cache so the next start scans Discord again
     ClearCache,
     /// Ask for confirmation before scheduling a data purge.
@@ -1741,7 +1743,44 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     let mut privacy = Section::new("Privacy");
     privacy.switch(Action::BlockTelemetry, "Block Discord telemetry", "Block analytics and crash reports sent to Discord.", config.block_telemetry);
     privacy.switch(Action::CleanLinks, "Strip tracking from opened links", "Remove tracking parameters before opening links.", config.clean_links);
-    privacy.switch(Action::OfflineMode, "Offline mode", "Stop Endcord network requests, including updates and plugin downloads.", config.offline_mode);
+    privacy.switch(
+        Action::OfflineMode,
+        "Offline mode",
+        "Stop Endcord network requests, including updates and plugin downloads. Discord's own traffic continues.",
+        config.offline_mode,
+    );
+    let activity = crate::activity::entries();
+    if activity.is_empty() {
+        privacy.note("No plugin network requests recorded since Discord started. Only hosts and counts stay in memory, never URLs or content.");
+    } else {
+        let allowed: u64 = activity.iter().map(|entry| entry.allowed).sum();
+        let blocked: u64 = activity.iter().map(|entry| entry.blocked).sum();
+        let bytes: u64 = activity.iter().map(|entry| entry.bytes).sum();
+        let plugins: std::collections::BTreeSet<&str> = activity.iter().map(|entry| entry.plugin.as_str()).collect();
+        let hosts: std::collections::BTreeSet<&str> = activity.iter().map(|entry| entry.host.as_str()).collect();
+        privacy.note(format!(
+            "This session: {allowed} allowed, {blocked} blocked across {} and {} ({}). Only hosts and counts stay in memory, never URLs or content.",
+            plural(hosts.len(), "host", "hosts"),
+            plural(plugins.len(), "plugin", "plugins"),
+            crate::activity::format_bytes(bytes)
+        ));
+        let mut shown = activity;
+        shown.sort_by(|a, b| (b.allowed + b.blocked).cmp(&(a.allowed + a.blocked)).then_with(|| a.plugin.cmp(&b.plugin)).then_with(|| a.host.cmp(&b.host)));
+        for entry in shown.iter().take(8) {
+            privacy.note(format!(
+                "{} -> {}: {} allowed, {} blocked, {}",
+                entry.plugin,
+                entry.host,
+                entry.allowed,
+                entry.blocked,
+                crate::activity::format_bytes(entry.bytes)
+            ));
+        }
+        if shown.len() > 8 {
+            privacy.note(format!("and {} more plugin-host pairs.", shown.len() - 8));
+        }
+        privacy.button("Clear network activity", "Forget these hosts and counts until Discord restarts.", button("Clear", Action::ClearNetworkActivity));
+    }
     use crate::privacy_data::Purge;
     if let Some(purge) = view.privacy_confirmation {
         privacy.note(match purge {
@@ -2536,6 +2575,11 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::BlockTelemetry => config_change(&|config| config.block_telemetry = on).map(|()| None),
         Action::CleanLinks => config_change(&|config| config.clean_links = on).map(|()| None),
         Action::OfflineMode => config_change(&|config| config.offline_mode = on).map(|()| None),
+        Action::ClearNetworkActivity if on => {
+            crate::activity::clear();
+            Ok(None)
+        }
+        Action::ClearNetworkActivity => Ok(None),
         Action::Location(location) if on => config_change(&|config| config.settings_location = *location).map(|()| Some(Effect::Location(*location))),
         Action::ClearCache if on => match fs::remove_dir_all(paths.cache()) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -3558,6 +3602,27 @@ mod tests {
         let page = build(&paths, "overview", &silent_typing(), "0.1.0", &View::default());
         assert_eq!(page.header.status, Some(line("unknown build", Tone::Bad)));
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn privacy_section_shows_bounded_network_hosts_and_clears_them() {
+        let _guard = crate::activity::TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let paths = scratch("network-activity");
+        crate::activity::clear();
+        crate::activity::record_allowed("clear-urls", "raw.githubusercontent.com", 2048);
+        crate::activity::record_blocked("clear-urls", "example.com");
+        let page = build(&paths, "overview", &silent_typing(), "0.1.0", &View::default());
+        let privacy = page.section("Privacy").unwrap();
+        let notes: Vec<&str> = privacy.items.iter().filter_map(|item| if let Item::Note(text) = item { Some(text.as_str()) } else { None }).collect();
+        assert!(notes.iter().any(|note| note.contains("1 allowed, 1 blocked") && note.contains("2 hosts") && note.contains("1 plugin")), "{notes:?}");
+        assert!(notes.iter().any(|note| note.contains("clear-urls -> raw.githubusercontent.com: 1 allowed, 0 blocked, 2.0 KiB")), "{notes:?}");
+        assert!(notes.iter().any(|note| note.contains("clear-urls -> example.com: 0 allowed, 1 blocked, 0 B")), "{notes:?}");
+        let mut view = View::default();
+        assert_eq!(act(&paths, &Action::ClearNetworkActivity, true, &mut view).unwrap(), None);
+        assert!(crate::activity::entries().is_empty());
+        let page = build(&paths, "overview", &silent_typing(), "0.1.0", &View::default());
+        assert!(page.notes().any(|note| note.starts_with("No plugin network requests recorded")));
+        _ = std::fs::remove_dir_all(&paths.root);
     }
 
     #[test]

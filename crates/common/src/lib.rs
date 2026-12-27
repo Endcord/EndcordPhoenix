@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod activity;
 pub mod backup;
 pub mod boot;
 pub mod guard;

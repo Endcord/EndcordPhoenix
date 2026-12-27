@@ -144,6 +144,10 @@ impl Host for PhoenixHost {
             .name("endcord-api".into())
             .spawn(move || {
                 let answer = crate::api::call(&data);
+                if let Ok(response) = &answer {
+                    let bytes = serde_json::to_vec(&response.body).map_or(0, |body| body.len());
+                    endcord_common::activity::record_allowed(&plugin, "discord.com", bytes);
+                }
                 drop(permit);
                 crate::running::api_answered(plugin, request, answer);
             })
@@ -207,19 +211,25 @@ impl Host for PhoenixHost {
     }
 
     fn play_sound(&self, plugin: &str, url: &str, volume: f64) -> bool {
+        let host = crate::net::https_host(url).unwrap_or("invalid");
         if !allowed_sound(plugin, url) {
+            endcord_common::activity::record_blocked(plugin, host);
             self.log.write(plugin, Level::Warn, "ui.playSound: unapproved sound URL");
             return false;
         }
         #[cfg(windows)]
-        return crate::sound::play(url, volume);
+        let played = crate::sound::play(url, volume);
         #[cfg(unix)]
-        return crate::unix::play_sound(url, volume);
+        let played = crate::unix::play_sound(url, volume);
         #[cfg(not(any(windows, unix)))]
-        {
+        let played = {
             let _ = (url, volume);
             false
+        };
+        if played {
+            endcord_common::activity::record_allowed(plugin, host, 0);
         }
+        played
     }
 
     fn current_channel(&self) -> Option<String> {

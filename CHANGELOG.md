@@ -47,6 +47,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   Linux curl receives sensitive request content through stdin and cancels in-flight requests when offline mode changes.
 - Require SHA-256 approval of third-party source before execution, reject built-in ID shadowing, and prevent silent
   replacement of linked plugins or executing disabled unapproved scripts. Show risky plugin warnings on their cards.
+- The Privacy section shows session-only plugin network activity: each plugin and host with allowed and blocked counts
+  and bytes, held in memory only and clearable from the page. URLs, queries and content are never recorded.
 - Protect Unix data and log files, omit plugin-supplied log text and raw diagnostics, and write cached pet images atomically.
   New snapshots contain only plugin switches. Add confirmed cleanup on restart and optional Message Logger retention.
 - Rename the legacy EncryptedMessage display to Legacy Message Obfuscation and make its lack of confidentiality explicit.

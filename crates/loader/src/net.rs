@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use endcord_common::Paths;
+use endcord_common::{Paths, activity};
 use serde::Deserialize;
 
 #[cfg(not(windows))]
@@ -171,14 +171,17 @@ impl<'a> RequestCheck<'a> {
 
 /// `done` runs on the request's thread
 pub fn fetch(paths: &Paths, plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 'static) {
+    let host_label = https_host(&request.url).map(|host| host.to_ascii_lowercase()).unwrap_or_else(|| "invalid".into());
     let online = match Online::current() {
         Ok(online) => online,
         Err(error) => {
+            activity::record_blocked(plugin, &host_label);
             done(Answer::Failed(error));
             return;
         }
     };
     if !["GET", "POST", "HEAD"].contains(&request.method.to_ascii_uppercase().as_str()) {
+        activity::record_blocked(plugin, &host_label);
         done(Answer::Failed(format!("{} isn't a method plugins may use", request.method)));
         return;
     }
@@ -192,15 +195,22 @@ pub fn fetch(paths: &Paths, plugin: &str, request: Request, done: impl FnOnce(An
     let grant = match NetworkGrant::admit(paths, plugin, &request.url) {
         Ok(grant) => grant,
         Err(error) => {
+            activity::record_blocked(plugin, &host_label);
             drop(slot);
             done(Answer::Failed(error.into()));
             return;
         }
     };
+    let plugin_name = plugin.to_owned();
     // A thread that doesn't start drops the closure, and with it the slot
     _ = std::thread::Builder::new().name("endcord-fetch".into()).spawn(move || {
         let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&request, online, grant.as_ref())))
             .unwrap_or_else(|_| Answer::Failed("the request failed".into()));
+        let bytes = match &answer {
+            Answer::Done { body, .. } => body.len(),
+            Answer::Failed(_) => 0,
+        };
+        activity::record_allowed(&plugin_name, &host_label, bytes);
         drop(slot);
         done(answer);
     });
@@ -762,6 +772,21 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         fetch(&paths, "unapproved-test-plugin", request, move |answer| _ = sender.send(answer));
         assert!(matches!(receiver.recv().unwrap(), Answer::Failed(error) if error == DENIED));
+    }
+
+    #[test]
+    fn denied_fetch_is_counted_by_host_without_the_url() {
+        let plugin = "activity-denied-test";
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let request = Request { url: "https://example.com/private/path?token=secret".into(), method: "GET".into(), headers: Vec::new(), body: None };
+        fetch(&test_paths(), plugin, request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
+        assert!(receiver.recv().unwrap());
+        let entries = activity::entries();
+        let entry = entries.iter().find(|entry| entry.plugin == plugin).expect("denied request is counted");
+        assert_eq!(entry.host, "example.com");
+        assert_eq!(entry.blocked, 1);
+        assert!(!entry.host.contains("secret") && !entry.host.contains('/'), "no URL path or query is kept");
+        activity::clear();
     }
 
     #[test]
