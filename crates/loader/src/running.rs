@@ -43,6 +43,7 @@ pub(crate) fn early_log() -> Option<&'static Arc<Log>> {
 /// Opens the log, kept for [`early_log`]
 pub(crate) fn open_log(paths: &Paths) -> Arc<Log> {
     let log = Arc::new(Log::open(&paths.log()));
+    let _ = log.retain(Config::load(paths).log_retention, SystemTime::now());
     _ = LOG.set(log.clone());
     log
 }
@@ -375,6 +376,7 @@ const MEMORY_EVERY: u64 = 30;
 fn watch(chores: Chores) {
     let Some(loader) = LOADER.get() else { return };
     let mut ticks = 0u64;
+    let mut retention = Config::load(&loader.paths).log_retention;
     // Once Discord has stayed up this long, the start was a good one (see `endcord_common::boot`)
     let (up, mut proved) = (std::time::Instant::now(), false);
     // Each running plugin's runtime memory in KiB and running time in milliseconds, as last sampled
@@ -392,6 +394,10 @@ fn watch(chores: Chores) {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let config = Config::load(&loader.paths);
             DEBUG_LOG.store(config.debug_log, Ordering::Relaxed);
+            if config.log_retention != retention || ticks.is_multiple_of(3600) {
+                retention = config.log_retention;
+                let _ = loader.log.retain(retention, SystemTime::now());
+            }
             // Saves made before this sync reach their plugins after it. One made during it waits for the next.
             let saved = take_after_save();
             // Hold the folder only for the sync. The settings page reads the catalog while drawing, and what follows

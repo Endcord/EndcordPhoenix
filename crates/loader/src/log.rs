@@ -2,11 +2,12 @@
 //! The loader logs event names and counts, never plugin-supplied payloads.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use endcord_common::LogRetention;
 use endcord_runtime::Level;
 
 /// Past this size the log moves to `endcord.old.log`, at the next start or as it's written
@@ -45,6 +46,23 @@ impl Log {
         .ok();
         let size = file.as_ref().and_then(|file| file.metadata().ok()).map_or(0, |meta| meta.len());
         Self { open: Mutex::new(Open { file, path: path.to_owned(), size, limit }) }
+    }
+
+    pub fn retain(&self, retention: LogRetention, now: SystemTime) -> io::Result<()> {
+        let Some(age) = retention.age() else { return Ok(()) };
+        let cutoff = timestamp(now.checked_sub(age).unwrap_or(UNIX_EPOCH));
+        let mut open = self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(parent) = open.path.parent() {
+            private_directory(parent)?;
+        }
+        // Close before replacing on Windows. The same lock excludes concurrent log writes.
+        open.file = None;
+        prune(&open.path.with_extension("old.log"), cutoff.as_bytes(), open.limit * 2)?;
+        prune(&open.path, cutoff.as_bytes(), open.limit * 2)?;
+        let file = open_private_file(&open.path)?;
+        open.size = file.metadata()?.len();
+        open.file = Some(file);
+        Ok(())
     }
 
     pub fn write(&self, source: &str, level: Level, message: &str) {
@@ -91,6 +109,62 @@ impl Log {
     }
 }
 
+fn dated_line(line: &[u8]) -> Option<&[u8]> {
+    let date = line.get(..23)?;
+    if line.get(23) != Some(&b' ') {
+        return None;
+    }
+    for (index, &byte) in date.iter().enumerate() {
+        let valid = match index {
+            4 | 7 => byte == b'-',
+            10 => byte == b' ',
+            13 | 16 => byte == b':',
+            19 => byte == b'.',
+            _ => byte.is_ascii_digit(),
+        };
+        if !valid {
+            return None;
+        }
+    }
+    Some(date)
+}
+
+fn prune(path: &Path, cutoff: &[u8], limit: u64) -> io::Result<()> {
+    private_existing_file(path)?;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    check_log_file(&metadata)?;
+    // Older releases may have left logs bigger than the current rotation limit.
+    let start = metadata.len().saturating_sub(limit);
+    let mut partial = false;
+    if start > 0 {
+        file.seek(SeekFrom::Start(start - 1))?;
+        let mut previous = [0];
+        file.read_exact(&mut previous)?;
+        partial = previous[0] != b'\n';
+    }
+    let mut contents = Vec::new();
+    file.take(limit).read_to_end(&mut contents)?;
+    let mut kept = Vec::with_capacity(contents.len());
+    for line in contents.split_inclusive(|&byte| byte == b'\n') {
+        if partial {
+            partial = false;
+            continue;
+        }
+        if dated_line(line).is_some_and(|date| date >= cutoff) {
+            kept.extend_from_slice(line);
+        }
+    }
+    if start != 0 || kept.len() != contents.len() {
+        endcord_common::write_atomic(path, &kept)?;
+    }
+    Ok(())
+}
+
 fn private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -129,6 +203,14 @@ fn private_existing_file(path: &Path) -> io::Result<()> {
 fn check_log_file(metadata: &fs::Metadata) -> io::Result<()> {
     if !metadata.is_file() {
         return Err(io::Error::other("log path is not a regular file"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return Err(io::Error::other("log path is a reparse point"));
+        }
     }
     #[cfg(unix)]
     {
@@ -252,6 +334,48 @@ mod tests {
         Log::open(&path).info("not written");
         assert_eq!(fs::read_to_string(&target).unwrap(), "unrelated data");
         assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+        _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn age_retention_prunes_both_logs_and_keeps_writing() {
+        let folder = std::env::temp_dir().join(format!("endcord-age-log-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("endcord.log");
+        let old = path.with_extension("old.log");
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_345_109);
+        let before = format!("{} [endcord] INFO old\n", timestamp(now - Duration::from_secs(90_000)));
+        let recent = format!("{} [endcord] INFO new\n", timestamp(now - Duration::from_secs(300)));
+        for file in [&path, &old] {
+            fs::write(file, format!("{before}undated private legacy line\n{recent}")).unwrap();
+        }
+        let log = Log::open_with(&path, 1000);
+        log.retain(LogRetention::SizeOnly, now).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(&before));
+        log.retain(LogRetention::Day, now).unwrap();
+        for file in [&path, &old] {
+            assert_eq!(fs::read_to_string(file).unwrap(), recent);
+        }
+        log.info("still writing");
+        assert!(fs::read_to_string(&path).unwrap().ends_with("still writing\n"));
+        drop(log);
+        _ = fs::remove_dir_all(folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn age_retention_never_follows_a_linked_old_log() {
+        use std::os::unix::fs::symlink;
+        let folder = std::env::temp_dir().join(format!("endcord-age-links-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("endcord.log");
+        let target = folder.join("keep.txt");
+        fs::write(&target, "unrelated data").unwrap();
+        let log = Log::open_with(&path, 1000);
+        symlink(&target, path.with_extension("old.log")).unwrap();
+        assert!(log.retain(LogRetention::Day, SystemTime::now()).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "unrelated data");
+        drop(log);
         _ = fs::remove_dir_all(folder);
     }
 

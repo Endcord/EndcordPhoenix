@@ -1,12 +1,12 @@
 //! The plugin engine's host on Phoenix: plugin files, the log, the signed-in user, notifications and pets.
 
 use std::collections::HashMap;
-use std::fs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
+use std::{fs, io};
 
-use endcord_common::{Paths, write_atomic};
+use endcord_common::{Config, Paths, write_atomic};
 use endcord_runtime::{ApiRequest, ApiResponse, Area, Host, Level};
 
 use crate::log::Log;
@@ -19,6 +19,34 @@ pub struct PhoenixHost {
     names: RwLock<HashMap<String, String>>,
     /// Errors each plugin logged since start, for the Endcord page's health card
     errors: RwLock<HashMap<String, u32>>,
+    /// Selected once before plugins start. Settings still use their ordinary files.
+    session_storage: Option<RwLock<SessionStorage>>,
+}
+
+const SESSION_BYTES: usize = 64 << 20;
+const PLUGIN_BYTES: usize = 16 << 20;
+const SESSION_PLUGINS: usize = 4096;
+
+#[derive(Default)]
+struct SessionStorage {
+    data: HashMap<String, String>,
+    bytes: usize,
+}
+
+impl SessionStorage {
+    fn put(&mut self, plugin: &str, json: &str, limit: usize) -> io::Result<()> {
+        if !endcord_common::valid_plugin_id(plugin) || json.len() > PLUGIN_BYTES {
+            return Err(io::Error::other("invalid plugin storage"));
+        }
+        let previous = self.data.get(plugin).map(String::len);
+        let bytes = self.bytes - previous.unwrap_or(0) + json.len();
+        if bytes > limit || (previous.is_none() && self.data.len() >= SESSION_PLUGINS) {
+            return Err(io::Error::other("session-only storage limit reached"));
+        }
+        self.data.insert(plugin.to_owned(), json.to_owned());
+        self.bytes = bytes;
+        Ok(())
+    }
 }
 
 // The authenticated capability belongs to a single built-in plugin. Admission is before spawning a worker,
@@ -44,7 +72,8 @@ impl Drop for ApiPermit {
 
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
-        Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default() }
+        let session_storage = Config::load(&paths).session_only_storage.then(RwLock::default);
+        Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default(), session_storage }
     }
 
     pub fn errors(&self, plugin: &str) -> u32 {
@@ -83,6 +112,9 @@ impl Host for PhoenixHost {
     }
 
     fn try_read(&self, plugin: &str, area: Area) -> std::io::Result<Option<String>> {
+        if let Some(storage) = self.session_storage.as_ref().filter(|_| area == Area::Data) {
+            return Ok(storage.read().map_err(|_| io::Error::other("session-only storage unavailable"))?.data.get(plugin).cloned());
+        }
         match fs::read_to_string(self.file(plugin, area)) {
             Ok(data) => Ok(Some(data)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -95,7 +127,12 @@ impl Host for PhoenixHost {
     }
 
     fn try_write(&self, plugin: &str, area: Area, json: &str) -> std::io::Result<()> {
-        write_atomic(&self.file(plugin, area), json.as_bytes()).inspect_err(|error| {
+        let result = if let Some(storage) = self.session_storage.as_ref().filter(|_| area == Area::Data) {
+            storage.write().map_err(|_| io::Error::other("session-only storage unavailable"))?.put(plugin, json, SESSION_BYTES)
+        } else {
+            write_atomic(&self.file(plugin, area), json.as_bytes())
+        };
+        result.inspect_err(|error| {
             self.log(plugin, Level::Error, &format!("couldn't save {area:?}: {error}"));
         })
     }
@@ -462,6 +499,75 @@ pub(crate) fn copy_to_clipboard(text: &str) -> bool {
 #[cfg(test)]
 mod privacy_tests {
     use super::*;
+
+    #[test]
+    fn session_only_storage_keeps_saved_files_untouched_until_next_session() {
+        let folder = std::env::temp_dir().join(format!("endcord-session-store-{}", std::process::id()));
+        let paths = Paths::at(&folder);
+        write_atomic(&paths.storage("one"), br#"{"old":1}"#).unwrap();
+        write_atomic(&paths.settings("one"), br#"{"setting":1}"#).unwrap();
+        let log = Arc::new(Log::open(&paths.log()));
+        let mut config = Config::load(&paths);
+        config.session_only_storage = true;
+        config.save(&paths).unwrap();
+        let host = Arc::new(PhoenixHost::new(paths.clone(), log.clone()));
+        let mut engine = endcord_runtime::Engine::new(host.clone(), endcord_runtime::Options::default()).unwrap();
+        engine
+            .load(
+                "counter",
+                r#"export default definePlugin({ name: "Counter", description: "Test", authors: [],
+            start(ctx) { ctx.storage.set("starts", (ctx.storage.get("starts") ?? 0) + 1); }
+        });"#,
+            )
+            .unwrap();
+        engine.start("counter").unwrap();
+        engine.stop("counter").unwrap();
+        engine.start("counter").unwrap();
+        assert_eq!(host.try_read("counter", Area::Data).unwrap().as_deref(), Some(r#"{"starts":2}"#));
+        assert!(!paths.storage("counter").exists());
+        drop(engine);
+        assert_eq!(host.try_read("one", Area::Data).unwrap(), None);
+        assert_eq!(host.try_read("one", Area::Settings).unwrap().as_deref(), Some(r#"{"setting":1}"#));
+        host.try_write("one", Area::Data, r#"{"temporary":2}"#).unwrap();
+        host.try_write("one", Area::Settings, r#"{"setting":2}"#).unwrap();
+        host.try_write("two", Area::Data, "{}").unwrap();
+        assert_eq!(host.try_read("one", Area::Data).unwrap().as_deref(), Some(r#"{"temporary":2}"#));
+        assert_eq!(fs::read_to_string(paths.storage("one")).unwrap(), r#"{"old":1}"#);
+        assert_eq!(fs::read_to_string(paths.settings("one")).unwrap(), r#"{"setting":2}"#);
+        assert!(!paths.storage("two").exists());
+
+        config.session_only_storage = false;
+        config.save(&paths).unwrap();
+        host.try_write("one", Area::Data, "{}").unwrap();
+        assert_eq!(fs::read_to_string(paths.storage("one")).unwrap(), r#"{"old":1}"#, "switch applies at restart");
+        drop(host);
+        let host = PhoenixHost::new(paths.clone(), log.clone());
+        assert_eq!(host.try_read("one", Area::Data).unwrap().as_deref(), Some(r#"{"old":1}"#));
+        assert_eq!(host.try_read("two", Area::Data).unwrap(), None);
+        assert_eq!(host.try_read("counter", Area::Data).unwrap(), None);
+        config.session_only_storage = true;
+        config.save(&paths).unwrap();
+        drop(host);
+        let host = PhoenixHost::new(paths, log.clone());
+        assert_eq!(host.try_read("one", Area::Data).unwrap(), None);
+        drop(host);
+        drop(log);
+        _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn session_storage_refuses_overflow_without_losing_existing_values() {
+        let mut store = SessionStorage::default();
+        store.put("one", "1234", 8).unwrap();
+        store.put("two", "56", 8).unwrap();
+        assert!(store.put("one", "1234567", 8).is_err());
+        assert!(store.put("three", "789", 8).is_err());
+        assert_eq!(store.data.get("one").unwrap(), "1234");
+        assert_eq!(store.bytes, 6);
+        store.put("one", "", 8).unwrap();
+        store.put("three", "789", 8).unwrap();
+        assert_eq!(store.bytes, 5);
+    }
 
     #[test]
     fn plugin_log_keeps_error_count_but_not_private_text() {

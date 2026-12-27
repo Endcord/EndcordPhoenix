@@ -387,8 +387,12 @@ pub struct Config {
     pub start_minimized: bool,
     /// Where the Endcord Settings group sits in Discord's settings sidebar
     pub settings_location: SettingsLocation,
-    /// Write every event the plugins see to the log
+    /// Write event metadata and request decisions to the log
     pub debug_log: bool,
+    /// Optional maximum age for retained log lines.
+    pub log_retention: LogRetention,
+    /// Keep plugin storage in memory for the entire next client session, leaving saved files alone.
+    pub session_only_storage: bool,
     /// Log where Discord crashes, from the next start (`ENDCORD_CRASH_PROBE` does the same)
     pub crash_probe: bool,
     /// A version gone back from, never offered again (a newer one is)
@@ -420,6 +424,8 @@ impl Default for Config {
             start_minimized: false,
             settings_location: SettingsLocation::default(),
             debug_log: false,
+            log_retention: LogRetention::default(),
+            session_only_storage: false,
             crash_probe: false,
             skip_version: None,
             plugin_links: BTreeMap::new(),
@@ -430,6 +436,39 @@ impl Default for Config {
             clean_links: true,
             offline_mode: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogRetention {
+    #[default]
+    SizeOnly,
+    Day,
+    Week,
+    Month,
+}
+
+impl LogRetention {
+    pub const ALL: [Self; 4] = [Self::SizeOnly, Self::Day, Self::Week, Self::Month];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SizeOnly => "Size limit only",
+            Self::Day => "1 day",
+            Self::Week => "7 days",
+            Self::Month => "30 days",
+        }
+    }
+
+    pub fn age(self) -> Option<std::time::Duration> {
+        let days = match self {
+            Self::SizeOnly => return None,
+            Self::Day => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+        };
+        Some(std::time::Duration::from_secs(days * 86_400))
     }
 }
 
