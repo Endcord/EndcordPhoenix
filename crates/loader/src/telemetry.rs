@@ -193,7 +193,7 @@ unsafe extern "C-unwind" fn send_request_detour(client: usize, method: usize, pa
             if count.is_power_of_two()
                 && let Some(log) = crate::running::early_log()
             {
-                log.info(&format!("telemetry: blocked {count} request(s) (latest: {path})"));
+                log.info(&format!("telemetry: blocked {count} request(s)"));
             }
         }
     }

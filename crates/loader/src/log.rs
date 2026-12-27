@@ -68,10 +68,13 @@ impl Log {
             open.file = open_private_file(&open.path).ok();
             open.size = 0;
         }
-        if let Some(file) = open.file.as_mut()
-            && file.write_all(line.as_bytes()).is_ok()
-        {
-            open.size += line.len() as u64;
+        if let Some(file) = open.file.as_mut() {
+            if file.write_all(line.as_bytes()).is_ok() {
+                open.size += line.len() as u64;
+            } else {
+                // A failed write may already have written part of the line.
+                open.file = None;
+            }
         }
     }
 
@@ -114,13 +117,25 @@ fn private_existing_file(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    check_log_file(&metadata)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn check_log_file(metadata: &fs::Metadata) -> io::Result<()> {
     if !metadata.is_file() {
         return Err(io::Error::other("log path is not a regular file"));
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(io::Error::other("log file is hard-linked"));
+        }
     }
     Ok(())
 }
@@ -135,6 +150,7 @@ fn open_private_file(path: &Path) -> io::Result<File> {
         options.mode(0o600);
     }
     let file = options.open(path)?;
+    check_log_file(&file.metadata()?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -216,6 +232,26 @@ mod tests {
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(&old), 0o600);
         drop(log);
+        _ = fs::remove_dir_all(folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_logs_fail_closed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = std::env::temp_dir().join(format!("endcord-linked-log-{}", std::process::id()));
+        let path = folder.join("logs/endcord.log");
+        let target = folder.join("keep.txt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&target, "unrelated data").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&target, &path).unwrap();
+        Log::open(&path).info("not written");
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&target, &path).unwrap();
+        Log::open(&path).info("not written");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "unrelated data");
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
         _ = fs::remove_dir_all(folder);
     }
 

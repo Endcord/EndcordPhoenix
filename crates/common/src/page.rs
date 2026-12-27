@@ -16,7 +16,7 @@ use crate::{Config, NAME, Paths, PluginStatus, SettingsLocation, Status, guard, 
 pub enum Place {
     Home,
     Plugins,
-    /// The log file, which also holds every plugin notification
+    /// The local log file
     Log,
     /// The source repository on GitHub
     Source,
@@ -37,8 +37,11 @@ impl Place {
             Place::Home => folder(paths.root.clone()),
             Place::Plugins => folder(paths.plugins()),
             Place::Log => {
-                fs::create_dir_all(paths.logs())?;
-                Ok(paths.log().display().to_string())
+                let path = paths.log();
+                if !fs::symlink_metadata(paths.logs()).is_ok_and(|meta| meta.is_dir()) || !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                    return Err(io::Error::other("no regular log file"));
+                }
+                Ok(path.display().to_string())
             }
             Place::Source => Ok(format!("https://github.com/{}", repository())),
             Place::Releases => Ok(format!("https://github.com/{}/releases", repository())),
@@ -119,6 +122,7 @@ pub struct View {
     pub finding: bool,
     /// A data deletion request waiting for a second, explicit confirmation.
     pub privacy_confirmation: Option<crate::privacy_data::Purge>,
+    pub diagnostic_preview: Option<String>,
 }
 
 /// A plugin setting being typed into
@@ -278,7 +282,7 @@ pub enum Action {
         plugin: String,
         key: String,
     },
-    /// Write every event plugins see to the log
+    /// Log event metadata and request decisions, never bodies
     DebugLog,
     /// Log where Discord crashes, from the next start
     CrashProbe,
@@ -304,8 +308,10 @@ pub enum Action {
     RestoreSnapshot(u64),
     /// Go back to the version the last update replaced, and restart Discord on it
     RollBack,
-    /// Copy what a bug report needs to the clipboard
+    PreviewDiagnostics,
+    /// Copy the exact report being previewed to the clipboard
     CopyDiagnostics,
+    CloseDiagnostics,
     /// Download the plugins installed from links again
     UpdateLinked,
     /// Put these settings of a plugin back to their defaults
@@ -1782,23 +1788,52 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         privacy.button("Clear network activity", "Forget these hosts and counts until Discord restarts.", button("Clear", Action::ClearNetworkActivity));
     }
     use crate::privacy_data::Purge;
-    if let Some(purge) = view.privacy_confirmation {
+    if let Some(purge) = &view.privacy_confirmation {
         privacy.note(match purge {
-            Purge::Storage => "Permanently remove every plugin's local storage on restart, including cached profiles and logged messages. Settings remain.",
-            Purge::All => "Permanently remove Endcord settings, plugins, storage, snapshots, logs, caches and old backups on restart. Discord and Endcord binaries stay installed.",
+            Purge::Storage => "Permanently remove every plugin's local storage on restart, including cached profiles and logged messages. Settings remain.".into(),
+            Purge::PluginStorage(id) => format!("Permanently remove saved storage for {id} on restart. Other plugins and all settings remain."),
+            Purge::Logs => "Permanently remove Endcord's current and rotated logs on restart. New logs will be created during the next session.".into(),
+            Purge::LegacyBackups => "Permanently remove old installer backup folders on restart. The current installation and update rollback are kept.".into(),
+            Purge::All => "Permanently remove Endcord settings, plugins, storage, snapshots, logs, caches and old backups on restart. Discord and Endcord binaries stay installed.".into(),
         });
         privacy.button(
             "Confirm permanent deletion",
             "Discord will be restarted before any files are removed.",
-            button("Delete and restart", Action::PrivacyConfirm(purge)),
+            button("Delete and restart", Action::PrivacyConfirm(purge.clone())),
         );
         privacy.button("Keep data", "Cancel the deletion", button("Cancel", Action::PrivacyCancel));
     } else {
+        match crate::privacy_data::stored_plugins(paths) {
+            Ok(plugins) if plugins.is_empty() => privacy.note("No plugin storage files on disk."),
+            Ok(plugins) => {
+                privacy.note("Saved plugin storage (file size and last write, not contents). Enabled plugins may create new storage after restart.");
+                for plugin in plugins {
+                    let bytes = crate::activity::format_bytes(plugin.bytes);
+                    let modified = plugin.modified_at.map(ago).unwrap_or_else(|| "unknown".into());
+                    privacy.button(
+                        plugin.id.clone(),
+                        format!("{bytes}, last written {modified}"),
+                        button("Clear", Action::PrivacyRequest(Purge::PluginStorage(plugin.id))),
+                    );
+                }
+            }
+            Err(_) => privacy.note("Could not inspect plugin storage safely."),
+        }
         privacy.button(
             "Clear plugin storage",
             "Remove locally saved plugin data, including message history and profile caches.",
             button("Clear", Action::PrivacyRequest(Purge::Storage)),
         );
+        privacy.button("Clear logs", "Remove current and rotated logs on restart.", button("Clear", Action::PrivacyRequest(Purge::Logs)));
+        match crate::privacy_data::legacy_backups(paths) {
+            Ok(backups) if !backups.is_empty() => privacy.button(
+                "Remove legacy installer backups",
+                format!("{}; the active update rollback is kept.", plural(backups.len(), "old backup", "old backups")),
+                button("Delete", Action::PrivacyRequest(Purge::LegacyBackups)),
+            ),
+            Err(_) => privacy.note("Could not inspect legacy installer backups safely."),
+            _ => {}
+        }
         privacy.button(
             "Delete Endcord data",
             "Reset local Endcord data and remove old backups. This cannot be undone.",
@@ -1807,17 +1842,34 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     }
 
     let mut developer = Section::new("Developer");
-    developer.switch(Action::DebugLog, "Debug logging", "Writes every event plugins see to the log", config.debug_log);
+    developer.switch(Action::DebugLog, "Debug logging", "Logs event metadata and request decisions, not messages or URLs", config.debug_log);
     #[cfg(windows)]
     developer.switch(Action::CrashProbe, "Crash probe", "Logs where Discord crashes. Takes effect after a relaunch.", config.crash_probe);
-    developer.button("Log", "Inspect Endcord's log locally; private plugin message bodies are omitted", button("Open", Action::Open(Place::Log)));
+    developer.button("Log", "Inspect the local log; old logs may contain private content. Do not share raw logs.", button("Open", Action::Open(Place::Log)));
+    if fs::symlink_metadata(paths.logs()).is_ok_and(|meta| meta.is_dir()) {
+        for (label, path) in [("Current log", paths.log()), ("Previous log", paths.log().with_extension("old.log"))] {
+            if let Ok(meta) = fs::symlink_metadata(path)
+                && meta.is_file()
+            {
+                developer.note(format!("{label}: {}", crate::activity::format_bytes(meta.len())));
+            }
+        }
+    }
     developer.button("Reload plugins", "Reads every plugin file again", button("Reload", Action::Reload));
     developer.button("Clear cache", "Rescans Discord's code on the next start", button("Clear", Action::ClearCache));
-    developer.button(
-        "Copy diagnostics",
-        "For a bug report: versions, hooks and plugin health. Raw logs and error details are omitted.",
-        button("Copy", Action::CopyDiagnostics),
-    );
+    if let Some(report) = &view.diagnostic_preview {
+        for line in report.lines() {
+            developer.note(line);
+        }
+        developer.button("Copy reviewed report", "Only the preview above will be copied.", button("Copy", Action::CopyDiagnostics));
+        developer.button("Close preview", "", button("Close", Action::CloseDiagnostics));
+    } else {
+        developer.button(
+            "Preview diagnostics",
+            "Review a bug report containing versions, hooks and plugin health, without raw logs or error details.",
+            button("Preview", Action::PreviewDiagnostics),
+        );
+    }
     if let Some(status) = status.as_ref().filter(|status| status.state == "running") {
         developer.note(start_cost(status));
     }
@@ -2472,6 +2524,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
     if !matches!(action, Action::PrivacyRequest(_) | Action::PrivacyConfirm(_) | Action::PrivacyCancel) {
         view.privacy_confirmation = None;
     }
+    if !matches!(action, Action::PreviewDiagnostics | Action::CopyDiagnostics | Action::CloseDiagnostics) {
+        view.diagnostic_preview = None;
+    }
     if *action != Action::Search {
         view.searching = false;
     }
@@ -2586,22 +2641,30 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             _ => Ok(None),
         },
         Action::PrivacyRequest(purge) if on => {
-            view.privacy_confirmation = Some(*purge);
+            view.privacy_confirmation = Some(purge.clone());
             Ok(None)
         }
         Action::PrivacyCancel if on => {
             view.privacy_confirmation = None;
             Ok(None)
         }
-        Action::PrivacyConfirm(purge) if on && view.privacy_confirmation == Some(*purge) => {
-            crate::privacy_data::request(paths, *purge)?;
+        Action::PrivacyConfirm(purge) if on && view.privacy_confirmation.as_ref() == Some(purge) => {
+            crate::privacy_data::request(paths, purge.clone())?;
             view.privacy_confirmation = None;
             Ok(Some(Effect::Relaunch { plain: false }))
         }
         Action::InstallFromLink if on => Ok(Some(Effect::InstallFromLink)),
         Action::RestoreSnapshot(at) if on => crate::snapshot::restore(paths, *at, now_millis()).map(|()| None),
         Action::RollBack if on => Ok(Some(Effect::RollBack)),
-        Action::CopyDiagnostics if on => Ok(Some(Effect::Copy(diagnostics(paths)))),
+        Action::PreviewDiagnostics if on => {
+            view.diagnostic_preview = Some(diagnostics(paths));
+            Ok(None)
+        }
+        Action::CopyDiagnostics if on => Ok(view.diagnostic_preview.take().map(Effect::Copy)),
+        Action::CloseDiagnostics if on => {
+            view.diagnostic_preview = None;
+            Ok(None)
+        }
         Action::UpdateLinked if on => Ok(Some(Effect::UpdateLinked)),
         Action::TurnBackOn if on => {
             let fingerprint = Status::load(paths).map(|status| status.discord.fingerprint).filter(|fingerprint| !fingerprint.is_empty());
@@ -2742,7 +2805,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::InstallFromLink
         | Action::RestoreSnapshot(_)
         | Action::RollBack
+        | Action::PreviewDiagnostics
         | Action::CopyDiagnostics
+        | Action::CloseDiagnostics
         | Action::UpdateLinked
         | Action::Open(_)
         | Action::Relaunch { .. }
@@ -3714,6 +3779,36 @@ mod tests {
     }
 
     #[test]
+    fn privacy_lists_storage_sizes_and_requires_confirming_the_exact_scope() {
+        use crate::privacy_data::Purge;
+        let paths = scratch("individual-data");
+        crate::write_atomic(&paths.storage("one"), b"private").unwrap();
+        crate::write_atomic(&paths.storage("two"), b"other").unwrap();
+        crate::write_atomic(&paths.log(), b"log").unwrap();
+        crate::write_atomic(&paths.root.join("backup-bin.123/file"), b"old").unwrap();
+        let mut view = View::default();
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        let privacy = page.blocks.iter().find_map(|block| match block {
+            Block::Section(section) if section.title == "Privacy" => Some(section),
+            _ => None,
+        }).unwrap();
+        assert!(privacy.items.iter().any(|item| matches!(item, Item::Button { label, description, button }
+            if label == "one" && description.starts_with("7 B, last written ") && button.action == Action::PrivacyRequest(Purge::PluginStorage("one".into())))));
+        assert!(privacy.items.iter().any(|item| matches!(item, Item::Button { button, .. } if button.action == Action::PrivacyRequest(Purge::Logs))));
+        assert!(privacy.items.iter().any(|item| matches!(item, Item::Button { button, .. } if button.action == Action::PrivacyRequest(Purge::LegacyBackups))));
+        let one = Purge::PluginStorage("one".into());
+        act(&paths, &Action::PrivacyRequest(one.clone()), true, &mut view).unwrap();
+        assert_eq!(act(&paths, &Action::PrivacyConfirm(Purge::Logs), true, &mut view).unwrap(), None);
+        assert_eq!(act(&paths, &Action::PrivacyConfirm(one), true, &mut view).unwrap(), Some(Effect::Relaunch { plain: false }));
+        assert!(paths.storage("one").exists());
+        crate::privacy_data::apply_pending(&paths).unwrap();
+        assert!(!paths.storage("one").exists());
+        assert!(paths.storage("two").exists());
+        assert!(paths.log().exists());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn snapshots_are_listed_and_restored_from_the_endcord_page() {
         let paths = scratch("snapshots-page");
         tab::set_plugin(&paths, "a", true).unwrap();
@@ -3811,6 +3906,35 @@ mod tests {
         assert!(!text.contains("line 99") && !text.contains("line 39 "), "no log lines included");
         assert!(!text.contains("synthetic private plugin error"), "free-form plugin error omitted");
         assert!(!text.contains(&home), "the user's folder is shortened");
+        let mut view = View::default();
+        assert_eq!(act(&paths, &Action::CopyDiagnostics, true, &mut view).unwrap(), None, "preview required first");
+        assert_eq!(act(&paths, &Action::PreviewDiagnostics, true, &mut view).unwrap(), None);
+        let preview = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        for line in text.lines() {
+            assert!(preview.notes().any(|note| note == line), "every line to be copied is visible");
+        }
+        Status { state: "refused".into(), ..Status::default() }.save(&paths).unwrap();
+        assert_eq!(act(&paths, &Action::CopyDiagnostics, true, &mut view).unwrap(), Some(Effect::Copy(text)));
+        assert_eq!(act(&paths, &Action::CopyDiagnostics, true, &mut view).unwrap(), None, "one review per copy");
+        act(&paths, &Action::PreviewDiagnostics, true, &mut view).unwrap();
+        act(&paths, &Action::CloseDiagnostics, true, &mut view).unwrap();
+        assert_eq!(act(&paths, &Action::CopyDiagnostics, true, &mut view).unwrap(), None);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn log_file_is_not_created_by_preview() {
+        let paths = scratch("log-preview");
+        assert!(Place::Log.target(&paths).is_err());
+        assert!(!paths.logs().exists());
+        fs::create_dir_all(paths.logs()).unwrap();
+        fs::write(paths.log(), b"private old message").unwrap();
+        fs::write(paths.log().with_extension("old.log"), b"private old token").unwrap();
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &View::default());
+        assert!(page.notes().any(|note| note.starts_with("Current log:")));
+        assert!(page.notes().any(|note| note.starts_with("Previous log:")));
+        assert!(!page.notes().any(|note| note.contains("private old")));
+        assert_eq!(Place::Log.target(&paths).unwrap(), paths.log().display().to_string());
         _ = fs::remove_dir_all(&paths.root);
     }
 

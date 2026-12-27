@@ -84,6 +84,7 @@ static VIEW: Mutex<View> = Mutex::new(View {
     find: String::new(),
     finding: false,
     privacy_confirmation: None,
+    diagnostic_preview: None,
 });
 /// Mirrors `VIEW.searching` without the lock
 static SEARCHING: AtomicBool = AtomicBool::new(false);
@@ -559,6 +560,7 @@ fn stop_search(clear: bool) {
         }
         if clear {
             view.query.clear();
+            view.diagnostic_preview = None;
         }
     }
 }
@@ -714,6 +716,8 @@ fn run(control: usize, on: bool, app: usize) {
             let copied = crate::unix::copy_to_clipboard(&text);
             if copied {
                 notify_user("Endcord", "Copied. Paste it into your bug report.");
+            } else {
+                notify_user("Endcord", "Couldn't copy diagnostics. Open the preview and try again.");
             }
         }
         Ok(Some((_, Ok(Some(Effect::Dropper))))) => {

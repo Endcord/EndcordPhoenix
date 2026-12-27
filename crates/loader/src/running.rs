@@ -308,9 +308,32 @@ pub(crate) fn request_blocked(method: &str, path: &str) -> Option<bool> {
     let request = serde_json::json!({ "method": method, "path": path, "query": {}, "body": null }).to_string();
     let outcome = loader.engine.call(REQUEST_WAIT, move |engine| engine.request(&request));
     if DEBUG_LOG.load(Ordering::Relaxed) {
-        loader.log.info(&format!("debug: {method} {path}: {}", outcome.as_ref().map_or("no answer in time", describe)));
+        loader.log.info(&format!("debug: request decision: {}", outcome.as_ref().map_or("no answer in time", describe)));
     }
     outcome.map(|outcome| matches!(outcome, Outcome::Drop))
+}
+
+fn event_for_log(event: &str) -> &str {
+    if !event.is_empty() && event.len() <= 64 && event.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+        event
+    } else {
+        "unknown event"
+    }
+}
+
+#[test]
+fn only_protocol_shaped_event_names_are_logged() {
+    assert_eq!(event_for_log("MESSAGE_CREATE"), "MESSAGE_CREATE");
+    for event in ["", "user@example.test", "abc", "READY\nprivate", "https://example.test/?token=private"] {
+        assert_eq!(event_for_log(event), "unknown event");
+    }
+    assert_eq!(event_for_log(&"A".repeat(65)), "unknown event");
+}
+
+#[test]
+fn log_outcomes_never_include_replacement_content() {
+    assert_eq!(describe(&Outcome::Replace("private message".into())), "replaced");
+    assert_eq!(describe(&Outcome::Retype { event: "private event".into(), payload: "private payload".into() }), "retyped");
 }
 
 fn describe(outcome: &Outcome) -> &'static str {
@@ -338,6 +361,7 @@ impl Plugins for EngineThread {
         if DEBUG_LOG.load(Ordering::Relaxed)
             && let Some(log) = LOG.get()
         {
+            let event = event_for_log(event);
             log.info(&format!("debug: {event} ({} bytes): {}", payload.len(), describe(&outcome)));
         }
         outcome

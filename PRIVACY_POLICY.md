@@ -45,12 +45,14 @@ disk and does not include URLs, query strings, headers or content.
 
 Endcord keeps settings, plugin storage, snapshots, logs, caches and update data in `%APPDATA%\EndcordPhoenix` on Windows
 or `~/.local/share/EndcordPhoenix` (or `$XDG_DATA_HOME/EndcordPhoenix`) on Linux. Plugin storage may include shared profiles
-or logged messages. Message Logger can optionally expire saved history after a chosen number of days. Those files are not encrypted at rest; on Unix known data is restricted to the owning user. New
+or logged messages. KeywordNotify keeps matched messages for seven days by default; setting its retention to zero disables the saved log without disabling notifications. Message Logger can optionally expire saved history after a chosen number of days. Those files are not encrypted at rest; on Unix known data is restricted to the owning user. New
 snapshots preserve plugin switches rather than secret settings. Logs omit plugin-provided text and toast bodies;
-Copy diagnostics does not attach raw log lines or plugin error text. On Linux, notification bodies are passed through
+Debug logging records event metadata and request outcomes without URLs or bodies. Preview diagnostics shows the exact report before you choose to copy it; it does not attach raw log lines or plugin error text. Older logs may contain private content. On Linux, notification bodies are passed through
 the session D-Bus service when the required system Python/Gio bindings are present; otherwise the notification is generic.
 Your operating system's notification service can retain its own history.
 
-The Privacy actions can queue deletion of plugin storage or all known Endcord user data on restart (with confirmation).
-Deliberate deletion is irreversible. Existing backups and ordinary installation files are not silently removed. Discord's
-own data and unrelated files are not removed by Endcord's data cleanup.
+The Privacy page lists saved plugin storage sizes and last write times without reading their contents. It can queue deletion
+of individual or all plugin storage, current and rotated logs, old installer backup folders, or all known Endcord user
+data on restart (with confirmation). Enabled plugins may create new storage after restart. Clearing legacy installer
+backups leaves the current installation and update rollback intact. Deliberate deletion is irreversible; it is ordinary
+filesystem deletion, not secure erasure. Discord's own data and unrelated files are not removed.
