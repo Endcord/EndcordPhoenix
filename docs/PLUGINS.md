@@ -1,6 +1,6 @@
 # Plugins
 
-The 93 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
+The 103 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
 
@@ -18,6 +18,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | BoldText | `bold-text` | /bold writes your message in Unicode bold, which works where Markdown doesn't | Commands, Fun | ui-actions |
 | BypassStatus | `bypass-status` | Still get notifications from chosen people, servers and channels on Do Not Disturb | Notifications, Utility | gateway-read, ui-actions |
 | Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | ui-actions |
+| Category Directory | `category-directory` | List observed server categories with channel counts | Commands, Utility, new | state, ui-actions |
 | Channel Details | `channel-details` | Inspect an observed channel and server from the message menu without a network request | Chat, Utility | state, ui-actions |
 | ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | ui-actions |
 | ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway-write, requests, net |
@@ -30,10 +31,12 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests, ui-actions |
 | CustomProfile | `custom-profile` | Customize your display profile and optionally share it with other Endcord users | popular, Customization, Appearance | gateway-read, gateway-write, requests, discord-api, net, users, clipboard, open, ui-actions |
 | DecodeBase64 | `decode-base64` | /decodebase64 copies valid UTF-8 text from base64 without posting it | Commands, Utility | clipboard, ui-actions |
+| DM Directory | `dm-directory` | List locally observed direct and group message channel IDs | Commands, Utility, new | state, ui-actions |
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
 | FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway-write, ui-actions |
 | FakeNitro | `fake-nitro` | Send any emoji or sticker as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway-read, gateway-write, requests, users, ui-actions |
 | FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard, ui-actions |
+| Friend Finder | `friend-finder` | Find observed friends by username or display name | Commands, Utility, new | state, ui-actions |
 | Friend Status | `friend-status` | /friendstatus shows the latest observed friend presence by user ID, without tracking history | Friends, Commands, Utility, new | state, ui-actions |
 | GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance | requests, net, users, ui-actions |
 | GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility | ui-actions |
@@ -53,6 +56,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | MoreCommands | `more-commands` | /choose, /rolldice, /flipcoin, /ask, /randomnumber, /mock, /morse, /uwuify, /freaky, /slap, /lenny and more faces | Commands, Fun | requests, ui-actions |
 | Moyai | `moyai` | Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel. | Fun | gateway-read, net, ui-actions |
 | My Roles | `my-roles` | /myroles lists your observed assigned roles in the server where you type it | Commands, Servers, Utility, new | state, ui-actions |
+| My Voice Status | `my-voice-status` | Show your observed voice state in this server | Commands, Utility, new | state, ui-actions |
 | NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat | gateway-read, gateway-write |
 | NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications | gateway-read, gateway-write, ui-actions |
 | NoF1 | `no-f1` | Disables F1 help bind | Utility | ui-actions |
@@ -63,13 +67,16 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | PingNotifications | `ping-notifications` | Notifications for mentions, DMs and friends' messages | Chat, Friends, Notifications, Servers | gateway-read, ui-actions |
 | Place Finder | `place-finder` | Find observed servers and channels by name or ID without opening them | Servers, Commands, Utility, new | state, ui-actions |
 | PolishWording | `polish-wording` | Fixes apostrophes, capitals and punctuation in messages you send | Chat | requests |
+| Presence Breakdown | `presence-breakdown` | Count observed presence statuses in this server | Commands, Utility, new | state, ui-actions |
 | Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway-read, ui-actions |
 | RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests, ui-actions |
 | ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway-write |
 | ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun | ui-actions |
 | Role Finder | `role-finder` | /findrole searches the observed roles in your command's server, without pinging anyone | Commands, Servers, Utility, new | state, ui-actions |
+| Role Hierarchy | `role-hierarchy` | List observed server roles in position order | Commands, Utility, new | state, ui-actions |
 | SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat | requests, ui-actions |
 | SendTimestamps | `send-timestamps` | Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp. | Chat, Commands | requests, ui-actions |
+| Server Inventory | `server-inventory` | Count observed channels by type in this server | Commands, Utility, new | state, ui-actions |
 | ServerInfo | `server-info` | Shows reported server metadata from the message menu | Servers, Utility | state, ui-actions |
 | Session Bookmarks | `session-bookmarks` | Bookmark message links in memory for this session; /bookmarks lists, copies or removes them | Chat, Commands, Utility, new | gateway-read, state, clipboard, ui-actions |
 | ShipCalc | `ship-calc` | /ship rates the love between two people | Commands, Fun | ui-actions |
@@ -79,9 +86,12 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | Silent Message | `silent-message` | /silent sends a message with @silent so it makes no sound or notification | Chat, Commands, Notifications | ui-actions |
 | Silent Typing | `silent-typing` | Hide that you are typing | popular, Chat, Privacy | requests |
 | SilentEdit | `silent-edit` | Hides "(edited)" on your own edited messages, for you only. Nothing is deleted or resent. | Chat, Utility | gateway-write |
+| Slowmode Directory | `slowmode-directory` | List observed channels with configured slowmode | Commands, Utility, new | state, ui-actions |
 | Snowflake Inspector | `snowflake-inspector` | /idinfo or the message menu shows the UTC creation time encoded in a Discord ID | Commands, Chat, Utility, new | ui-actions |
 | SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter | Commands, Fun | ui-actions |
+| Stage Overview | `stage-overview` | Summarize observed speakers and listeners in stage channels | Commands, Utility, new | state, ui-actions |
 | Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆ | Commands, Fun | ui-actions |
+| State Health | `state-health` | Inspect the local observed state cache size and truncation | Commands, Utility, new | state, ui-actions |
 | Sticker Blocker | `sticker-blocker` | Hides stickers by ID, as if they weren't in the message | Chat, Emotes, Utility | gateway-write |
 | Streamer Shield | `streamer-shield` | Hides incoming messages while you share your screen, so a DM can't show up on stream | Privacy, Utility | gateway-read, gateway-write, ui-actions |
 | SuspiciousLinks | `suspicious-links` | Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online. | Privacy, Chat | gateway-write |
