@@ -140,6 +140,20 @@ the Endcord page says so with a button to turn it back on. A new Endcord version
 early three starts in a row for any other reason, the next start runs with plugins off and the Endcord page names the
 ones turned on since it last stayed up.
 
+## Portable preference backup
+
+Close Discord before importing. From the launcher, export a new file, preview its changes on another installation, and import:
+
+```sh
+endcord-launch --export-backup endcord-preferences.json
+endcord-launch --preview-backup endcord-preferences.json
+endcord-launch --import-backup endcord-preferences.json
+```
+
+Import shows the changes and requires typing `IMPORT`; it saves an undo file under `preference-backups/` before writing. Import that undo file the same way to revert the preferences. Use `--home <directory>` for an alternate Endcord data folder. Existing export files are never overwritten.
+
+The versioned JSON contains built-in plugin switches, sidebar position and a reviewed set of safe boolean, bounded integer and fixed-choice plugin options. It never contains private IDs, message/storage files, arbitrary text, profile data, URLs, plugin code or permission approvals. Other settings and third-party plugins stay local and unchanged. This is a local transfer format, not a full data clone, cloud sync or Equicord/Vencord import.
+
 ## Releases and updates
 
 Pushing a tag `vX.Y.Z` that matches the workspace version runs the release workflow. The Windows ZIP and Linux tarball

@@ -15,7 +15,7 @@ pub enum Purge {
     All,
 }
 
-const DIRS: &[&str] = &["settings", "storage", "snapshots", "logs", "cache", "plugins", "updates"];
+const DIRS: &[&str] = &["settings", "storage", "snapshots", "preference-backups", "logs", "cache", "plugins", "updates"];
 const FILES: &[&str] = &["config.json", "config.json.unreadable", "status.json", "crash.json", "guard.json", "starting.json", "last-good.json"];
 
 fn backup_name(name: &str) -> bool {

@@ -4,12 +4,61 @@
 //! `--check-update` only downloads a newer release, for the Updater page's button. `--reset-guard` turns back on what
 //! the crash guard turned off, on every Discord build. `--rollback` puts back the version the last update replaced and
 //! never installs the one it went back from again. `--uninstall --purge-data` also erases known Endcord user data (Discord must be closed).
+//! `--export-backup`, `--preview-backup`, and `--import-backup` take a portable preferences JSON path.
 //! On Linux the same flags work, with the loader preloaded through `LD_PRELOAD`. macOS takes `--exe` and the same
 //! preload, but a Discord signed with the hardened runtime ignores it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+
+fn backup_command(paths: &endcord_common::Paths, action: &str, file: &std::path::Path, discord: Option<&std::path::Path>) -> ExitCode {
+    use endcord_common::backup;
+    use std::io::{self, Write};
+
+    let result = (|| -> io::Result<()> {
+        if action == "--export-backup" {
+            backup::export(paths, file)?;
+            println!("Exported portable preferences to {}. No private settings, data, plugin code or approvals are included.", file.display());
+            return Ok(());
+        }
+        let plan = backup::plan(paths, &backup::read(file)?)?;
+        if plan.is_empty() {
+            println!("No portable preferences would change.");
+            return Ok(());
+        }
+        println!("Review these Endcord preference changes (no plugin code or permissions are imported):");
+        for change in plan.preview() {
+            println!("  {change}");
+        }
+        if action == "--preview-backup" {
+            return Ok(());
+        }
+        println!("Enabling a plugin may change Discord behavior. Review each switch before continuing.");
+        print!("Type IMPORT to save an undo backup and apply these changes, or anything else to cancel: ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if answer.trim() != "IMPORT" {
+            println!("Cancelled. No preferences changed.");
+            return Ok(());
+        }
+        if discord.is_some_and(|exe| !endcord_launcher::running(exe).is_empty()) {
+            return Err(io::Error::other("Discord is running; close it and review the import again"));
+        }
+        if let Some(undo) = backup::apply(paths, &plan)? {
+            println!("Preferences imported. Undo backup: {}", undo.display());
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Backup operation failed: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
 
 #[cfg(windows)]
 fn main() -> ExitCode {
@@ -21,6 +70,7 @@ fn main() -> ExitCode {
     let (mut reset_guard, mut roll_back) = (false, false);
     let (mut install_menu, mut uninstall_menu, mut purge_data) = (false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
+    let mut backup = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--restart" => restart = true,
@@ -35,6 +85,18 @@ fn main() -> ExitCode {
             "--install" => install_menu = true,
             "--uninstall" => uninstall_menu = true,
             "--purge-data" => purge_data = true,
+            "--export-backup" | "--preview-backup" | "--import-backup" => {
+                if backup.is_some() {
+                    eprintln!("choose one backup operation at a time");
+                    return ExitCode::from(2);
+                }
+                let Some(file) = args.next().filter(|file| !file.starts_with("--")) else {
+                    eprintln!("{arg} requires a JSON file path");
+                    return ExitCode::from(2);
+                };
+                backup = Some((arg, absolute(file)));
+            }
+
             // Absolute, since Discord runs from its own folder
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(PathBuf::from),
@@ -45,7 +107,32 @@ fn main() -> ExitCode {
             }
         }
     }
-    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    let paths = home.clone().map(Paths::at).unwrap_or_else(|| if backup.is_some() { endcord_common::backup::discover() } else { Paths::discover() });
+    if let Some((action, file)) = backup {
+        if restart
+            || plain
+            || dry_run
+            || no_update
+            || check_only
+            || minimized
+            || reset_guard
+            || roll_back
+            || install_menu
+            || uninstall_menu
+            || purge_data
+            || dll.is_some()
+        {
+            eprintln!("backup operations may be combined only with --home and --exe");
+            return ExitCode::from(2);
+        }
+        let discord = exe.clone().or_else(phoenix_exe);
+        if action == "--import-backup" && discord.as_deref().is_some_and(|exe| !running(exe).is_empty()) {
+            eprintln!("close Discord Phoenix before importing preferences");
+            return ExitCode::from(1);
+        }
+        return backup_command(&paths, &action, &file, discord.as_deref());
+    }
+
     if purge_data {
         if !uninstall_menu || install_menu {
             eprintln!("--purge-data requires --uninstall, not --install");
@@ -258,6 +345,7 @@ fn main() -> ExitCode {
     let (mut restart, mut plain, mut no_update, mut check_only) = (false, false, false, false);
     let (mut reset_guard, mut roll_back, mut install_menu, mut uninstall_menu, mut purge_data) = (false, false, false, false, false);
     let (mut exe, mut dll, mut home): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
+    let mut backup = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--restart" => restart = true,
@@ -270,6 +358,18 @@ fn main() -> ExitCode {
             "--install" => install_menu = true,
             "--uninstall" => uninstall_menu = true,
             "--purge-data" => purge_data = true,
+            "--export-backup" | "--preview-backup" | "--import-backup" => {
+                if backup.is_some() {
+                    eprintln!("choose one backup operation at a time");
+                    return ExitCode::from(2);
+                }
+                let Some(file) = args.next().filter(|file| !file.starts_with("--")) else {
+                    eprintln!("{arg} requires a JSON file path");
+                    return ExitCode::from(2);
+                };
+                backup = Some((arg, absolute(file)));
+            }
+
             "--exe" => exe = args.next().map(absolute),
             "--dll" => dll = args.next().map(absolute),
             "--home" => home = args.next().map(absolute),
@@ -279,7 +379,20 @@ fn main() -> ExitCode {
             }
         }
     }
-    let paths = home.clone().map(Paths::at).unwrap_or_else(Paths::discover);
+    let paths = home.clone().map(Paths::at).unwrap_or_else(|| if backup.is_some() { endcord_common::backup::discover() } else { Paths::discover() });
+    if let Some((action, file)) = backup {
+        if restart || plain || no_update || check_only || reset_guard || roll_back || install_menu || uninstall_menu || purge_data || dll.is_some() {
+            eprintln!("backup operations may be combined only with --home and --exe");
+            return ExitCode::from(2);
+        }
+        let discord = exe.clone().or_else(phoenix_exe);
+        if action == "--import-backup" && discord.as_deref().is_some_and(|exe| !running(exe).is_empty()) {
+            eprintln!("close Discord Phoenix before importing preferences");
+            return ExitCode::from(1);
+        }
+        return backup_command(&paths, &action, &file, discord.as_deref());
+    }
+
     if purge_data {
         if !uninstall_menu || install_menu {
             eprintln!("--purge-data requires --uninstall, not --install");
