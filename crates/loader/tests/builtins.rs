@@ -409,6 +409,20 @@ fn message_logger_keeps_deleted_messages_marked() {
 }
 
 #[test]
+fn message_logger_can_clear_its_saved_history() {
+    let host = StandIn::new();
+    let seed = json!({"deleted": [{"id":"1", "content":"private", "deletedAt":"2026-12-27T00:00:00Z"}]});
+    endcord_runtime::Host::write(host.as_ref(), "message-logger", Area::Data, &seed.to_string());
+    let mut engine = Engine::new(host.clone(), Options::default()).unwrap();
+    engine.load("message-logger", BUILTIN.iter().find(|p| p.id == "message-logger").unwrap().source).unwrap();
+    engine.start("message-logger").unwrap();
+    engine.action("message-logger", "clearSaved");
+    let stored: Value = serde_json::from_str(&host.stored("message-logger", Area::Data).unwrap()).unwrap();
+    assert!(stored.get("deleted").is_none(), "{stored}");
+    assert!(host.toasts().iter().any(|(_, text)| text.contains("Saved message history cleared")));
+}
+
+#[test]
 fn message_logger_retention_is_opt_in_and_removes_expired_records() {
     let host = StandIn::new();
     let seed = json!({"deleted": [

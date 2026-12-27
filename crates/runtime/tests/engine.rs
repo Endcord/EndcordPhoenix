@@ -270,6 +270,18 @@ fn storage_survives_a_reload() {
 }
 
 #[test]
+fn storage_clear_empties_memory_and_disk() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "notes",
+        r#"ctx.storage.set("count", 2); ctx.storage.set("name", "x"); ctx.storage.clear(); ctx.storage.set("empty", ctx.storage.keys().length === 0 && ctx.storage.get("count") === undefined);"#,
+    );
+    let stored: Value = serde_json::from_str(&host.stored("notes", Area::Data).unwrap()).unwrap();
+    assert_eq!(stored, json!({ "empty": true }));
+}
+
+#[test]
 fn settings_have_defaults_validate_persist_and_notify() {
     let (mut engine, host) = engine();
     let source = r#"export default definePlugin({

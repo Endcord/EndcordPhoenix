@@ -73,6 +73,8 @@ What the `architecture` branch adds over `main` (420c8b8).
   uses it for Copy Message ID and Copy Channel ID.
 - Native Message Logger actions, deleted-message colour and received update delivery work on Windows and Linux, with
   the history kept when delivery is not confirmed. Elsewhere it falls back to marking deleted messages in the text.
+  Its settings add a Clear saved history action for the on-disk copy.
+- `ctx.storage.clear()` empties a plugin's storage in memory and on disk, restoring the previous values if saving fails.
 - Each plugin runs in its own JavaScript runtime with its own time and memory limits, storage cap (16 MB) and
   request slots, and reaches only what it declares in `permissions`. Plugin-provided log text is omitted.
 - `minEndcord`, `platforms`, `conflicts` and `warning` in a plugin's definition; `ctx.platform`, `ctx.endcordVersion`

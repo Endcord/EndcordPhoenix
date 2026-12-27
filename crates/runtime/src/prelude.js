@@ -207,6 +207,18 @@
                         throw error;
                     }
                 },
+                clear: () => {
+                    const data = store();
+                    const before = { ...data };
+                    for (const key of Object.keys(data)) delete data[key];
+                    try {
+                        save();
+                    } catch (error) {
+                        for (const key of Object.keys(data)) delete data[key];
+                        Object.assign(data, before);
+                        throw error;
+                    }
+                },
                 keys: () => Object.keys(store())
             }),
             gateway: Object.freeze({

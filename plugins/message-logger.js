@@ -35,7 +35,14 @@ export default definePlugin({
         ignoreChannels: { type: "string", default: "", description: "Ignored channel IDs", placeholder: "Separate IDs with commas" },
         ignoreGuilds: { type: "string", default: "", description: "Ignored server IDs", placeholder: "Separate IDs with commas" }
     },
+    actions: {
+        clearSaved: { label: "Clear saved history", description: "Forget deleted messages saved on disk. Messages on screen stay." }
+    },
     start(ctx) {
+        ctx.ui.onAction("clearSaved", () => {
+            ctx.storage.delete("deleted");
+            ctx.ui.toast("Saved message history cleared");
+        });
         // id -> message as Discord last sent it, without our marks
         const messages = new Map();
         // id -> earlier texts, oldest first

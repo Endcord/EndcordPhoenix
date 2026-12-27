@@ -269,6 +269,8 @@ export interface Storage {
     get<T = unknown>(key: string): T | undefined;
     set(key: string, value: unknown): void;
     delete(key: string): void;
+    /** Remove every key, in memory and on disk. Restores the previous values if saving fails */
+    clear(): void;
     keys(): string[];
 }
 
