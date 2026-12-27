@@ -500,10 +500,9 @@ impl Engine {
         if let Ok(index) = self.index(id)
             && self.plugins[index].running()
             && self.plugins[index].subscriptions.borrow().on.contains(event)
+            && let Some(clean) = crate::privacy::event_json(event, payload)
         {
-            if let Some(clean) = crate::privacy::event_json(event, payload) {
-                self.dispatch_within(index, "observe", (event, clean.as_str()), self.budget_for(event));
-            }
+            self.dispatch_within(index, "observe", (event, clean.as_str()), self.budget_for(event));
         }
     }
 

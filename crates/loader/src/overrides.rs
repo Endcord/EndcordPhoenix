@@ -34,7 +34,9 @@ fn string_or_null(value: &Value) -> bool {
 fn integer(value: &Value) -> bool {
     value.is_i64() || value.is_u64()
 }
-fn cosmetic_object(value: &Value, fields: &[(&str, fn(&Value) -> bool)]) -> bool {
+type FieldCheck = fn(&Value) -> bool;
+
+fn cosmetic_object(value: &Value, fields: &[(&str, FieldCheck)]) -> bool {
     value.is_null()
         || value
             .as_object()

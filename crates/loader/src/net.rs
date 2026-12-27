@@ -388,8 +388,8 @@ mod winhttp {
             )
         };
         if authorization.is_some() {
-            // SAFETY: initialized owned u16s; volatile zeroes cannot be optimized away.
             for unit in &mut headers {
+                // SAFETY: initialized owned u16s; volatile zeroes cannot be optimized away.
                 unsafe { std::ptr::write_volatile(unit, 0) };
             }
             std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
