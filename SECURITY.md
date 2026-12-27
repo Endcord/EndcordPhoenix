@@ -12,7 +12,10 @@ Endcord runs inside Discord and can see what Discord sends and what you type bef
 
 - The session authorization header stays in the native host; `ctx.net` calls do not carry Discord credentials. Direct
   `ctx.discord.request` requires the separate `discord-api` permission, explicit Custom Profile opt-in, a narrow endpoint
-  allowlist and request limits. Structured plugin-facing event and API data has a sensitive-field filter, and
+  allowlist and request limits. Session lookup is bounded to 512 MiB per region, 2 GiB of attempted reads and a
+  three-second budget checked between reads. It stops at 256 matches, wipes its working buffer and candidates, and
+  waits at least 30 seconds before another scan even after a failure. A safety limit or unavailable session is an
+  error, not a reason to widen the search. Structured plugin-facing event and API data has a sensitive-field filter, and
   `ctx.discord.me()` returns public display fields only. Free-form message content may still contain private information.
 - Plugins have separate QuickJS runtimes, declared permissions, time and memory limits and bounded storage. Third-party
   source is approved by exact SHA-256 before evaluation, and its declared permissions are approved separately before start. It cannot replace a built-in ID; changed bytes revoke prior approvals.

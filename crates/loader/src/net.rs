@@ -846,6 +846,20 @@ mod tests {
     }
 
     #[test]
+    fn invalid_or_cancelled_authenticated_requests_fail_before_network() {
+        let online = Online::current().unwrap();
+        for target in ["https://example.invalid/api/v10/profiles", "https://discord.com.example.invalid/api/v10/profiles"] {
+            assert_eq!(api("synthetic", "GET", target, None, online).unwrap_err(), "discord.request: invalid API target");
+        }
+        assert_eq!(
+            api("synthetic\r\nHost: example.invalid", "GET", "https://discord.com/api/v10/profiles", None, online).unwrap_err(),
+            "discord.request: invalid API target"
+        );
+        let cancelled = Online(online.0.wrapping_add(1));
+        assert!(api("synthetic", "GET", "https://discord.com/api/v10/profiles", None, cancelled).unwrap_err().contains("cancelled"));
+    }
+
+    #[test]
     fn credentials_and_injected_lines_stay_home() {
         assert!(sendable("Accept", "text/plain"));
         assert!(!sendable("authorization", "x"));
