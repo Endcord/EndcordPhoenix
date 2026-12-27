@@ -588,12 +588,17 @@ impl Engine {
         during: &str,
         live: bool,
     ) -> Result<(Vm, String), Error> {
+        let editing_settings = during == "setting";
         let vm = Vm::new(&self.options, |ctx, deadline, fetch_sync_left, media_budget, null_errors| {
-            self.bridge(ctx, id, subscriptions, granted, deadline, fetch_sync_left, media_budget, null_errors, live)?;
+            self.bridge(ctx, id, subscriptions, granted, deadline, fetch_sync_left, media_budget, null_errors, live, editing_settings)?;
             ctx.eval::<(), _>(WEB).catch(ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<Object, _>(PRELUDE).catch(ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
-        let saved = self.host.try_read(id, Area::Settings).map_err(|error| self.plugin_error(id, during, format!("Could not read settings: {error}")))?;
+        let saved = if live || editing_settings {
+            self.host.try_read(id, Area::Settings).map_err(|error| self.plugin_error(id, during, format!("Could not read settings: {error}")))?
+        } else {
+            None
+        };
         let meta = self.timed(id, &vm, self.options.start_budget, |vm| {
             invoke(vm, |ctx, engine| {
                 let (module, promise) = Module::declare(ctx.clone(), id, source)?.eval()?;
@@ -662,7 +667,7 @@ impl Engine {
             Some(vm) => self.timed(id, vm, self.options.budget, call),
             // A stopped plugin has no runtime, so a short-lived one checks and saves the value
             None => {
-                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), &[], "setting", true)?;
+                let (vm, _) = self.instantiate(id, &plugin.source, &Rc::default(), &[], "setting", false)?;
                 self.timed(id, &vm, self.options.budget, call)
             }
         };
@@ -896,6 +901,7 @@ impl Engine {
         media_budget: &Rc<RefCell<crate::media::Budget>>,
         null_errors: &Rc<RefCell<Vec<String>>>,
         live: bool,
+        editing_settings: bool,
     ) -> Result<(), Error> {
         let native = Object::new(ctx.clone())?;
         let granted: Rc<[Permission]> = granted.into();
@@ -947,7 +953,14 @@ impl Engine {
         )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("log", Function::new(ctx.clone(), move |level: String, message: String| host.log(&plugin, Level::parse(&level), &message))?)?;
+        native.set(
+            "log",
+            Function::new(ctx.clone(), move |level: String, message: String| {
+                if live {
+                    host.log(&plugin, Level::parse(&level), &message);
+                }
+            })?,
+        )?;
 
         let null_errors = null_errors.clone();
         native.set("nullError", Function::new(ctx.clone(), move |during: String| null_errors.borrow_mut().push(during))?)?;
@@ -956,6 +969,9 @@ impl Engine {
         native.set(
             "read",
             Function::new(ctx.clone(), move |ctx: Ctx<'_>, area: String| -> rquickjs::Result<Option<String>> {
+                if !live {
+                    return Ok(None);
+                }
                 let Some(area) = Area::parse(&area) else { return Ok(None) };
                 host.try_read(&plugin, area).map_err(|error| Exception::throw_message(&ctx, &format!("couldn't read {area:?}: {error}")))
             })?,
@@ -965,7 +981,7 @@ impl Engine {
         native.set(
             "write",
             Function::new(ctx.clone(), move |ctx: Ctx<'_>, area: String, json: String| -> rquickjs::Result<()> {
-                if !live {
+                if !live && !(editing_settings && area == "settings") {
                     return Ok(());
                 }
                 if json.len() > MAX_STORED {
@@ -979,7 +995,7 @@ impl Engine {
         )?;
 
         let host = self.host.clone();
-        native.set("me", Function::new(ctx.clone(), move || host.me().and_then(|json| crate::privacy::public_user(&json)))?)?;
+        native.set("me", Function::new(ctx.clone(), move || live.then(|| host.me()).flatten().and_then(|json| crate::privacy::public_user(&json)))?)?;
         let (state, allowed) = (self.state.clone(), granted.clone());
         native.set(
             "stateGet",
@@ -1129,7 +1145,7 @@ impl Engine {
         )?;
 
         let host = self.host.clone();
-        native.set("currentChannel", Function::new(ctx.clone(), move || host.current_channel())?)?;
+        native.set("currentChannel", Function::new(ctx.clone(), move || live.then(|| host.current_channel()).flatten())?)?;
 
         let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(

@@ -176,6 +176,25 @@ fn reads_the_definition() {
 }
 
 #[test]
+fn catalog_loading_does_not_read_saved_settings_or_emit_plugin_logs() {
+    let (mut engine, host) = engine();
+    let source = r#"console.log("module evaluated");
+        export default definePlugin({ name: "Notes", description: "Notes", authors: [], start() {},
+            settings: { title: { type: "string", default: "New", description: "Title" } }
+        });"#;
+    host.fail_reads(true);
+    engine.load("notes", source).unwrap();
+    assert!(host.logs().is_empty());
+    assert!(engine.start("notes").is_err(), "starting still requires readable settings");
+    host.fail_reads(false);
+    engine.set_setting("notes", "title", r#""Saved""#).unwrap();
+    assert_eq!(host.stored("notes", Area::Settings).as_deref(), Some(r#"{"title":"Saved"}"#));
+    let before = host.logs().len();
+    engine.start("notes").unwrap();
+    assert!(host.logs()[before..].iter().any(|line| line.message == "module evaluated"));
+}
+
+#[test]
 fn rejects_bad_modules() {
     let (mut engine, _) = engine();
     assert!(matches!(engine.load("none", "export default 5;"), Err(Error::Plugin { .. })));
