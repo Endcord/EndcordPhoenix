@@ -51,10 +51,10 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat | gateway-write |
 | ImageCrop | `image-crop` | Crop a rectangle from a pasted PNG | Commands, Utility, new | clipboard, ui-actions |
 | ImageFormat | `image-format` | Convert a small static image to PNG or GIF locally | Commands, Utility, new | clipboard, ui-actions |
-| ImagePalette | `image-palette` | Extract up to eight frequent nontransparent colors from a PNG | Commands, Utility, new | clipboard, ui-actions |
+| ImagePalette | `image-palette` | Extract up to eight frequent nontransparent colors from a PNG of at most 16384 pixels | Commands, Utility, new | clipboard, ui-actions |
 | ImageProbe | `image-probe` | Inspects a small pasted base64 PNG, JPEG, WebP or GIF with the in-memory media decoders | Commands, Utility, new | ui-actions |
-| ImageResize | `image-resize` | Resize a pasted PNG using nearest-neighbor sampling | Commands, Utility, new | clipboard, ui-actions |
-| ImageTransform | `image-transform` | Mirror or rotate a pasted PNG without resampling | Commands, Utility, new | clipboard, ui-actions |
+| ImageResize | `image-resize` | Resize a pasted PNG using nearest-neighbor sampling (output up to 16384 pixels) | Commands, Utility, new | clipboard, ui-actions |
+| ImageTransform | `image-transform` | Mirror or rotate a pasted PNG of at most 16384 pixels without resampling | Commands, Utility, new | clipboard, ui-actions |
 | JSONFormat | `json-format` | Formats or minifies pasted JSON without changing its number or string literals | Commands, Utility, new | clipboard, ui-actions |
 | JSONKeys | `json-keys` | Copies the top-level keys of a JSON object as a JSON array | Commands, Utility, new | clipboard, ui-actions |
 | KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat | gateway-read, clipboard, ui-actions |

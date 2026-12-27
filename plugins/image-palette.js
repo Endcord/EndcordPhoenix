@@ -24,6 +24,7 @@ export default definePlugin({
             execute: ({ data }) => {
                 try {
                     const image = readPng(ctx, data);
+                    if (image.width * image.height > 16384) throw new Error();
                     const counts = new Map();
                     for (let i = 0; i < image.rgba.length; i += 4) {
                         if (image.rgba[i + 3] === 0) continue;
@@ -39,7 +40,7 @@ export default definePlugin({
                     ctx.ui.copy(colors.map(c => c.split(" ")[0]).join(" "));
                     ctx.ui.toast("Frequent RGB colors (pixel counts): " + colors.join(", "));
                 } catch {
-                    ctx.ui.toast("Give a valid static PNG.");
+                    ctx.ui.toast("Give a valid static PNG up to 16384 pixels.");
                 }
                 return "";
             }

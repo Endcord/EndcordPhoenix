@@ -35,6 +35,7 @@ export default definePlugin({
                 try {
                     if (!["flip-x", "flip-y", "cw", "ccw", "180"].includes(mode)) throw new Error();
                     const image = readPng(ctx, data);
+                    if (image.width * image.height > 16384) throw new Error();
                     const swap = mode === "cw" || mode === "ccw";
                     const width = swap ? image.height : image.width;
                     const height = swap ? image.width : image.height;
@@ -54,7 +55,7 @@ export default definePlugin({
                     }
                     copyPng(ctx, { width, height, rgba });
                 } catch {
-                    ctx.ui.toast("Use flip-x, flip-y, cw, ccw or 180 and a valid static PNG.");
+                    ctx.ui.toast("Use flip-x, flip-y, cw, ccw or 180 and a static PNG up to 16384 pixels.");
                 }
                 return "";
             }

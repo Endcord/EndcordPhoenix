@@ -184,3 +184,25 @@ fn palette_library_validates_imports_and_has_local_persistence() {
     assert_eq!(host.copied().len(), 2);
     no_external(&host);
 }
+
+#[test]
+fn pixel_processing_stays_within_a_bounded_workload() {
+    const BIG: &str = "iVBORw0KGgoAAAANSUhEUgAAAIEAAACACAYAAAAs/Ar1AAAAV0lEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC+BgKPAAHdLaQVAAAAAElFTkSuQmCC";
+    let (mut engine, host) = with("image-resize", include_str!("../../../plugins/image-resize.js"));
+    command(&mut engine, &format!("/imageresize 128x128 {PNG}"));
+    command(&mut engine, &format!("/imageresize 129x128 {PNG}"));
+    assert_eq!(host.copied().len(), 1);
+    no_external(&host);
+
+    let (mut engine, host) = with("image-transform", include_str!("../../../plugins/image-transform.js"));
+    command(&mut engine, &format!("/imagetransform cw {BIG}"));
+    assert!(host.copied().is_empty());
+    assert!(host.toasts().last().unwrap().1.contains("16384"));
+    no_external(&host);
+
+    let (mut engine, host) = with("image-palette", include_str!("../../../plugins/image-palette.js"));
+    command(&mut engine, &format!("/imagepalette {BIG}"));
+    assert!(host.copied().is_empty());
+    assert!(host.toasts().last().unwrap().1.contains("16384"));
+    no_external(&host);
+}

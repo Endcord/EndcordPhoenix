@@ -30,13 +30,13 @@ export default definePlugin({
         ctx.commands.register({
             name: "imageresize",
             description: "Resize a pasted PNG using nearest-neighbor sampling",
-            options: [{ name: "size", description: "Widthxheight (1-512)", type: "string" }, { name: "data", description: "PNG base64 or data URI", type: "string" }],
+            options: [{ name: "size", description: "Widthxheight (up to 16384 pixels)", type: "string" }, { name: "data", description: "PNG base64 or data URI", type: "string" }],
             execute: ({ size, data }) => {
                 try {
                     const match = /^(\d{1,3})x(\d{1,3})$/.exec(size);
                     if (!match) throw new Error();
                     const width = Number(match[1]), height = Number(match[2]);
-                    if (!width || !height || width > 512 || height > 512) throw new Error();
+                    if (!width || !height || width > 512 || height > 512 || width * height > 16384) throw new Error();
                     const image = readPng(ctx, data);
                     const rgba = new Uint8Array(width * height * 4);
                     for (let y = 0; y < height; y++) {
@@ -47,7 +47,7 @@ export default definePlugin({
                     }
                     copyPng(ctx, { width, height, rgba });
                 } catch {
-                    ctx.ui.toast("Use WIDTHxHEIGHT (1 to 512) and a valid static PNG.");
+                    ctx.ui.toast("Use WIDTHxHEIGHT (axes 1-512, up to 16384 pixels) and a valid static PNG.");
                 }
                 return "";
             }
