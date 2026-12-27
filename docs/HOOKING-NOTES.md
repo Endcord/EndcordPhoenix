@@ -105,3 +105,49 @@ Counts are references to source paths, not unique functions. In particular:
 
 No new native sites are installed for these surfaces. The compatibility checker covers the hooks that actually ship,
 not the source-path leads above.
+
+### Call graph follow-up
+
+`cargo run --release -p endcord-sigscan --example native_witnesses -- <exe> ops=client/src/ops/messages.rs route=http/src/routes/messages.rs state=state-core/src/domains/messages.rs transport=http/src/transport.rs before=str:before after=str:after around=str:around`
+counts distinct functions with known bounds, overlapping labels and decoded calls between them. ELF call slots are resolved
+from the file, not live memory. Indirect dispatch, inlining and source-free functions can still hide edges.
+
+On the six versions above, Stable/PTB each have 69 Linux or 74 Windows message-operation functions. Canary has 76 or 78,
+respectively. The route group has no candidates on Stable/PTB and two on either Canary (roughly 0.9–1 KiB each). The
+pagination literals `before`, `after` and `around` converge on the same large Stable/PTB function (47,904 bytes on Linux,
+50,907 on Windows). Disassembly also labels it with unrelated client operations such as game art, invites and activity
+frames. On Canary the three literals instead share a caller of a mixed message/invite/outbox function. No decoded call
+between these candidates and the route or state group was established. This is not a list-response boundary; neither a
+JSON buffer lifetime nor the ownership of a cached message list has been established.
+
+Further groups, using the corresponding `name=<source suffix>` arguments:
+
+| Source suffix | Linux Stable/PTB, Canary | Windows Stable/PTB, Canary |
+|---|---:|---:|
+| `discord-desktop-profile/src/nav/user_menu.rs` | 21, 20 | 20, 19 |
+| `discord-desktop-channel-list/src/channel_menu.rs` | 53, 54 | 53, 54 |
+| `discord-desktop-channel-list-view/src/guild_menu.rs` | 13, 13 | 13, 13 |
+| `discord-desktop-profile-view/src/roles.rs` | 1, 1 | 1, 1 |
+| `discord-desktop-profile-view/src/edit_image.rs` | 5, 5 | 5, 5 |
+| `discord-desktop-chat/src/chat/pane_attach_menu.rs` | 1, 2 | 1, 2 |
+| `discord-desktop-profile/src/nav/activity_card.rs` | 32, 42 | 32, 42 |
+| `discord-desktop-expressions/src/expression_picker_refresh/options_menu.rs` | 4, 4 | 4, 4 |
+| `discord-desktop-app-api/src/menu.rs` | 220, 220 | 220, 220 |
+| `discord-desktop-chat/src/chat/composer.rs` | 29, 30 | 29, 34 |
+| `client/src/ops/drafts.rs` | 6, 6 | 6, 6 |
+| `discord-desktop-chat/src/chat/selection.rs` | 19, 19 | 19, 19 |
+| `discord-desktop-chat/src/chat/root_focus.rs` | 4, 4 | 4, 4 |
+| `discord-desktop-app-api/src/nav/conversation_focus.rs` | 2, 2 | 2, 2 |
+| `discord-desktop-conjure-view/src/features_ui/conjure/reply_bar.rs` | 0, 3 | 0, 3 |
+| `mana-gpui/src/palette.rs` | 3, 4 | 3, 4 |
+| `mana-gpui/src/fonts.rs` | 8, 8 | 7, 7 |
+| `mana-gpui-tokens/src/icons.rs` | 40, 41 | 40, 41 |
+
+These are candidates with known bounds, not proven builders. No decoded link to the shared menu API established an
+owned menu or typed target argument for any new surface. The role and attachment groups sometimes have one function,
+but their size alone cannot determine what they return. The composer, focus, selection and draft groups did not expose a
+verified selected-channel or reply-target accessor. Reading a last observed message or typing event does not establish
+focus. In Windows builds several composer, icon, activity and message-menu functions call the same 366–367-byte theme
+function. It is the existing `theme_of` used by native settings to *read* an icon colour, not a new palette setter. No
+font replacement, stable token layout or reversible palette mutation was measured. On Linux these cross-calls are not
+established by this probe. Leave all new surfaces unavailable until the missing ownership and layout witnesses exist.
