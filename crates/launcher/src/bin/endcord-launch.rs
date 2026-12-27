@@ -60,8 +60,51 @@ fn backup_command(paths: &endcord_common::Paths, action: &str, file: &std::path:
     }
 }
 
+fn catalog_command() -> Option<ExitCode> {
+    use endcord_common::{Paths, plugin_catalog};
+
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.iter().any(|arg| arg == "--preview-plugin-catalog") {
+        return None;
+    }
+    let (index, signature, home) = match args.as_slice() {
+        [flag, index, signature] if flag == "--preview-plugin-catalog" => (index, signature, None),
+        [flag, index, signature, option, path] if flag == "--preview-plugin-catalog" && option == "--home" => (index, signature, Some(path)),
+        [option, path, flag, index, signature] if flag == "--preview-plugin-catalog" && option == "--home" => (index, signature, Some(path)),
+        _ => {
+            eprintln!("--preview-plugin-catalog requires index.json and index.sig, optionally --home PATH");
+            return Some(ExitCode::from(2));
+        }
+    };
+    if [Some(index), Some(signature), home].into_iter().flatten().any(|path| path.starts_with("--")) {
+        eprintln!("catalog preview requires file paths");
+        return Some(ExitCode::from(2));
+    }
+    let result = plugin_catalog::read(std::path::Path::new(index), std::path::Path::new(signature)).and_then(|catalog| {
+        let paths = home.map(Paths::at).unwrap_or_else(endcord_common::backup::discover);
+        plugin_catalog::preview(&catalog, &paths)
+    });
+    Some(match result {
+        Ok(lines) => {
+            println!("Signed catalog preview (recorded approval differences only):");
+            for line in lines {
+                println!("  {line}");
+            }
+            println!("No source was downloaded, executed or approved. Every changed source needs fresh review.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Catalog preview failed: {error}");
+            ExitCode::from(1)
+        }
+    })
+}
+
 #[cfg(windows)]
 fn main() -> ExitCode {
+    if let Some(result) = catalog_command() {
+        return result;
+    }
     use endcord_common::{Config, Paths, Status};
     use endcord_launcher::{Init, Launch, bundled_dll, launch, minimize_when_shown, phoenix_exe, running, stop};
 
@@ -338,6 +381,9 @@ fn main() -> ExitCode {
 
 #[cfg(unix)]
 fn main() -> ExitCode {
+    if let Some(result) = catalog_command() {
+        return result;
+    }
     use endcord_common::{Config, LOADER_FILE, Paths, REPORT_ONLY};
     use endcord_launcher::{HARDENED_RUNTIME, Preload, bundled_dll, phoenix_exe, running, spawn, stop, wait_for_status};
 
@@ -580,6 +626,9 @@ fn main() -> ExitCode {
 
 #[cfg(not(any(windows, unix)))]
 fn main() -> ExitCode {
+    if let Some(result) = catalog_command() {
+        return result;
+    }
     eprintln!("Endcord Phoenix's launcher runs on Windows, Linux and macOS");
     ExitCode::from(1)
 }
