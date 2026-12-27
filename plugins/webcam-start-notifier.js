@@ -2,6 +2,7 @@ const START = "https://raw.githubusercontent.com/redbaron2k7/videoStartNotifier/
 const STOP = "https://raw.githubusercontent.com/redbaron2k7/videoStartNotifier/117738bff76699a89531a067e321b6406bffbc88/stop.mp3";
 
 export default definePlugin({
+    apiVersion: 2,
     name: "WebcamStartNotifier",
     description: "Plays a sound when someone enables/disables their camera in a voice channel",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
@@ -9,7 +10,7 @@ export default definePlugin({
     category: "notifications",
     warning: "Downloads the notification sounds from GitHub when they first play.",
     tags: ["Voice", "Notifications"],
-    permissions: ["gateway", "net"],
+    permissions: ["gateway-read", "net", "ui-actions"],
     settings: {
         playInPrivate: { type: "boolean", default: true, description: "Play notification sound in private voice calls (DMs)" },
         playInServer: { type: "boolean", default: true, description: "Play notification sound in server voice channels" }

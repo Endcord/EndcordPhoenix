@@ -1,13 +1,14 @@
 // Endcord skips the channel you're looking at. The closest Phoenix gets is the channel you last typed in.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "MessageNotifier",
     description: "Notifies you when chosen users send a message",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Chat", "Notifications"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "ui-actions"],
     settings: {
         users: { type: "string", default: "", description: "Comma-separated user IDs to get notified about" }
     },

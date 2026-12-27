@@ -15,13 +15,14 @@ const USE_EXTERNAL_STICKERS = 1n << 19n;
 const wordBoundary = (text, offset) => (!text[offset] || /\s/.test(text[offset]) ? "" : " ");
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Fake Nitro",
     description: "Send emoji and stickers as links and unlock stream quality options.",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "messages",
     tags: ["popular", "Emotes", "Customization"],
-    permissions: ["gateway", "requests", "users"],
+    permissions: ["gateway-read", "gateway-write", "requests", "users", "ui-actions"],
     // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
     warning: "Faking Nitro and sending emojis as links go against Discord's terms",

@@ -20,13 +20,14 @@ function unindentContent(content) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Unindent",
     description: "Trims leading indentation from code blocks",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
-    permissions: ["gateway", "requests"],
+    permissions: ["gateway-write", "requests"],
     start(ctx) {
         const handle = request => {
             const content = request.body?.content;

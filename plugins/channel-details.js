@@ -1,13 +1,14 @@
 const kinds = { 0: "Text", 1: "DM", 2: "Voice", 3: "Group DM", 5: "Announcement", 10: "Announcement thread", 11: "Public thread", 12: "Private thread", 13: "Stage", 15: "Forum", 16: "Media" };
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Channel Details",
     description: "Shows the channel and server details from the message menu without a network request.",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Chat", "Utility", "new"],
-    permissions: ["state"],
+    permissions: ["state", "ui-actions"],
     start(ctx) {
         ctx.ui.contextMenu("message", { label: "Channel Details" }, ({ channelId }) => {
             const channel = ctx.state.get("channel", channelId);

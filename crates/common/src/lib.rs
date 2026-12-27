@@ -31,6 +31,7 @@ pub mod guard;
 pub mod p256;
 pub mod page;
 pub mod pe;
+pub mod plugin_ui;
 pub mod privacy_data;
 pub mod sha256;
 pub mod snapshot;

@@ -10,13 +10,14 @@ const KEY = "reminders";
 const MAX_DELAY = 1e9;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "RemindMe",
     description: "/remindme <amount> <m|h|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Commands", "Utility", "Notifications"],
-    permissions: ["requests"],
+    permissions: ["requests", "ui-actions"],
     start(ctx) {
         const saved = () => {
             const list = ctx.storage.get(KEY);

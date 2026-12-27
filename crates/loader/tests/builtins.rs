@@ -185,7 +185,20 @@ fn every_builtin_loads_with_a_name_and_settings() {
 fn every_builtin_declares_the_permissions_it_uses() {
     let calls = |permission: Permission| -> &[&str] {
         match permission {
-            Permission::Gateway => &["ctx.gateway.on(", "ctx.gateway.intercept(", "ctx.gateway.onSend("],
+            Permission::Gateway => &[],
+            Permission::GatewayRead => &["ctx.gateway.on("],
+            Permission::GatewayWrite => &["ctx.gateway.intercept(", "ctx.gateway.onSend("],
+            Permission::UiActions => &[
+                "ctx.ui.toast(",
+                "ctx.ui.setTitle(",
+                "ctx.ui.blockKey(",
+                "ctx.ui.pet(",
+                "ctx.ui.messageMenu(",
+                "ctx.ui.contextMenu(",
+                "ctx.ui.onAction(",
+                "ctx.ui.playSound(",
+                "ctx.commands.register(",
+            ],
             Permission::State => &["ctx.state.get(", "ctx.state.list(", "ctx.state.info("],
             Permission::Requests => &["ctx.http.onRequest(", "ctx.http.onResponse("],
             Permission::DiscordApi => &["ctx.discord.request("],
@@ -197,7 +210,9 @@ fn every_builtin_declares_the_permissions_it_uses() {
     };
     let mut engine = Engine::new(StandIn::new(), Options::default()).unwrap();
     for builtin in BUILTIN {
-        let declared = engine.load(builtin.id, builtin.source).unwrap().permissions;
+        let info = engine.load(builtin.id, builtin.source).unwrap();
+        assert_eq!(info.api_version, 2, "{}", builtin.id);
+        let declared = info.permissions;
         // Calls split over lines, like `ctx.net\n.fetch(`, read as one
         let code: String = builtin.source.chars().filter(|c| !c.is_whitespace()).collect();
         let used: Vec<Permission> = Permission::ALL.into_iter().filter(|&permission| calls(permission).iter().any(|call| code.contains(call))).collect();
@@ -247,6 +262,7 @@ fn every_builtins_options_show_in_its_settings() {
                 tags: info.tags,
                 settings: info.settings,
                 actions: info.actions,
+                ui: info.ui,
                 restart: info.restart_needed,
                 permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
                 network_hosts: info.network_hosts,
@@ -259,40 +275,39 @@ fn every_builtins_options_show_in_its_settings() {
     }
     let (mut flags, mut choices, mut files, mut colors) = (0, 0, 0, 0);
     let mut actions = Vec::new();
-    // Settings that belong to a page of their own (CustomProfile's) are on that page, the rest in the plugin's panel.
-    // The page's changes are held until Save, so its actions come wrapped as drafts.
-    let profile = page::build(&paths, "profile", &catalog, "0.0.0", &View::default());
+    // Dedicated pages hold changes until Save; controls in the popup write at once.
+    let mut draft_owners = std::collections::BTreeSet::new();
     let inner = |action: &Action| -> Action {
         match action {
             Action::Draft(inside) => (**inside).clone(),
             other => other.clone(),
         }
     };
-    // A drop-down with a search lists its choices only while open: each is opened to see them
-    let mut opened: Vec<(Action, bool)> = Vec::new();
-    for dropdown in profile.dropdowns().into_iter().filter(|dropdown| dropdown.searchable) {
-        let view = View { dropdown: Some(dropdown.id), ..View::default() };
-        let open = page::build(&paths, "profile", &catalog, "0.0.0", &view);
-        let listed = open.dropdown(dropdown.id).expect("it is still there");
-        assert!(listed.open && listed.search.is_some() && listed.options.len() <= page::MAX_FOUND, "{:?} opens with its search", dropdown.id);
-        opened.extend(listed.options.iter().map(|option| (option.action.clone(), option.primary)));
-    }
     for (id, meta) in &catalog {
         let view = View { settings: Some(id.clone()), ..View::default() };
         let panel = page::build(&paths, "plugins", &catalog, "0.0.0", &view);
         let listed = panel.notes().filter(|note| note.starts_with("Can ")).count();
         assert_eq!(listed, meta.permissions.len(), "{id} lists its permissions in its settings");
         for (key, setting) in meta.settings.as_object().into_iter().flatten() {
-            let on_page = setting.get("page").is_some();
-            let built = if on_page { &profile } else { &panel };
+            let name = setting.get("page").and_then(Value::as_str).filter(|name| !name.is_empty());
+            let on_page = name.is_some();
+            let route = if id == page::PROFILE_PLUGIN && name == Some("profile") { "profile" } else { "plugins" };
+            let setting_view =
+                View { settings: Some(id.clone()), plugin_page: name.filter(|_| route == "plugins").map(|name| (id.clone(), name.into())), ..View::default() };
+            let dedicated = on_page.then(|| page::build(&paths, route, &catalog, "0.0.0", &setting_view));
+            let built = dedicated.as_ref().unwrap_or(&panel);
             let switches = built.switches();
             // A pick-one setting's choices: buttons, or the choices of its drop-down
             let mut picks: Vec<(Action, bool)> = built.choices().into_iter().map(|(action, _, picked)| (action.clone(), picked)).collect();
             for dropdown in built.dropdowns() {
                 picks.extend(dropdown.options.iter().map(|option| (option.action.clone(), option.primary)));
             }
-            if on_page {
-                picks.extend(opened.iter().cloned());
+            for dropdown in built.dropdowns().into_iter().filter(|dropdown| dropdown.searchable) {
+                let open_view = View { dropdown: Some(dropdown.id), ..setting_view.clone() };
+                let open = page::build(&paths, route, &catalog, "0.0.0", &open_view);
+                let listed = open.dropdown(dropdown.id).expect("it is still there");
+                assert!(listed.open && listed.search.is_some() && listed.options.len() <= page::MAX_FOUND);
+                picks.extend(listed.options.iter().map(|option| (option.action.clone(), option.primary)));
             }
             let controls: Vec<Action> = built.controls().iter().map(|control| control.action()).collect();
             let mine = |action: &Action| matches!(inner(action), Action::Flag { plugin, key: k } | Action::Choice { plugin, key: k, .. } if plugin == *id && k == *key);
@@ -306,7 +321,8 @@ fn every_builtins_options_show_in_its_settings() {
                 theirs.iter().all(|action| matches!(action, Action::Draft(_)) == on_page),
                 "{id}.{key}: the page's changes wait for Save, the panel's are written at once"
             );
-            if setting.get("page").is_some() {
+            if on_page {
+                draft_owners.insert(id.clone());
                 actions.extend(rows.iter().map(|(action, ..)| (*action).clone()));
                 actions.extend(buttons.iter().map(|(action, _)| action.clone()));
             }
@@ -324,9 +340,9 @@ fn every_builtins_options_show_in_its_settings() {
                     let opens = controls.iter().find(|action| matches!(inner(action), Action::Picker { plugin, key: k } if plugin == *id && k == *key));
                     let opens = opens.unwrap_or_else(|| panic!("{id}.{key} has a field that opens its picker")).clone();
                     // Opened, its picker has the square, the hue bar, the numbers and colours to pick
-                    let mut view = View { settings: Some(id.clone()), ..View::default() };
-                    page::act(&paths, &opens, true, &mut view).unwrap();
-                    let open = page::build(&paths, if on_page { "profile" } else { "plugins" }, &catalog, "0.0.0", &view);
+                    let mut view = setting_view.clone();
+                    page::act_in(&paths, &catalog, &opens, true, &mut view).unwrap();
+                    let open = page::build(&paths, route, &catalog, "0.0.0", &view);
                     let picks = open
                         .controls()
                         .iter()
@@ -364,8 +380,10 @@ fn every_builtins_options_show_in_its_settings() {
         page::act(&paths, action, true, &mut view).unwrap();
     }
     assert!(view.has_unsaved(page::PROFILE_PLUGIN), "the profile page held its changes");
-    page::act(&paths, &Action::Save(page::PROFILE_PLUGIN.into()), true, &mut view).unwrap();
-    assert!(!view.has_unsaved(page::PROFILE_PLUGIN));
+    for id in draft_owners {
+        page::act(&paths, &Action::Save(id.clone()), true, &mut view).unwrap();
+        assert!(!view.has_unsaved(&id));
+    }
     for id in catalog.keys() {
         let Ok(text) = std::fs::read_to_string(paths.settings(id)) else { continue };
         let values: serde_json::Map<String, Value> = serde_json::from_str(&text).unwrap();

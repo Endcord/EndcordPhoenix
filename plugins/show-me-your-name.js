@@ -2,13 +2,14 @@
 // because a DM message has no nick to carry it.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ShowMeYourName",
     description: "Display usernames next to nicks, or no nicks at all",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance", "Customization"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write"],
     settings: {
         mode: {
             type: "select",

@@ -5,13 +5,14 @@ const GROUP_DM = 3;
 const SUPPRESS_NOTIFICATIONS = 1 << 12;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "OnePingPerDM",
     description: "Only the first unread message in a DM pings you. Reading the DM resets it.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Customization"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write"],
     settings: {
         channelToAffect: {
             type: "select",

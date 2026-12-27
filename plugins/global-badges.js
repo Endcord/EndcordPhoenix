@@ -15,13 +15,14 @@ const blockedMods = ["vencord", "endcord"];
 const MINUTE = 60_000;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "GlobalBadges",
     description: "Adds global badges from other client mods",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance"],
-    permissions: ["requests", "net", "users"],
+    permissions: ["requests", "net", "users", "ui-actions"],
     // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
     settings: {

@@ -18,13 +18,14 @@ const LETTER_BEFORE = new RegExp(`(?<![\\w${String.fromCharCode(0xc0)}-${String.
 const PASSWORD = new RegExp(`${LETTER_BEFORE.source}(?:${PASSWORD_WORDS.join("|")})\\s*[:=]\\s*\\S{4,}`, "i");
 
 export default definePlugin({
+    apiVersion: 2,
     name: "SecretGuard",
     description: "Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat"],
-    permissions: ["requests"],
+    permissions: ["requests", "ui-actions"],
     settings: {
         cards: { type: "boolean", default: true, description: "Also stop messages with a card number in them" },
         passwords: { type: "boolean", default: true, description: "Also stop messages that write out a password, like \"password: hunter2\"" }

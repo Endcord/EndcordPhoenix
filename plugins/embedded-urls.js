@@ -19,6 +19,7 @@ function replaceUrl(original) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "EmbeddedURLs",
     description: "Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

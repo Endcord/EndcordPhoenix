@@ -1,4 +1,6 @@
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "ClapText",
     description: "/clap puts a clap emoji between your words",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

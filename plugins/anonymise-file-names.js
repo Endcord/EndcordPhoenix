@@ -6,13 +6,14 @@ const tarExtMatcher = /\.tar\.\w+$/;
 const CHARS = "0123456789bdfhjkmnpqrstvwxz";
 
 export default definePlugin({
+    apiVersion: 2,
     name: "AnonymiseFileNames",
     description: "Anonymize uploaded file names",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         anonymiseByDefault: { type: "boolean", default: true, description: "Anonymize the names of files you send" },
         method: {

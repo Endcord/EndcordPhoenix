@@ -1,4 +1,4 @@
-//! What a plugin may reach beyond its settings, storage, log, toasts, timers and commands. It lists them in
+//! What a plugin may reach beyond its settings, storage, log and timers. It lists them in
 //! `definePlugin({ permissions })`, and the engine refuses the rest.
 
 use serde::{Deserialize, Serialize};
@@ -6,8 +6,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Permission {
-    /// `gateway.on`, `gateway.intercept` and `gateway.onSend`
+    /// Legacy combined gateway capability.
     Gateway,
+    #[serde(rename = "gateway-read")]
+    GatewayRead,
+    #[serde(rename = "gateway-write")]
+    GatewayWrite,
+    #[serde(rename = "ui-actions")]
+    UiActions,
     /// `state.get`, `state.list` and `state.info`
     State,
     /// `http.onRequest` and `http.onResponse`
@@ -26,8 +32,11 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 8] = [
+    pub const ALL: [Permission; 11] = [
         Permission::Gateway,
+        Permission::GatewayRead,
+        Permission::GatewayWrite,
+        Permission::UiActions,
         Permission::State,
         Permission::Requests,
         Permission::DiscordApi,
@@ -41,6 +50,9 @@ impl Permission {
     pub fn name(self) -> &'static str {
         match self {
             Permission::Gateway => "gateway",
+            Permission::GatewayRead => "gateway-read",
+            Permission::GatewayWrite => "gateway-write",
+            Permission::UiActions => "ui-actions",
             Permission::State => "state",
             Permission::Requests => "requests",
             Permission::DiscordApi => "discord-api",

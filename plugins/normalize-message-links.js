@@ -3,6 +3,7 @@
 const normalizeHost = host => host.replace(/(^|\b)(canary\.|ptb\.)(discord.com)$/, "$1$3");
 
 export default definePlugin({
+    apiVersion: 2,
     name: "NormalizeMessageLinks",
     description: "Strip canary/ptb from message links",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

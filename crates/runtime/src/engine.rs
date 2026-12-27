@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Persistent, Runtime, TypedArray, Value};
+use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Persistent, Runtime, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::host::{ApiRequest, Area, Host, Level};
@@ -77,6 +77,8 @@ pub struct PluginInfo {
     pub description: String,
     pub authors: Vec<Author>,
     pub version: Option<String>,
+    #[serde(default = "legacy_api_version", rename = "apiVersion")]
+    pub api_version: u8,
     /// One of Endcord's catalog sections: `messages`, `notifications`, `social`, `servers`, `privacy`, `filters`,
     /// `data`, `utility`
     #[serde(default = "default_category")]
@@ -92,6 +94,8 @@ pub struct PluginInfo {
     /// The plugin's own buttons: `{ key: { label, description } }`
     #[serde(default)]
     pub actions: serde_json::Value,
+    #[serde(default)]
+    pub ui: serde_json::Value,
     /// Toggling it needs a Discord restart
     #[serde(default, rename = "restartNeeded")]
     pub restart_needed: bool,
@@ -109,6 +113,10 @@ pub struct PluginInfo {
     /// Plugins that change the same thing in a way that doesn't combine with this one
     #[serde(default)]
     pub conflicts: Vec<String>,
+}
+
+fn legacy_api_version() -> u8 {
+    1
 }
 
 /// The most a plugin's storage or settings file may hold, so a runaway plugin can't fill the disk
@@ -138,6 +146,9 @@ fn version_triple(text: &str) -> Option<(u64, u64, u64)> {
 impl PluginInfo {
     /// Why this Endcord can't run it, if it can't
     pub fn unsupported(&self) -> Option<String> {
+        if !matches!(self.api_version, 1 | 2) || (self.api_version == 2 && self.permissions.contains(&Permission::Gateway)) {
+            return Some("unsupported plugin API version or legacy gateway permission".into());
+        }
         if !endcord_common::tab::valid_network_hosts(&self.network_hosts) || (!self.network_hosts.is_empty() && !self.permissions.contains(&Permission::Net)) {
             return Some("networkHosts needs exact HTTPS host names and the net permission".into());
         }
@@ -570,6 +581,9 @@ impl Engine {
         let (_, meta) = self.instantiate(id, source, &subscriptions, &[], "load", false)?;
         let mut info: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
         info.id = id.into();
+        if let Err(message) = endcord_common::plugin_ui::parse(&info.ui, &info.settings, &info.actions) {
+            return Err(Error::Plugin { plugin: id.into(), message: message.into() });
+        }
         if let Some(problem) = info.unsupported() {
             return Err(Error::Plugin { plugin: id.into(), message: problem });
         }
@@ -618,8 +632,18 @@ impl Engine {
         if plugin.running() {
             return Ok(());
         }
-        let (vm, meta) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start", true)?;
+        let mut granted = plugin.info.permissions.clone();
+        if plugin.info.api_version == 1 && !granted.contains(&Permission::UiActions) {
+            granted.push(Permission::UiActions);
+        }
+        let (vm, meta) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &granted, "start", true)?;
         let declared: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
+        if endcord_common::plugin_ui::parse(&declared.ui, &declared.settings, &declared.actions).is_err() || declared.ui != plugin.info.ui {
+            return Err(Error::Plugin { plugin: id.into(), message: "plugin ui changed or is invalid".into() });
+        }
+        if declared.api_version != plugin.info.api_version {
+            return Err(Error::Plugin { plugin: id.into(), message: "apiVersion changed since permission review".into() });
+        }
         if declared.network_hosts != plugin.info.network_hosts {
             return Err(Error::Plugin { plugin: id.into(), message: "networkHosts changed since permission review".into() });
         }
@@ -906,51 +930,7 @@ impl Engine {
         let native = Object::new(ctx.clone())?;
         let granted: Rc<[Permission]> = granted.into();
 
-        let (budget, image_deadline) = (media_budget.clone(), deadline.clone());
-        native.set(
-            "pngDecode",
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>, input: TypedArray<'js, u8>| -> rquickjs::Result<Object<'js>> {
-                if !live {
-                    return Err(Exception::throw_message(&ctx, "media only works while a plugin runs"));
-                }
-                budget.borrow_mut().claim(image_deadline.get()).map_err(|error| Exception::throw_message(&ctx, error))?;
-                // SAFETY: the codec runs entirely in Rust and no JS executes while this borrowed view exists.
-                let decoded = unsafe { input.as_bytes() }
-                    .ok_or("detached PNG input")
-                    .and_then(crate::media::decode)
-                    .map_err(|error| Exception::throw_message(&ctx, error))?;
-                if image_deadline.get().is_none_or(|deadline| Instant::now() > deadline) {
-                    return Err(Exception::throw_message(&ctx, "image work exceeded its execution budget"));
-                }
-                let result = Object::new(ctx.clone())?;
-                result.set("width", decoded.width)?;
-                result.set("height", decoded.height)?;
-                result.set("rgba", TypedArray::new_copy(ctx.clone(), decoded.rgba)?)?;
-                Ok(result)
-            })?,
-        )?;
-        let (budget, image_deadline) = (media_budget.clone(), deadline.clone());
-        native.set(
-            "pngEncode",
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>, width: f64, height: f64, input: TypedArray<'js, u8>| -> rquickjs::Result<TypedArray<'js, u8>> {
-                if !live {
-                    return Err(Exception::throw_message(&ctx, "media only works while a plugin runs"));
-                }
-                budget.borrow_mut().claim(image_deadline.get()).map_err(|error| Exception::throw_message(&ctx, error))?;
-                if [width, height].iter().any(|n| !(1.0..=512.0).contains(n) || n.fract() != 0.0) {
-                    return Err(Exception::throw_range(&ctx, "PNG dimensions must be integers from 1 to 512"));
-                }
-                // SAFETY: the codec runs entirely in Rust and no JS executes while this borrowed view exists.
-                let encoded = unsafe { input.as_bytes() }
-                    .ok_or("detached RGBA input")
-                    .and_then(|bytes| crate::media::encode(width as u32, height as u32, bytes))
-                    .map_err(|error| Exception::throw_message(&ctx, error))?;
-                if image_deadline.get().is_none_or(|deadline| Instant::now() > deadline) {
-                    return Err(Exception::throw_message(&ctx, "image work exceeded its execution budget"));
-                }
-                TypedArray::new_copy(ctx, encoded)
-            })?,
-        )?;
+        crate::media::register(ctx, &native, media_budget, deadline, live)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set(
@@ -1025,13 +1005,17 @@ impl Engine {
         let host = self.host.clone();
         native.set("language", Function::new(ctx.clone(), move || host.language())?)?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
+        let allowed = granted.clone();
+        native.set("uiCheck", Function::new(ctx.clone(), move |ctx: Ctx<'js>, api: String| check(&ctx, &allowed, Permission::UiActions, &api))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
             "toast",
-            Function::new(ctx.clone(), move |text: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::UiActions, "ui.toast")?;
                 if live {
-                    host.toast(&plugin, &text)
+                    host.toast(&plugin, &text);
                 }
+                Ok(())
             })?,
         )?;
 
@@ -1057,9 +1041,9 @@ impl Engine {
             "subscribe",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, kind: String, name: String| -> rquickjs::Result<()> {
                 let (permission, api) = match kind.as_str() {
-                    "on" => (Permission::Gateway, "gateway.on"),
-                    "intercept" if name.starts_with("@send:") => (Permission::Gateway, "gateway.onSend"),
-                    "intercept" => (Permission::Gateway, "gateway.intercept"),
+                    "on" => (Permission::GatewayRead, "gateway.on"),
+                    "intercept" if name.starts_with("@send:") => (Permission::GatewayWrite, "gateway.onSend"),
+                    "intercept" => (Permission::GatewayWrite, "gateway.intercept"),
                     "response" => (Permission::Requests, "http.onResponse"),
                     _ => (Permission::Requests, "http.onRequest"),
                 };
@@ -1078,14 +1062,16 @@ impl Engine {
             })?,
         )?;
 
-        let (watched, plugin) = (subscriptions.clone(), id.to_owned());
+        let (watched, plugin, allowed) = (subscriptions.clone(), id.to_owned(), granted.clone());
         native.set(
             "command",
-            Function::new(ctx.clone(), move |json: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::UiActions, "commands.register")?;
                 if let Ok(mut command) = serde_json::from_str::<CommandInfo>(&json) {
                     command.plugin = plugin.clone();
                     watched.borrow_mut().commands.push(command);
                 }
+                Ok(())
             })?,
         )?;
 
@@ -1112,8 +1098,14 @@ impl Engine {
             Function::new(ctx.clone(), move |timer: u32| timers.borrow_mut().retain(|waiting| waiting.plugin != plugin || waiting.id != timer))?,
         )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("pet", Function::new(ctx.clone(), move |json: String| host.pet(&plugin, &json))?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "pet",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, json: String| {
+                check(&ctx, &allowed, Permission::UiActions, "ui.pet")?;
+                Ok::<_, rquickjs::Error>(host.pet(&plugin, &json))
+            })?,
+        )?;
 
         let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
@@ -1140,6 +1132,7 @@ impl Engine {
             "sound",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, url: String, volume: f64| -> rquickjs::Result<bool> {
                 check(&ctx, &allowed, Permission::Net, "ui.playSound")?;
+                check(&ctx, &allowed, Permission::UiActions, "ui.playSound")?;
                 Ok(host.play_sound(&plugin, &url, volume))
             })?,
         )?;
@@ -1180,36 +1173,47 @@ impl Engine {
             })?,
         )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         native.set(
             "title",
-            Function::new(ctx.clone(), move |title: String| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, title: String| -> rquickjs::Result<()> {
+                check(&ctx, &allowed, Permission::UiActions, "ui.setTitle")?;
                 if live {
-                    host.title(&plugin, &title)
+                    host.title(&plugin, &title);
                 }
+                Ok(())
             })?,
         )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| if live { host.block_key(&plugin, &key, on) } else { false })?)?;
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
+        native.set(
+            "blockKey",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: String, on: bool| {
+                check(&ctx, &allowed, Permission::UiActions, "ui.blockKey")?;
+                Ok::<_, rquickjs::Error>(live && host.block_key(&plugin, &key, on))
+            })?,
+        )?;
 
-        let (host, plugin) = (self.host.clone(), id.to_owned());
+        let (host, plugin, allowed) = (self.host.clone(), id.to_owned(), granted.clone());
         let menu_sequence = self.menu_sequence.clone();
         native.set(
             "menuItem",
-            Function::new(ctx.clone(), move |label: String, channel_json: String| -> Option<String> {
-                if !live {
-                    return None;
-                }
-                let channels: Vec<String> = serde_json::from_str(&channel_json).ok()?;
-                if channels.len() > 128 {
-                    return None;
-                }
-                let channels: Vec<u64> = channels.iter().map(|id| id.parse::<u64>().ok().filter(|&n| n != 0)).collect::<Option<_>>()?;
-                let sequence = menu_sequence.get();
-                menu_sequence.set(sequence.checked_add(1)?);
-                let key = format!("menu:{sequence:x}");
-                host.message_menu_item(&plugin, &key, &label, &channels).then_some(key)
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, label: String, channel_json: String| -> rquickjs::Result<Option<String>> {
+                check(&ctx, &allowed, Permission::UiActions, "ui.contextMenu")?;
+                Ok((|| {
+                    if !live {
+                        return None;
+                    }
+                    let channels: Vec<String> = serde_json::from_str(&channel_json).ok()?;
+                    if channels.len() > 128 {
+                        return None;
+                    }
+                    let channels: Vec<u64> = channels.iter().map(|id| id.parse::<u64>().ok().filter(|&n| n != 0)).collect::<Option<_>>()?;
+                    let sequence = menu_sequence.get();
+                    menu_sequence.set(sequence.checked_add(1)?);
+                    let key = format!("menu:{sequence:x}");
+                    host.message_menu_item(&plugin, &key, &label, &channels).then_some(key)
+                })())
             })?,
         )?;
         let (host, plugin) = (self.host.clone(), id.to_owned());
@@ -1275,7 +1279,7 @@ impl Engine {
 
 /// Throws unless the plugin declared `permission`
 fn check(ctx: &Ctx<'_>, granted: &[Permission], permission: Permission, api: &str) -> rquickjs::Result<()> {
-    if granted.contains(&permission) {
+    if granted.contains(&permission) || (matches!(permission, Permission::GatewayRead | Permission::GatewayWrite) && granted.contains(&Permission::Gateway)) {
         return Ok(());
     }
     Err(Exception::throw_message(ctx, &format!("{api} needs \"{}\" in the plugin's permissions", permission.name())))

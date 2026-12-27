@@ -8,13 +8,14 @@ const VERSIONS = 10;
 const EPHEMERAL = 64;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Message Logger",
     description: "Keep deleted messages and view edit history.",
     authors: [{ name: "Endcord" }],
     version: "2.1.0",
     category: "messages",
     tags: ["popular", "Chat", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write", "ui-actions"],
     settings: {
         logDeletes: { type: "boolean", default: true, description: "Keep deleted messages" },
         retentionDays: { type: "number", default: 0, min: 0, max: 365, description: "Delete saved history older than this many days (0 = no expiry)", note: "Setting a nonzero value permanently removes expired saved records." },

@@ -9,6 +9,8 @@ function toBold(text) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "BoldText",
     description: "/bold writes your message in Unicode bold, which works where Markdown doesn't",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

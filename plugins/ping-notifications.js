@@ -4,13 +4,14 @@ const DM = 1;
 const GROUP_DM = 3;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "PingNotifications",
     description: "Notifications for mentions, DMs and friends' messages",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Chat", "Friends", "Notifications", "Servers"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "ui-actions"],
     settings: {
         friends: { type: "boolean", default: false, description: "Notify when friends send messages in servers" },
         mentions: { type: "boolean", default: true, description: "Notify when someone @mentions you directly" },

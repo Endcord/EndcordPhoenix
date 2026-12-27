@@ -1,11 +1,12 @@
 export default definePlugin({
+    apiVersion: 2,
     name: "SilenceUsers",
     description: "Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         mutedUserIds: { type: "string", default: "", description: "Comma-separated user IDs to silence" }
     },

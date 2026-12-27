@@ -12,6 +12,8 @@ const VIBES = [
 ];
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "VibeCheck",
     description: "Adds /vibe to drop a random vaporwave mood into chat",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

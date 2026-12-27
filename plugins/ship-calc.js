@@ -7,6 +7,8 @@ function score(a, b) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "ShipCalc",
     description: "/ship rates the love between two people",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

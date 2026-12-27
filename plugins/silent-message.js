@@ -2,6 +2,8 @@
 // one is a command: /silent writes the @silent prefix Discord already understands.
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "Silent Message",
     description: "/silent sends a message with @silent so it makes no sound or notification",
     authors: [{ name: "rootpoi" }],

@@ -2,13 +2,14 @@
 // someone in the DM or group. Phoenix's chat box has no room for Endcord's autocomplete entry.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "AtSomeone",
     description: "Mention a random member of the channel",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Fun"],
-    permissions: ["gateway", "requests"],
+    permissions: ["gateway-read", "requests"],
     start(ctx) {
         // channel -> guild, guild -> member ids seen, DM channel -> recipient ids
         const channelGuild = new Map();

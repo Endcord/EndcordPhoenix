@@ -84,13 +84,14 @@ function uwuify(message) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "MoreCommands",
     description: "/choose, /rolldice, /flipcoin, /ask, /randomnumber, /mock, /morse, /uwuify, /freaky, /slap, /lenny and more faces",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Commands", "Fun"],
-    permissions: ["requests"],
+    permissions: ["requests", "ui-actions"],
     settings: {
         addFreakyEnding: { type: "boolean", default: false, description: "Add 👅 or ❤️ at the end of /freaky" },
         uwuEveryMessage: { type: "boolean", default: false, description: "Make every single message uwuified" }

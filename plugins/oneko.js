@@ -217,6 +217,8 @@ const PETS = {
 };
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "oneko",
     description: "The Endcord panda follows your mouse. A cat and a puppy can join it from the settings.",
     authors: [{ name: "rootpoi" }],

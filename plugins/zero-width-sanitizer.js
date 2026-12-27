@@ -13,13 +13,14 @@ const MARKER = String.fromCodePoint(0x200b, 0x200c, 0x200d);
 const ENCRYPTED = new RegExp(`^${MARKER}[0-9a-f]{2}`);
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ZeroWidthSanitizer",
     description: "Removes invisible zero-width characters from messages to prevent fingerprinting and tracking",
     authors: [{ name: "rootpoi" }, { name: "kraethis" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat", "Utility"],
-    permissions: ["requests"],
+    permissions: ["requests", "ui-actions"],
     settings: {
         sanitizeOutgoing: { type: "boolean", default: true, description: "Clean messages you send" },
         sanitizeEdits: { type: "boolean", default: true, description: "Clean messages you edit" },

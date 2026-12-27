@@ -2,13 +2,14 @@
 // those stores, so this version hides the messages, replies and typing of users you list, in the servers you pick.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Client-Side Block",
     description: "Hides messages, replies and typing from chosen users without blocking them on Discord",
     authors: [{ name: "rootpoi" }],
     version: "1.0.0",
     category: "filters",
     tags: ["Chat", "Privacy", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         usersToBlock: {
             type: "string",

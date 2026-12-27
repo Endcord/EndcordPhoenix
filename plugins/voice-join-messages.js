@@ -9,13 +9,14 @@ function listed(names) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "VoiceJoinMessages",
     description: "Notifies you when a friend joins a voice channel, with who else is there",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Servers", "Utility", "Voice"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "ui-actions"],
     settings: {
         friendDirectMessages: { type: "boolean", default: true, description: "Notify when a friend joins a voice channel" },
         friendDirectMessagesShowMembers: { type: "boolean", default: true, description: "Name the others already in the channel" },

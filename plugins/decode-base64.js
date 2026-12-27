@@ -1,11 +1,12 @@
 export default definePlugin({
+    apiVersion: 2,
     name: "DecodeBase64",
     description: "/decodebase64 copies the decoded UTF-8 text without sending it to the channel",
     authors: [{ name: "rootpoi" }, { name: "kraethis" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Commands", "Utility", "new"],
-    permissions: ["clipboard"],
+    permissions: ["clipboard", "ui-actions"],
     start(ctx) {
         ctx.commands.register({
             name: "decodebase64",

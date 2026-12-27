@@ -2,13 +2,14 @@
 // drawn by Phoenix and still shows its collapsed "blocked message" line.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "NoBlockedMessages",
     description: "Hides all blocked/ignored messages from chat completely",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "filters",
     tags: ["Accessibility", "Chat"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write"],
     settings: {
         applyToIgnoredUsers: { type: "boolean", default: true, description: "Also hide messages from ignored users" }
     },

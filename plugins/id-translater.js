@@ -1,13 +1,14 @@
 // Only IDs this session has seen from Discord become mentions. Messages that already have a mention are left alone.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ID Translater",
     description: "Turns Discord IDs in messages into clickable mentions",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write"],
     settings: {
         translateUserIds: { type: "boolean", default: true, description: "Convert user IDs to clickable @ mentions" },
         translateChannelIds: { type: "boolean", default: true, description: "Convert channel IDs to clickable # references" },

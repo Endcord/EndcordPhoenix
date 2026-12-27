@@ -4,13 +4,14 @@
 const SUPPRESS_NOTIFICATIONS = 1 << 12;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "NoDMWhileStreaming",
     description: "Hides DM and Group DM notifications while you are streaming",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Notifications"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write", "ui-actions"],
     settings: {
         summary: { type: "boolean", default: true, description: "Show how many DMs came in when you stop streaming" }
     },

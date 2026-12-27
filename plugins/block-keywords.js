@@ -12,13 +12,14 @@ function splitPatterns(input) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "BlockKeywords",
     description: "Hides messages that contain your keywords, as if their sender were blocked",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "filters",
     tags: ["Appearance", "Customization", "Privacy"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         blockedWords: { type: "string", default: "", description: "Words to block, separated by commas" },
         useRegex: { type: "boolean", default: false, description: "Read each word as a regular expression" },

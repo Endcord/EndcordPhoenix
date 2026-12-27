@@ -1,4 +1,5 @@
 export default definePlugin({
+    apiVersion: 2,
     name: "NoProfileThemes",
     description: "Completely removes Nitro profile themes from everyone but yourself",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

@@ -20,6 +20,8 @@ unit(["°C", "c", "celsius"], "temperature", 1, "f");
 unit(["°F", "f", "fahrenheit"], "temperature", 5 / 9, "c", -32);
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "UnitConverter",
     description: "/convert converts length, weight, speed and temperatures locally",
     authors: [{ name: "rootpoi" }],

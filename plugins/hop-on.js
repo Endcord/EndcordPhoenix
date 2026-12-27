@@ -3,13 +3,14 @@
 const COOLDOWN_MS = 60000;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "HopOn",
     description: "Opens a link, Fortnite by default, when a message in your channel matches a regex",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Fun"],
-    permissions: ["gateway", "open"],
+    permissions: ["gateway-read", "open"],
     settings: {
         regex: { type: "string", default: "hop on (?:fortnite|fn)", description: "Regex to trigger on" },
         url: {

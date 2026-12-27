@@ -472,6 +472,16 @@ impl Ui<'_> {
                     self.push(&mut column, field);
                     Some(self.finish(&mut column))
                 }
+                Item::Static { line, strong } => {
+                    let mut column = self.column(2.0);
+                    for text in line.text.split('\n') {
+                        self.push(
+                            &mut column,
+                            self.text(if *strong { TEXT_SMALL_STRONG } else { TEXT_SMALL }, if text.is_empty() { " " } else { text }, line.tone),
+                        );
+                    }
+                    Some(self.finish(&mut column))
+                }
                 Item::Note(text) => {
                     let mut column = self.column(0.0);
                     let style = self.style(&mut column);

@@ -14,13 +14,14 @@ const googleUrl = (text, sourceLang, targetLang) =>
 const language = (value, fallback) => (/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/.test(String(value).trim()) ? String(value).trim() : fallback);
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Translate",
     description: "Translate messages with Google Translate",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
-    permissions: ["gateway", "requests", "net", "clipboard"],
+    permissions: ["gateway-read", "requests", "net", "clipboard", "ui-actions"],
     settings: {
         receivedInput: { type: "string", default: "auto", description: "Language incoming messages are translated from" },
         receivedOutput: { type: "string", default: "en", description: "Language incoming messages are translated to" },

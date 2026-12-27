@@ -33,13 +33,14 @@ function parseDate(text) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "SendTimestamps",
     description: "Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Commands"],
-    permissions: ["requests"],
+    permissions: ["requests", "ui-actions"],
     settings: {
         replaceMessageContents: { type: "boolean", default: true, description: "Turn times in backticks, like `18:30`, into timestamps" }
     },

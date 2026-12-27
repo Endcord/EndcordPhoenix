@@ -2,6 +2,8 @@
 // the profiles, not Endcord's interface, so they stay. Plain F8 on Discord's window is swallowed, so Discord never sees it.
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: [],
     name: "Hide Endcord",
     description: "Press F8 to hide or show Endcord without disabling plugins.",
     authors: [{ name: "rootpoi" }],

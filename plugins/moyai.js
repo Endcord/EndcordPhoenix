@@ -16,6 +16,7 @@ const isMoyai = emoji => {
 };
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Moyai",
     description: "Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
@@ -23,7 +24,7 @@ export default definePlugin({
     category: "utility",
     warning: "Downloads the selected sound effect from GitHub when it first plays.",
     tags: ["Fun"],
-    permissions: ["gateway", "net"],
+    permissions: ["gateway-read", "net", "ui-actions"],
     settings: {
         volume: { type: "number", default: 50, min: 0, max: 100, description: "Volume of the 🗿🗿🗿" },
         quality: { type: "select", default: "Normal", description: "Quality of the 🗿🗿🗿", options: [{ label: "Normal", value: "Normal" }, { label: "HD", value: "HD" }] },

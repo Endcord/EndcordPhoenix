@@ -19,13 +19,14 @@ const defaultIndicators = new Map(
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ToneIndicators",
     description: "Spells out tone indicators like /srs and /gen in messages you receive",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "messages",
     tags: ["Chat", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         prefix: { type: "string", default: "/", description: "What tone indicators start with" },
         customIndicators: { type: "string", default: "", description: "Your own tone indicators, like jk=Joking; srs=Serious" }

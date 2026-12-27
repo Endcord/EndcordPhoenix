@@ -3,13 +3,14 @@
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export default definePlugin({
+    apiVersion: 2,
     name: "KeywordNotify",
     description: "Notifies you when a message matches your keywords or regexes",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Chat"],
-    permissions: ["gateway", "clipboard"],
+    permissions: ["gateway-read", "clipboard", "ui-actions"],
     settings: {
         keywords: { type: "string", default: "", description: "Keywords or regular expressions, separated by commas" },
         regex: { type: "boolean", default: false, description: "Read each one as a regular expression" },

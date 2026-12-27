@@ -68,6 +68,7 @@ function addPeriods(text) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "PolishWording",
     description: "Fixes apostrophes, capitals and punctuation in messages you send and edit",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

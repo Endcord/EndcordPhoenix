@@ -2,13 +2,14 @@
 // the IDs are a setting and blocked stickers are taken out of the message before Discord sees it.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Sticker Blocker",
     description: "Hides stickers by ID, as if they weren't in the message",
     authors: [{ name: "rootpoi" }, { name: "kraethis" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Chat", "Emotes", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         blockedStickers: {
             type: "string",

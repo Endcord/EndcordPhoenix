@@ -16,6 +16,8 @@ function colorize(text, color, background, style) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "ColorText",
     description: "/color writes your message in color using an ANSI code block",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

@@ -4,13 +4,14 @@
 const IS_SPOILER = 1 << 3;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "BlurNSFW",
     description: "Hide attachments in NSFW channels behind a spoiler until clicked",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Appearance"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write"],
     start(ctx) {
         const nsfw = new Set();
         // Threads take their parent channel's age restriction

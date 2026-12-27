@@ -1,4 +1,6 @@
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "Starify",
     description: "Adds /starify to wrap your message in sparkles ｡ﾟ☆",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

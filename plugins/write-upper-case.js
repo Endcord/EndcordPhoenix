@@ -1,4 +1,5 @@
 export default definePlugin({
+    apiVersion: 2,
     name: "WriteUpperCase",
     description: "Capitalizes the first letter of each sentence you send",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

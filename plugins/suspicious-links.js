@@ -182,13 +182,14 @@ function describe(w) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "SuspiciousLinks",
     description: "Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Chat"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     start(ctx) {
         const cache = new Map();
         const warn = message => {

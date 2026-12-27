@@ -83,6 +83,7 @@ impl Filter {
 pub enum DropdownId {
     /// Where the Endcord Settings group sits (Endcord page)
     Location,
+    LogRetention,
     /// Which plugins show (Plugins page)
     Show,
     /// Which tags a plugin must have (Plugins page)
@@ -284,6 +285,8 @@ pub enum Action {
     },
     /// Log event metadata and request decisions, never bodies
     DebugLog,
+    LogRetention(crate::LogRetention),
+    SessionOnlyStorage,
     /// Log where Discord crashes, from the next start
     CrashProbe,
     /// Block Discord's native `/science`, `/metrics`, `/track`, and crash-report telemetry requests
@@ -460,15 +463,41 @@ pub struct Swatch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     /// A setting with a switch at the end. `icon` names one of Discord's icons, drawn before the label.
-    Switch { action: Action, label: String, description: String, on: bool, icon: Option<String> },
+    Switch {
+        action: Action,
+        label: String,
+        description: String,
+        on: bool,
+        icon: Option<String>,
+    },
     /// Label and description, with a button at the end
-    Button { label: String, description: String, button: Button },
+    Button {
+        label: String,
+        description: String,
+        button: Button,
+    },
     /// A select setting as a row of buttons, the picked one primary
-    Choices { label: String, description: String, choices: Vec<Button> },
+    Choices {
+        label: String,
+        description: String,
+        choices: Vec<Button>,
+    },
     /// Label and description, with a drop-down at the end
-    Dropdown { label: String, description: String, dropdown: Dropdown },
+    Dropdown {
+        label: String,
+        description: String,
+        dropdown: Dropdown,
+    },
     /// A text field showing the value or a faint placeholder. A click starts typing.
-    Text { label: String, description: String, text: String, placeholder: bool, active: bool, multiline: bool, action: Action },
+    Text {
+        label: String,
+        description: String,
+        text: String,
+        placeholder: bool,
+        active: bool,
+        multiline: bool,
+        action: Action,
+    },
     /// A colour field with a swatch and `#rrggbb`. Clicking it opens or closes the picker, and `clear` empties it.
     Color {
         label: String,
@@ -481,9 +510,17 @@ pub enum Item {
         picker: Option<Box<Picker>>,
     },
     /// A gold card with a title, a line of text and a button, such as Restart required
-    Warning { title: String, text: String, button: Button },
+    Warning {
+        title: String,
+        text: String,
+        button: Button,
+    },
     /// A line of text
     Note(String),
+    Static {
+        line: Line,
+        strong: bool,
+    },
 }
 
 /// Laid out like a browser's colour picker. The square shows one hue, saturation rising to the right and brightness
@@ -681,7 +718,7 @@ fn item_controls<'a>(items: &'a [Item], out: &mut Vec<Control<'a>>) {
                     picker_controls(picker, out);
                 }
             }
-            Item::Note(_) => {}
+            Item::Note(_) | Item::Static { .. } => {}
         }
     }
 }
@@ -837,7 +874,11 @@ impl Page {
 
     /// Every line of text in the sections and the popup
     pub fn notes(&self) -> impl Iterator<Item = &str> {
-        let notes = self.items().filter_map(|item| if let Item::Note(text) = item { Some(text.as_str()) } else { None });
+        let notes = self.items().filter_map(|item| match item {
+            Item::Note(text) => Some(text.as_str()),
+            Item::Static { line, .. } => Some(line.text.as_str()),
+            _ => None,
+        });
         let notices = self
             .blocks
             .iter()
@@ -888,7 +929,7 @@ impl Page {
         for block in &mut self.blocks {
             match block {
                 Block::Section(section) => section.items.retain(|item| match item {
-                    Item::Note(_) => true,
+                    Item::Note(_) | Item::Static { .. } => true,
                     Item::Choices { choices, .. } => take(choices.len()),
                     Item::Dropdown { dropdown, .. } => take(dropdown_count(dropdown)),
                     Item::Color { clear, picker, .. } => take(1 + usize::from(clear.is_some()) + picker.as_deref().map_or(0, picker_count)),
@@ -955,6 +996,7 @@ pub struct PluginMeta {
     pub settings: Value,
     /// The plugin's own buttons: `{ key: { label, description } }`
     pub actions: Value,
+    pub ui: Value,
     /// Toggling it needs a Discord restart (`restartNeeded`)
     pub restart: bool,
     /// The permissions it declared, by name: `gateway`, `requests`, `net`, `users`, `clipboard`, `open`
@@ -968,6 +1010,9 @@ pub struct PluginMeta {
 }
 
 pub fn plugin_settings_allowed(paths: &Paths, id: &str, meta: &PluginMeta) -> bool {
+    if crate::plugin_ui::parse(&meta.ui, &meta.settings, &meta.actions).is_err() {
+        return false;
+    }
     if tab::plugin_platform_reason(id).is_some() {
         return false;
     }
@@ -1449,9 +1494,14 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
 }
 
 /// A page belongs to its plugin; only Custom Profile has its own native sidebar entry.
-fn plugin_pages(id: &str, settings: &Value, actions: &Value) -> Vec<String> {
-    let mut pages = Vec::new();
-    for (_, entry) in ordered(settings).into_iter().chain(ordered(actions)) {
+fn plugin_layout(meta: &PluginMeta) -> Option<crate::plugin_ui::Layout> {
+    crate::plugin_ui::parse(&meta.ui, &meta.settings, &meta.actions).ok().flatten()
+}
+
+fn plugin_pages(id: &str, meta: &PluginMeta) -> Vec<String> {
+    let mut pages: Vec<String> = plugin_layout(meta).into_iter().flat_map(|layout| layout.pages.into_iter().map(|page| page.id)).collect();
+    pages.retain(|page| !(id == PROFILE_PLUGIN && page == "profile"));
+    for (_, entry) in ordered(&meta.settings).into_iter().chain(ordered(&meta.actions)) {
         if let Some(page) = page_of(entry)
             && valid_plugin_id(page)
             && !(id == PROFILE_PLUGIN && page == "profile")
@@ -1468,7 +1518,15 @@ fn plugin_page_action(id: &str, page: &str) -> Action {
 }
 
 /// A plugin's settings, then its own buttons, leaving out those that belong to another page
-fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value, actions: &Value, view: &View) {
+fn plugin_options(section: &mut Section, paths: &Paths, id: &str, meta: &PluginMeta, view: &View) {
+    // The old built-in options remain editable for another platform, but nothing can be run there.
+    let unavailable_builtin = meta.ui.is_null() && crate::BUILTIN.iter().any(|builtin| builtin.id == id) && tab::plugin_platform_reason(id).is_some();
+    if !unavailable_builtin && !plugin_settings_allowed(paths, id, meta) {
+        return;
+    }
+    let schema = &meta.settings;
+    let actions = &meta.actions;
+    let layout = plugin_layout(meta);
     let values = setting_values(paths, id, schema);
     for (key, setting) in ordered(schema) {
         if page_of(setting).is_some() {
@@ -1477,14 +1535,18 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         let value = values.get(key).cloned().unwrap_or(Value::Null);
         section.items.push(setting_item(id, key, setting, &value, view, None, false));
     }
-    for page in plugin_pages(id, schema, actions) {
+    if unavailable_builtin {
+        return;
+    }
+    for page in plugin_pages(id, meta) {
         let explicit = ordered(actions).iter().any(|(_, action)| {
             action.get("opens").and_then(Value::as_str) == Some(page.as_str())
                 && (page_of(action).is_none() || action.get("alsoInSettings").and_then(Value::as_bool) == Some(true))
         });
         if !explicit {
             let description = if view.has_unsaved(id) { "Open your plugin's settings. Unsaved changes are kept." } else { "Open a dedicated settings page." };
-            section.button(prettify(&page), description, button("Open", plugin_page_action(id, &page)));
+            let label = layout.as_ref().and_then(|layout| layout.page(&page)).map_or_else(|| prettify(&page), |page| page.title.clone());
+            section.button(label, description, button("Open", plugin_page_action(id, &page)));
         }
     }
     for (key, action) in ordered(actions) {
@@ -1496,9 +1558,7 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         let row = if description.is_empty() { label.clone() } else { description.to_owned() };
         let target = action.get("opens").and_then(Value::as_str).filter(|page| !page.is_empty());
         let pressed = match target {
-            Some(page) if (id == PROFILE_PLUGIN && page == "profile") || plugin_pages(id, schema, actions).iter().any(|name| name == page) => {
-                plugin_page_action(id, page)
-            }
+            Some(page) if (id == PROFILE_PLUGIN && page == "profile") || plugin_pages(id, meta).iter().any(|name| name == page) => plugin_page_action(id, page),
             Some(_) => continue,
             // A button like Share saves pending changes first, here too
             None if action.get("saves").and_then(Value::as_bool) == Some(true) => {
@@ -1546,13 +1606,23 @@ fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
 /// Whether its gear opens anything: options, buttons or permissions to list
 fn has_panel(meta: Option<&PluginMeta>) -> bool {
     let any = |value: &Value| value.as_object().is_some_and(|map| !map.is_empty());
-    meta.is_some_and(|meta| any(&meta.settings) || any(&meta.actions) || !meta.permissions.is_empty() || meta.warning.is_some() || !meta.conflicts.is_empty())
+    meta.is_some_and(|meta| {
+        any(&meta.settings)
+            || any(&meta.actions)
+            || plugin_layout(meta).is_some()
+            || !meta.permissions.is_empty()
+            || meta.warning.is_some()
+            || !meta.conflicts.is_empty()
+    })
 }
 
 /// A line in a plugin's settings for each permission it declared
 fn permission_label(plugin: &str, name: &str) -> String {
     match name {
-        "gateway" => "Can read and change gateway events".into(),
+        "gateway" => "Can read and change gateway events (legacy)".into(),
+        "gateway-read" => "Can observe gateway events, including messages".into(),
+        "gateway-write" => "Can intercept and change supported gateway events".into(),
+        "ui-actions" => "Can register commands and menus, show notifications or change client UI".into(),
         "state" => "Can read observed guilds, channels, public users, relationships, presence and voice state".into(),
         "requests" => "Can read and change supported Discord request hooks".into(),
         "discord-api" => "Can read and post Endcord profiles with your consent".into(),
@@ -1755,6 +1825,28 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         "Stop Endcord network requests, including updates and plugin downloads. Discord's own traffic continues.",
         config.offline_mode,
     );
+    privacy.switch(
+        Action::SessionOnlyStorage,
+        "Session-only plugin storage",
+        "Applies after restart. Plugins start with empty storage, writes stay in memory until exit; existing disk files and plugin settings are kept.",
+        config.session_only_storage,
+    );
+    privacy.items.push(Item::Dropdown {
+        label: "Log retention".into(),
+        description: "Older or undated lines are removed on start, when changed, and hourly. Size limits still apply.".into(),
+        dropdown: pick_one(
+            DropdownId::LogRetention,
+            view,
+            crate::LogRetention::ALL
+                .into_iter()
+                .map(|retention| Button {
+                    label: retention.label().into(),
+                    action: Action::LogRetention(retention),
+                    primary: retention == config.log_retention,
+                })
+                .collect(),
+        ),
+    });
     let activity = crate::activity::entries();
     if activity.is_empty() {
         privacy.note("No plugin network requests recorded since Discord started. Only hosts and counts stay in memory, never URLs or content.");
@@ -2090,7 +2182,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
                     ),
                 );
             } else {
-                plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
+                plugin_options(&mut options, paths, &row.id, meta, view);
             }
             let conflicts: Vec<String> =
                 conflicts_of(catalog, &row.id).iter().map(|other| catalog.get(other).map_or_else(|| prettify(other), |meta| meta.name.clone())).collect();
@@ -2262,6 +2354,77 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
 
 /// Declarative plugin pages use the same verified native section, input, button and dropdown builders as Custom Profile.
 /// The plugin's own page names are never routes into Discord's sidebar or another plugin.
+struct LayoutRender<'a> {
+    id: &'a str,
+    meta: &'a PluginMeta,
+    view: &'a View,
+    values: &'a Map<String, Value>,
+    pages: &'a [String],
+    page: &'a str,
+    enabled: bool,
+    unsaved: bool,
+    sections: Vec<Section>,
+}
+
+impl LayoutRender<'_> {
+    fn flush(&mut self, section: &mut Section) {
+        if !section.items.is_empty() {
+            self.sections.push(std::mem::take(section));
+        }
+    }
+
+    fn nodes(&mut self, nodes: &[crate::plugin_ui::Node], section: &mut Section) {
+        use crate::plugin_ui::Node;
+
+        for node in nodes {
+            let item = match node {
+                Node::Heading { text } => Item::Static { line: line(text, Tone::Plain), strong: true },
+                Node::Text { text } => Item::Static { line: line(text, Tone::Muted), strong: false },
+                Node::Code { text } => Item::Static { line: line(text, Tone::Plain), strong: true },
+                Node::Notice { text } => Item::Static { line: line(text, Tone::Warning), strong: false },
+                Node::Badge { text } => Item::Static { line: line(text, Tone::Brand), strong: true },
+                Node::Card { title, nodes } => {
+                    self.flush(section);
+                    let mut group = Section::new(title);
+                    self.nodes(nodes, &mut group);
+                    self.flush(&mut group);
+                    continue;
+                }
+                Node::Setting { key } => {
+                    let Some((index, (_, setting))) = ordered(&self.meta.settings).into_iter().enumerate().find(|(_, (name, _))| *name == key) else {
+                        continue;
+                    };
+                    let value = self
+                        .view
+                        .unsaved_value(self.id, key)
+                        .map(|value| if value.is_null() { setting.get("default").cloned().unwrap_or(Value::Null) } else { value.clone() })
+                        .unwrap_or_else(|| self.values.get(key).cloned().unwrap_or(Value::Null));
+                    setting_item(self.id, key, setting, &value, self.view, u16::try_from(index).ok(), true)
+                }
+                Node::Button { key } => {
+                    let Some(action) = self.meta.actions.get(key) else { continue };
+                    let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
+                    let description = action.get("description").and_then(Value::as_str).unwrap_or_default();
+                    let pressed = if let Some(target) = action.get("opens").and_then(Value::as_str).filter(|target| !target.is_empty()) {
+                        if target == self.page || !self.pages.iter().any(|name| name == target) {
+                            continue;
+                        }
+                        plugin_page_action(self.id, target)
+                    } else if self.enabled {
+                        let pressed = Action::PluginAction { plugin: self.id.to_owned(), key: key.clone() };
+                        if action.get("saves").and_then(Value::as_bool) == Some(true) { Action::Draft(Box::new(pressed)) } else { pressed }
+                    } else {
+                        continue;
+                    };
+                    let primary = !self.unsaved && action.get("primary").and_then(Value::as_bool) == Some(true);
+                    Item::Button { label: label.clone(), description: description.into(), button: Button { label, action: pressed, primary } }
+                }
+            };
+            section.items.push(item);
+        }
+    }
+}
+
 fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &str) -> Page {
     let unsaved = view.has_unsaved(id) || view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.draft && editing.from != view.draft);
     let mut header = Header {
@@ -2278,7 +2441,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
         }
         return Page { header, blocks: Vec::new() };
     };
-    let pages = plugin_pages(id, &meta.settings, &meta.actions);
+    let pages = plugin_pages(id, meta);
     if !pages.iter().any(|name| name == page) {
         header.status = Some(line("This page no longer exists", Tone::Warning));
         if unsaved {
@@ -2287,6 +2450,11 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
         return Page { header, blocks: Vec::new() };
     }
     header.title = if meta.name.is_empty() { prettify(id) } else { meta.name.clone() };
+    let layout = plugin_layout(meta);
+    let custom = layout.as_ref().and_then(|layout| layout.page(page));
+    if let Some(custom) = custom {
+        header.subtitle = custom.title.clone();
+    }
     let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == id && row.enabled);
     header.status = if unsaved {
         Some(line("Unsaved changes", Tone::Warning))
@@ -2303,10 +2471,17 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
         header.buttons.push(button("Discard all drafts", Action::Discard(id.to_owned())));
     }
     if pages.len() > 1 {
-        header.filters = pages.iter().map(|name| Button { label: prettify(name), action: plugin_page_action(id, name), primary: name == page }).collect();
+        header.filters = pages
+            .iter()
+            .map(|name| Button {
+                label: layout.as_ref().and_then(|layout| layout.page(name)).map_or_else(|| prettify(name), |page| page.title.clone()),
+                action: plugin_page_action(id, name),
+                primary: name == page,
+            })
+            .collect();
     }
     for (key, action) in ordered(&meta.actions) {
-        if page_of(action) != Some(page) {
+        if page_of(action) != Some(page) || custom.is_some_and(|custom| custom.contains_button(key)) {
             continue;
         }
         let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
@@ -2327,21 +2502,29 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     }
     let values = setting_values(paths, id, &meta.settings);
     let mut sections: Vec<Section> = Vec::new();
-    for (index, (key, setting)) in ordered(&meta.settings).into_iter().enumerate() {
-        if page_of(setting) != Some(page) {
-            continue;
+    if let Some(custom) = custom {
+        let mut renderer = LayoutRender { id, meta, view, values: &values, pages: &pages, page, enabled, unsaved, sections: Vec::new() };
+        let mut section = Section::new("");
+        renderer.nodes(&custom.nodes, &mut section);
+        renderer.flush(&mut section);
+        sections = renderer.sections;
+    } else {
+        for (index, (key, setting)) in ordered(&meta.settings).into_iter().enumerate() {
+            if page_of(setting) != Some(page) {
+                continue;
+            }
+            let section = setting.get("section").and_then(Value::as_str).unwrap_or_default();
+            let group = sections.iter().position(|current| current.title == section).unwrap_or_else(|| {
+                sections.push(Section::new(section));
+                sections.len() - 1
+            });
+            let value = match view.unsaved_value(id, key) {
+                Some(value) if value.is_null() => setting.get("default").cloned().unwrap_or(Value::Null),
+                Some(value) => value.clone(),
+                None => values.get(key).cloned().unwrap_or(Value::Null),
+            };
+            sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok(), true));
         }
-        let section = setting.get("section").and_then(Value::as_str).unwrap_or_default();
-        let group = sections.iter().position(|current| current.title == section).unwrap_or_else(|| {
-            sections.push(Section::new(section));
-            sections.len() - 1
-        });
-        let value = match view.unsaved_value(id, key) {
-            Some(value) if value.is_null() => setting.get("default").cloned().unwrap_or(Value::Null),
-            Some(value) => value.clone(),
-            None => values.get(key).cloned().unwrap_or(Value::Null),
-        };
-        sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok(), true));
     }
     let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
     blocks.extend(sections.into_iter().map(Block::Section));
@@ -2487,9 +2670,7 @@ pub fn act_in(paths: &Paths, catalog: &Catalog, action: &Action, on: bool, view:
     }
     if let Action::PluginPage { plugin, page } = action
         && on
-        && !catalog
-            .get(plugin)
-            .is_some_and(|meta| plugin_settings_allowed(paths, plugin, meta) && plugin_pages(plugin, &meta.settings, &meta.actions).contains(page))
+        && !catalog.get(plugin).is_some_and(|meta| plugin_settings_allowed(paths, plugin, meta) && plugin_pages(plugin, meta).contains(page))
     {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the plugin's page is unavailable"));
     }
@@ -2626,6 +2807,8 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::StartOnLogin => config_change(&|config| config.start_on_login = on).map(|()| Some(Effect::Login)),
         Action::StartMinimized => config_change(&|config| config.start_minimized = on).map(|()| Some(Effect::Login)),
         Action::DebugLog => config_change(&|config| config.debug_log = on).map(|()| None),
+        Action::LogRetention(retention) if on => config_change(&|config| config.log_retention = *retention).map(|()| None),
+        Action::SessionOnlyStorage => config_change(&|config| config.session_only_storage = on).map(|()| None),
         Action::CrashProbe => config_change(&|config| config.crash_probe = on).map(|()| None),
         Action::BlockTelemetry => config_change(&|config| config.block_telemetry = on).map(|()| None),
         Action::CleanLinks => config_change(&|config| config.clean_links = on).map(|()| None),
@@ -2797,6 +2980,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         // A picked choice stays picked, and a button only acts when pressed
         Action::Choice { .. }
         | Action::Location(_)
+        | Action::LogRetention(_)
         | Action::ClearCache
         | Action::PrivacyRequest(_)
         | Action::PrivacyConfirm(_)
@@ -3121,6 +3305,7 @@ mod tests {
                     "note": { "type": "string", "default": "", "description": "A note" }
                 }),
                 actions: json!({ "share": { "label": "Copy", "description": "Copy what to share" } }),
+                ui: Value::Null,
                 restart: false,
                 permissions: Vec::new(),
                 network_hosts: Vec::new(),
@@ -3495,6 +3680,68 @@ mod tests {
     }
 
     #[test]
+    fn declarative_pages_render_content_and_draft_controls_in_order() {
+        let paths = scratch("declarative-ui");
+        let id = "silent-typing";
+        let mut catalog = silent_typing();
+        let meta = catalog.get_mut(id).unwrap();
+        meta.settings = json!({"flag":{"type":"boolean","default":false,"description":"Toggle","page":"home"}});
+        meta.actions = json!({"apply":{"label":"Apply","page":"home","saves":true}});
+        meta.ui = json!({"pages":[
+            {"id":"home","title":"Home Panel","nodes":[
+                {"type":"heading","text":"Local controls"},
+                {"type":"card","title":"Options","nodes":[
+                    {"type":"notice","text":"No network"},
+                    {"type":"setting","key":"flag"},
+                    {"type":"badge","text":"Local"},
+                    {"type":"button","key":"apply"}
+                ]}]},
+            {"id":"help","title":"Help","nodes":[{"type":"code","text":"example\nline"}]}
+        ]});
+        tab::set_plugin(&paths, id, true).unwrap();
+        let mut view = View { settings: Some(id.into()), ..View::default() };
+        let open = plugin_page_action(id, "home");
+        act_in(&paths, &catalog, &open, true, &mut view).unwrap();
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert_eq!(page.header.subtitle, "Home Panel");
+        assert!(page.header.filters.iter().any(|button| button.label == "Help"));
+        let items = &page.section("Options").unwrap().items;
+        assert!(matches!(&items[0], Item::Static { line, .. } if line.tone == Tone::Warning && line.text == "No network"));
+        let Item::Switch { action, .. } = &items[1] else { panic!("bound setting") };
+        assert!(matches!(&items[2], Item::Static { line, .. } if line.tone == Tone::Brand));
+        let Item::Button { button, .. } = &items[3] else { panic!("bound action") };
+        assert_eq!(page.buttons().iter().filter(|button| button.label == "Apply").count(), 1);
+        act_in(&paths, &catalog, action, true, &mut view).unwrap();
+        assert_eq!(setting_values(&paths, id, &catalog[id].settings)["flag"], false);
+        assert_eq!(act_in(&paths, &catalog, &button.action, true, &mut view).unwrap(), Some(Effect::Saved { plugin: id.into(), then: Some("apply".into()) }));
+        assert_eq!(setting_values(&paths, id, &catalog[id].settings)["flag"], true);
+        act_in(&paths, &catalog, &plugin_page_action(id, "help"), true, &mut view).unwrap();
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(page.notes().any(|note| note == "example\nline"));
+        assert!(act_in(&paths, &catalog, &plugin_page_action(id, "missing"), true, &mut view).is_err());
+        let meta = catalog.get_mut(id).unwrap();
+        meta.ui = json!({"pages":[{"id":"help","title":"Help","nodes":[{"type":"image","url":"https://example.test/a"}]}]});
+        assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.is_empty());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn log_retention_and_session_storage_are_opt_in() {
+        let paths = scratch("retention-controls");
+        let mut view = View::default();
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        let drop = page.dropdown(DropdownId::LogRetention).unwrap();
+        assert_eq!(drop.text, "Size limit only");
+        assert!(page.switches().iter().any(|(action, _, _, on)| **action == Action::SessionOnlyStorage && !on));
+        act(&paths, &Action::LogRetention(crate::LogRetention::Week), true, &mut view).unwrap();
+        act(&paths, &Action::SessionOnlyStorage, true, &mut view).unwrap();
+        let saved = Config::load(&paths);
+        assert_eq!(saved.log_retention, crate::LogRetention::Week);
+        assert!(saved.session_only_storage);
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
     fn a_plugin_page_cannot_save_or_act_after_source_revocation() {
         let paths = scratch("stale-page");
         let source = "// example local plugin source";
@@ -3565,7 +3812,7 @@ mod tests {
         let hop_on = PluginMeta {
             name: "HopOn".into(),
             description: "Opens a link".into(),
-            permissions: vec!["gateway".into(), "open".into()],
+            permissions: vec!["gateway-read".into(), "gateway-write".into(), "ui-actions".into(), "open".into()],
             ..PluginMeta::default()
         };
         catalog.insert("hop-on".into(), hop_on);
@@ -3581,7 +3828,16 @@ mod tests {
         let open = |id: &str| build(&paths, "plugins", &catalog, "0.1.0", &View { settings: Some(id.into()), ..View::default() });
         let page = open("hop-on");
         let lines = &grid(&page).popup.as_ref().unwrap().permissions;
-        assert_eq!(lines, &["Can read and change gateway events", "Can open links in your browser"]);
+        assert_eq!(
+            lines,
+            &[
+                "Can observe gateway events, including messages",
+                "Can intercept and change supported gateway events",
+                "Can register commands and menus, show notifications or change client UI",
+                "Can open links in your browser"
+            ]
+        );
+        assert_eq!(permission_label("hop-on", "gateway"), "Can read and change gateway events (legacy)");
         let page = open("silent-typing");
         let popup = grid(&page).popup.as_ref().unwrap();
         assert!(!popup.items.is_empty());
@@ -4106,6 +4362,7 @@ mod tests {
                     "share": { "label": "Share", "page": "profile", "primary": true, "saves": true, "order": 1 },
                     "join": { "label": "Join", "page": "profile", "order": 2 }
                 }),
+                ui: Value::Null,
                 restart: true,
                 permissions: Vec::new(),
                 network_hosts: Vec::new(),

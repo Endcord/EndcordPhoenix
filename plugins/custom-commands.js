@@ -25,13 +25,14 @@ function fill(message, args) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "CustomCommands",
     description: "Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Commands", "Customization", "Utility"],
-    permissions: ["requests"],
+    permissions: ["requests", "ui-actions"],
     start(ctx) {
         const registered = new Map();
         const saved = () => {

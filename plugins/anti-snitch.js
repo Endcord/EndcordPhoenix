@@ -4,6 +4,7 @@
 const ALARM = "https://www.myinstants.com/media/sounds/nextel-walkie-talkie.mp3";
 
 export default definePlugin({
+    apiVersion: 2,
     name: "AntiSnitch",
     description: "Sounds an alarm when chosen people type in your channel or join your call",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
@@ -11,7 +12,7 @@ export default definePlugin({
     category: "privacy",
     warning: "Downloads the alarm from MyInstants when it first plays.",
     tags: ["Privacy", "Utility"],
-    permissions: ["gateway", "net"],
+    permissions: ["gateway-read", "net", "ui-actions"],
     settings: {
         users: { type: "string", default: "", description: "User IDs to alert about, separated by commas" },
         volume: { type: "number", default: 100, min: 0, max: 100, description: "Alarm volume" },

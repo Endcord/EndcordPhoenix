@@ -34,6 +34,7 @@ function readRules(text) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "TextReplace",
     description: "Replace text in your messages. Pre-made rules are in #textreplace-rules on Endcord's server.",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

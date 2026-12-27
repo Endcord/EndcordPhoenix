@@ -3,13 +3,14 @@
 const listed = (list, id) => Boolean(list) && list.split(",").some(entry => entry.trim() === id);
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ReplyPingControl",
     description: "Choose whether replies to your messages ping you, with per-user exceptions",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Chat", "Notifications"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     settings: {
         alwaysPingOnReply: { type: "boolean", default: false, description: "Always get pinged when someone replies to your messages" },
         replyPingWhitelist: { type: "string", default: "", description: "Comma-separated user IDs whose replies always ping you" },

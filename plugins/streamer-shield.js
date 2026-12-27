@@ -1,11 +1,12 @@
 export default definePlugin({
+    apiVersion: 2,
     name: "Streamer Shield",
     description: "Hides incoming messages while you share your screen, so a DM can't show up on stream",
     authors: [{ name: "Endcord" }],
     version: "1.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "gateway-write", "ui-actions"],
     settings: {
         dms: { type: "boolean", default: true, description: "Hide direct messages while streaming" },
         servers: { type: "boolean", default: false, description: "Hide server messages while streaming" },

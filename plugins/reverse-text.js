@@ -1,4 +1,6 @@
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "ReverseText",
     description: "/reverse flips your message backwards",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

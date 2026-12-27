@@ -1,6 +1,7 @@
 // Endcord's chat bar toggle has no place in Phoenix's chat box, so the switch is in the settings.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Silent Typing",
     description: "Hide that you are typing",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

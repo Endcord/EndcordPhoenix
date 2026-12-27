@@ -553,9 +553,9 @@ fn undeclared_apis_throw_naming_their_permission() {
 
     let stored: Value = serde_json::from_str(&host.stored("bare", Area::Data).unwrap()).unwrap();
     let expected = [
-        ("gateway.on", "gateway"),
-        ("gateway.intercept", "gateway"),
-        ("gateway.onSend", "gateway"),
+        ("gateway.on", "gateway-read"),
+        ("gateway.intercept", "gateway-write"),
+        ("gateway.onSend", "gateway-write"),
         ("state.get", "state"),
         ("state.list", "state"),
         ("state.info", "state"),
@@ -600,10 +600,70 @@ fn declared_permissions_open_only_their_apis() {
 }
 
 #[test]
+fn v2_gateway_and_ui_capabilities_are_independent() {
+    let (mut engine, host) = engine();
+    let module = |permissions: &str, body: &str| {
+        format!(
+            r#"export default definePlugin({{
+        name: "V2", description: "Test", authors: [], apiVersion: 2, permissions: {permissions},
+        start(ctx) {{ {body} }}
+    }});"#
+        )
+    };
+    let read = module(
+        r#"["gateway-read"]"#,
+        r#"
+        ctx.gateway.on("A", () => ctx.storage.set("seen", true));
+        const calls = [
+            () => ctx.gateway.intercept("A", () => false),
+            () => ctx.gateway.onSend("ATTACHMENT", m => m),
+            () => ctx.ui.toast("no"),
+            () => ctx.ui.setTitle("no"),
+            () => ctx.ui.blockKey("F1"),
+            () => ctx.ui.messageMenu("no", () => {}),
+            () => ctx.commands.register({name:"no",description:"",execute:()=>""}),
+            () => ctx.ui.onAction("no", () => {})
+        ];
+        ctx.storage.set("refused", calls.map(call => { try { call(); return ""; } catch (e) { return e.message; } }));
+    "#,
+    );
+    assert_eq!(engine.load("read", &read).unwrap().api_version, 2);
+    engine.start("read").unwrap();
+    assert_eq!(engine.gateway("A", "{}"), Outcome::Pass);
+    let data: Value = serde_json::from_str(&host.stored("read", Area::Data).unwrap()).unwrap();
+    assert_eq!(data["seen"], true);
+    let errors = data["refused"].as_array().unwrap();
+    assert!(errors[..2].iter().all(|e| e.as_str().unwrap().contains("gateway-write")));
+    assert!(errors[2..].iter().all(|e| e.as_str().unwrap().contains("ui-actions")));
+    assert!(host.toasts().is_empty() && host.menu_items().is_empty() && engine.commands().is_empty() && host.held().is_empty());
+    assert_eq!(host.title(), "");
+
+    let write = module(
+        r#"["gateway-write","ui-actions"]"#,
+        r#"
+        ctx.gateway.intercept("B", () => ({ changed: true }));
+        try { ctx.gateway.on("B", () => {}); } catch (e) { ctx.storage.set("denied", e.message); }
+        ctx.ui.toast("yes");
+    "#,
+    );
+    engine.load("write", &write).unwrap();
+    engine.start("write").unwrap();
+    assert_eq!(engine.gateway("B", "{}"), Outcome::Replace(r#"{"changed":true}"#.into()));
+    assert!(host.stored("write", Area::Data).unwrap().contains("gateway-read"));
+    assert_eq!(host.toasts().last().unwrap().1, "yes");
+    assert!(engine.load("old", &module(r#"["gateway"]"#, "")).is_err());
+}
+
+#[test]
 fn permissions_must_be_known_names_and_are_fixed_when_loaded() {
     let (mut engine, host) = engine();
     let error = engine.load("typo", &permitted(r#"["gatway"]"#, "")).unwrap_err().to_string();
-    assert!(error.contains("gatway isn't a permission. They are gateway, state, requests, discord-api, net, users, clipboard, open"), "{error}");
+    assert!(
+        error.contains(
+            "gatway isn't a permission. They are gateway, gateway-read, gateway-write, ui-actions, state, requests, discord-api, net, users, clipboard, open"
+        ),
+        "{error}"
+    );
     assert!(engine.load("text", &permitted(r#""net""#, "")).unwrap_err().to_string().contains("must be a list"));
 
     // A module that declares more by the time it starts still gets what it showed when it loaded

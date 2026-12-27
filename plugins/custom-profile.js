@@ -1552,13 +1552,14 @@ function badgesOf(data, image) {
 const fromPlugins = badges => (Array.isArray(badges) ? badges : []).filter(entry => typeof entry?.icon === "string" && entry.icon.startsWith("ecec"));
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Custom Profile",
     description: "Customize your avatar, banner, bio and badges in Endcord.",
     authors: [{ name: "rootpoi" }],
     version: "2.0.0",
     category: "social",
     tags: ["popular", "Customization", "Appearance"],
-    permissions: ["gateway", "requests", "discord-api", "net", "users", "clipboard", "open"],
+    permissions: ["gateway-read", "gateway-write", "requests", "discord-api", "net", "users", "clipboard", "open", "ui-actions"],
     restartNeeded: true,
     settings: {
         showOthers: { type: "boolean", default: false, description: "Show other Endcord users' custom profiles", order: -3 },

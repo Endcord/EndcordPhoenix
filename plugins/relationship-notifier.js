@@ -13,13 +13,14 @@ const YOURS_FOR = 5000;
 const SERVER_WAIT = 3000;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Relationship Notifier",
     description: "Notifies you when a friend, group chat, or server removes you",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "2.0.0",
     category: "social",
     tags: ["popular", "Friends", "Notifications"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "ui-actions"],
     settings: {
         offlineRemovals: { type: "boolean", default: true, description: "On startup, notify about removals while Discord was closed" },
         friends: { type: "boolean", default: true, description: "Notify when a friend removes you" },

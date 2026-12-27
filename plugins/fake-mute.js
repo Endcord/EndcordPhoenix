@@ -2,6 +2,7 @@
 // one so Discord doesn't mute itself. Discord only sends your state on a join, mute or deafen, so the switch waits for one.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Fake Mute",
     description: "Appear muted while your microphone stays on. Enable in settings.",
     warning: "Discord can suspend accounts for this: it tells Discord's servers you're muted when you aren't.",
@@ -9,7 +10,7 @@ export default definePlugin({
     version: "1.0.0",
     category: "privacy",
     tags: ["popular", "Voice", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write", "ui-actions"],
     settings: {
         active: { type: "boolean", default: false, description: "Appear muted without muting" }
     },

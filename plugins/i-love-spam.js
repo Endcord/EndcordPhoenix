@@ -3,13 +3,14 @@
 const SPAMMER = 1 << 20;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "iLoveSpam",
     description: "Don't hide messages from likely spammers",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "filters",
     tags: ["Utility", "Chat"],
-    permissions: ["gateway"],
+    permissions: ["gateway-write"],
     start(ctx) {
         const unmark = message => {
             const flags = message.author?.public_flags;

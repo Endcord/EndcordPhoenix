@@ -5,13 +5,14 @@ const CLEAR_URLS_JSON_URL = "https://raw.githubusercontent.com/ClearURLs/Rules/m
 const REFRESH_AFTER = 24 * 60 * 60 * 1000;
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ClearURLs",
     description: "Removes tracking parameters from links you send and receive",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "3.0.0",
     category: "privacy",
     tags: ["Privacy", "Utility"],
-    permissions: ["gateway", "requests", "net"],
+    permissions: ["gateway-write", "requests", "net"],
     settings: {
         cleanReceived: { type: "boolean", default: true, description: "Also clean links in messages you receive" },
         params: {

@@ -2,13 +2,14 @@
 // screen-share icon, which Phoenix draws itself, so here they come as notifications and a Copy action.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "WhosWatching",
     description: "See who is watching your stream",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "social",
     tags: ["Activity"],
-    permissions: ["gateway", "clipboard"],
+    permissions: ["gateway-read", "clipboard", "ui-actions"],
     settings: {
         notify: { type: "boolean", default: true, description: "Notify when someone starts or stops watching" }
     },

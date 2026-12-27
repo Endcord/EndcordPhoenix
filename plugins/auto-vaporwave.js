@@ -1,6 +1,7 @@
 const toFullwidth = text => text.replace(/[ -~]/g, c => (c === " " ? String.fromCharCode(0x3000) : String.fromCharCode(c.charCodeAt(0) + 0xfee0)));
 
 export default definePlugin({
+    apiVersion: 2,
     name: "AutoVaporwave",
     description: "Turn every message you send into fullwidth text",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

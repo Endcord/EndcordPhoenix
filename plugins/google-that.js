@@ -12,6 +12,8 @@ const ENGINES = {
 };
 
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "GoogleThat",
     description: "/googlethat sends a search link for your query",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

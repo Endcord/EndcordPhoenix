@@ -1,4 +1,6 @@
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "Title",
     description: "Replaces the window title prefix",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

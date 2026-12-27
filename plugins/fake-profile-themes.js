@@ -35,13 +35,14 @@ const colour = text => {
 };
 
 export default definePlugin({
+    apiVersion: 2,
     name: "FakeProfileThemes",
     description: "Profile theme colors without Nitro, hidden in your bio as invisible text",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "appearance",
     tags: ["Appearance", "Customization"],
-    permissions: ["requests", "clipboard"],
+    permissions: ["requests", "clipboard", "ui-actions"],
     // Users and profiles Discord has already loaded only change after a restart
     restartNeeded: true,
     settings: {

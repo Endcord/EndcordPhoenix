@@ -2,13 +2,14 @@ const MAX_RECENT = 1024;
 const id = value => typeof value === "string" && /^\d{1,20}$/.test(value);
 
 export default definePlugin({
+    apiVersion: 2,
     name: "WordCount",
     description: "Shows word and character counts for recent messages from their message menu",
     authors: [{ name: "rootpoi" }, { name: "kraethis" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "utility",
     tags: ["Chat", "Utility", "new"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "ui-actions"],
     start(ctx) {
         const counts = new Map();
         if (!ctx.ui.contextMenu("message", { label: "Word Count" }, ({ id, channelId }) => {

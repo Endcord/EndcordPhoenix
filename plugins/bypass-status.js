@@ -1,13 +1,14 @@
 // Endcord adds sources from right-click menus. Phoenix has no room there, so they are ID lists in the settings.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "BypassStatus",
     description: "Still get notifications from chosen people, servers and channels on Do Not Disturb",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "notifications",
     tags: ["Notifications", "Utility"],
-    permissions: ["gateway"],
+    permissions: ["gateway-read", "ui-actions"],
     settings: {
         guilds: { type: "string", default: "", description: "Servers where a ping still notifies you (IDs, comma separated)" },
         channels: { type: "string", default: "", description: "Channels where a ping still notifies you (IDs, comma separated)" },

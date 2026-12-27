@@ -97,6 +97,7 @@ function autoDecrypt(ciphertext) {
 }
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Legacy Message Obfuscation",
     description: "Obscures messages for Endcord compatibility. NOT encryption: anyone can decode them; do not use for secrets.",
     authors: [{ name: "vpg" }],
@@ -104,7 +105,7 @@ export default definePlugin({
     category: "messages",
     warning: "This is reversible obfuscation, not encryption. It provides no confidentiality.",
     tags: ["Chat"],
-    permissions: ["gateway", "requests"],
+    permissions: ["gateway-write", "requests", "ui-actions"],
     settings: {
         encrypt: { type: "boolean", default: false, description: "Obfuscate messages you send (not secure)" },
         technique: { type: "number", default: 0, min: 0, max: 399, description: "Obfuscation technique (0-399; no secret key)" },

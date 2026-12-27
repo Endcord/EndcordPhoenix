@@ -43,7 +43,7 @@
     globalThis.definePlugin = definition => definition;
 
     // As in permission.rs. The engine enforces them; this only names a mistake early.
-    const PERMISSIONS = ["gateway", "state", "requests", "discord-api", "net", "users", "clipboard", "open"];
+    const PERMISSIONS = ["gateway", "gateway-read", "gateway-write", "ui-actions", "state", "requests", "discord-api", "net", "users", "clipboard", "open"];
 
     // What ctx.gateway.retype returns. Only the prelude can make one, so a plugin can't forge the marker.
     const retyped = new WeakSet();
@@ -288,6 +288,31 @@
                 encodePng: image => {
                     running("media.encodePng");
                     return native.pngEncode(image.width, image.height, image.rgba);
+                },
+                decodeJpeg: bytes => {
+                    running("media.decodeJpeg");
+                    return native.jpegDecode(bytes);
+                },
+                decodeWebp: bytes => {
+                    running("media.decodeWebp");
+                    return native.webpDecode(bytes);
+                },
+                decodeGif: bytes => {
+                    running("media.decodeGif");
+                    return native.gifDecode(bytes);
+                },
+                encodeGif: image => {
+                    running("media.encodeGif");
+                    return native.gifEncode(image.width, image.height, image.rgba);
+                },
+                fillRect: (image, x, y, width, height, color) => {
+                    running("media.fillRect");
+                    return native.fillRect([image.width, image.height, x, y, width, height], image.rgba, color);
+                },
+                drawText: (image, x, y, text, scale, color) => {
+                    running("media.drawText");
+                    if (typeof text !== "string" || text.length > 64) throw new RangeError("bitmap text is limited to 64 characters");
+                    return native.drawText([image.width, image.height, x, y, scale], image.rgba, text, color);
                 }
             }),
             state: Object.freeze({
@@ -355,8 +380,9 @@
                 playSound: (url, volume = 100) => native.sound(String(url), Number(volume) || 0),
                 setTitle: title => {
                     running("ui.setTitle");
-                    titled = title !== null && title !== undefined && String(title) !== "";
-                    native.title(titled ? String(title) : "");
+                    const next = title !== null && title !== undefined && String(title) !== "";
+                    native.title(next ? String(title) : "");
+                    titled = next;
                 },
                 blockKey: key => {
                     const keys = running("ui.blockKey").keys;
@@ -403,6 +429,7 @@
                 },
                 onAction: (key, handler) => {
                     const actions = running("ui.onAction").actions;
+                    native.uiCheck("ui.onAction");
                     actions.set(String(key), handler);
                     return () => {
                         if (actions.get(String(key)) === handler) actions.delete(String(key));
@@ -435,11 +462,14 @@
             for (const key of ["name", "description"]) {
                 if (typeof exported[key] !== "string" || !exported[key]) throw new TypeError(`definePlugin needs a ${key}`);
             }
+            const apiVersion = exported.apiVersion ?? 1;
+            if (apiVersion !== 1 && apiVersion !== 2) throw new TypeError("apiVersion must be 1 or 2");
             const permissions = exported.permissions ?? [];
             if (!Array.isArray(permissions)) throw new TypeError("definePlugin's permissions must be a list of names");
             for (const name of permissions) {
                 if (!PERMISSIONS.includes(name)) throw new TypeError(`${name} isn't a permission. They are ${PERMISSIONS.join(", ")}`);
             }
+            if (apiVersion === 2 && permissions.includes("gateway")) throw new TypeError("apiVersion 2 needs gateway-read or gateway-write instead of gateway");
             const list = (key, what) => {
                 const value = exported[key] ?? [];
                 if (!Array.isArray(value) || value.some(item => typeof item !== "string" || !item)) throw new TypeError(`definePlugin's ${key} must be a list of ${what}`);
@@ -455,7 +485,15 @@
             schema = exported.settings ?? {};
             const actions = exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {};
             if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw new TypeError("definePlugin's settings must be an object");
+            const ui = exported.ui ?? null;
             const pages = new Set();
+            if (ui !== null) {
+                if (!ui || !Array.isArray(ui.pages) || ui.pages.length > 16) throw new TypeError("invalid plugin ui pages");
+                for (const page of ui.pages) {
+                    if (typeof page?.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(page.id)) throw new TypeError("invalid plugin ui page id");
+                    pages.add(page.id);
+                }
+            }
             for (const [key, entry] of [...Object.entries(schema), ...Object.entries(actions)]) {
                 if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new TypeError(`settings or action ${key} must be an object`);
                 if (entry.page !== undefined && entry.page !== "") {
@@ -492,11 +530,13 @@
                 description: exported.description,
                 authors: Array.isArray(exported.authors) ? exported.authors : [],
                 version: typeof exported.version === "string" ? exported.version : null,
+                apiVersion,
                 category: typeof exported.category === "string" && exported.category ? exported.category.toLowerCase() : "utility",
                 tags: Array.isArray(exported.tags) ? exported.tags.filter(tag => typeof tag === "string" && tag) : [],
                 warning: typeof exported.warning === "string" && exported.warning ? exported.warning : null,
                 settings: schema,
                 actions,
+                ui,
                 restartNeeded: exported.restartNeeded === true,
                 permissions: [...new Set(permissions)],
                 networkHosts,

@@ -1,4 +1,6 @@
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "SpaceOut",
     description: "/spaceout p u t s   s p a c e s   between every letter",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

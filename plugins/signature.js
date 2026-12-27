@@ -1,6 +1,7 @@
 // Endcord's chat bar toggle has no place in Phoenix's chat box, so the switch is in the settings.
 
 export default definePlugin({
+    apiVersion: 2,
     name: "Signature",
     description: "Adds a signature to the end of your messages",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],

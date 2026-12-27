@@ -1,13 +1,14 @@
 const verification = ["None", "Low", "Medium", "High", "Very high"];
 
 export default definePlugin({
+    apiVersion: 2,
     name: "ServerInfo",
     description: "Shows observed server details from the message menu without requesting data",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
     version: "1.0.0",
     category: "servers",
     tags: ["Servers", "Utility", "new"],
-    permissions: ["state"],
+    permissions: ["state", "ui-actions"],
     start(ctx) {
         ctx.ui.contextMenu("message", { label: "Server Info" }, ({ channelId }) => {
             const channel = ctx.state.get("channel", channelId);

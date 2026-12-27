@@ -20,6 +20,7 @@ struct Known {
     schema: Value,
     /// The plugin's own buttons
     actions: Value,
+    ui: Value,
     /// `popular`, `new`, …
     tags: Vec<String>,
     /// Takes full effect only after Discord restarts
@@ -202,6 +203,7 @@ impl Plugins {
                         description: info.description,
                         schema: info.settings,
                         actions: info.actions,
+                        ui: info.ui,
                         tags: info.tags,
                         restart: info.restart_needed,
                         permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
@@ -224,6 +226,7 @@ impl Plugins {
                             description: String::new(),
                             schema: Value::Null,
                             actions: Value::Null,
+                            ui: Value::Null,
                             tags: Vec::new(),
                             restart: false,
                             permissions: Vec::new(),
@@ -359,6 +362,7 @@ impl Plugins {
                     tags: known.tags.clone(),
                     settings: known.schema.clone(),
                     actions: known.actions.clone(),
+                    ui: known.ui.clone(),
                     restart: known.restart,
                     permissions: known.permissions.clone(),
                     network_hosts: known.network_hosts.clone(),

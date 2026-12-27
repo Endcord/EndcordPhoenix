@@ -366,6 +366,11 @@ install.
 - Log shows the current and previous file sizes; Open lets you inspect the current log locally. Older releases may have
   logged private text. Preview diagnostics instead, review the report, and then choose Copy; it copies exactly the preview.
 - Clear logs under Privacy removes the existing logs at restart, after confirmation. A new log begins with the next session.
+- Log retention defaults to size-only rotation. Optional 1, 7 or 30 day retention removes older and undated lines from both
+  logs on startup, when changed, and about hourly. Size limits still apply.
+- Session-only plugin storage takes effect after a restart. Plugins start with empty storage, with up to 16 MiB per plugin
+  and 64 MiB total in memory. Saved storage remains untouched and settings still persist. Disabling this option and restarting
+  restores access to saved storage. This is not encrypted storage.
 - Crash probe is `ENDCORD_CRASH_PROBE` as a setting, read at start.
 - Clear cache deletes `cache\`, so the next start maps Discord again.
 - Reload plugins sets a flag the watch thread reads on its next tick. It forgets every plugin, so the next sync loads

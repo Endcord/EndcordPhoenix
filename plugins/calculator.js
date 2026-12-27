@@ -1,4 +1,6 @@
 export default definePlugin({
+    apiVersion: 2,
+    permissions: ["ui-actions"],
     name: "Calculator",
     description: "/calc does quick math in the chat box",
     authors: [{ name: "rootpoi" }, { name: "ewlle" }],
