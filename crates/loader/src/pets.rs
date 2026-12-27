@@ -4,11 +4,10 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -40,32 +39,15 @@ const CAT_SHEET: &str = "https://raw.githubusercontent.com/adryd325/oneko.js/14b
 /// The element id the cat goes by, which the other pets follow
 const CAT_ID: &str = "oneko";
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum Spec {
-    #[serde(rename_all = "camelCase")]
-    Pixel {
-        id: String,
-        palette: HashMap<String, String>,
-        frames: HashMap<String, Vec<String>>,
-        follows: Vec<String>,
-        speed: f64,
-        sleep_after: u32,
-    },
-    Oneko {},
-}
+mod limits;
+use limits::{FRAME_NAMES, MAX_PETS, Pending, Slots, Spec, color, parse};
 
-enum Command {
-    Add { number: u32, spec: Spec },
-    Remove { number: u32 },
-}
-
-static COMMANDS: OnceLock<Mutex<Sender<Command>>> = OnceLock::new();
+static COMMANDS: OnceLock<SyncSender<Pending>> = OnceLock::new();
+static SLOTS: LazyLock<Mutex<Slots>> = LazyLock::new(|| Mutex::new(Slots::default()));
 static CACHE: OnceLock<PathBuf> = OnceLock::new();
 /// Inner None when the fetch failed
 static SHEET: OnceLock<Option<Picture>> = OnceLock::new();
 static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Where fetched sheets are kept between starts
 pub fn set_cache(folder: PathBuf) {
@@ -78,37 +60,33 @@ pub fn add(spec: &str) -> u32 {
         log_warn("pets: off on this Discord build after a crash");
         return 0;
     }
-    let spec: Spec = match serde_json::from_str(spec) {
-        Ok(spec) => spec,
-        Err(error) => {
-            log_warn(&format!("pets: not a pet: {error}"));
-            return 0;
-        }
+    let Some(spec) = parse(spec) else {
+        return 0;
     };
-    if matches!(spec, Spec::Oneko {}) {
-        fetch_sheet();
-    }
-    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    send(Command::Add { number, spec });
-    number
-}
-
-pub fn remove(number: u32) {
-    send(Command::Remove { number });
-}
-
-fn send(command: Command) {
+    let cat = matches!(spec, Spec::Oneko {});
     let commands = COMMANDS.get_or_init(|| {
-        let (sender, receiver) = channel();
+        let (sender, receiver) = sync_channel(MAX_PETS);
         _ = std::thread::Builder::new().name("endcord-pets".into()).spawn(move || {
             let _scope = guard::enter(Feature::Pets);
             run(receiver)
         });
-        Mutex::new(sender)
+        sender
     });
-    if let Ok(commands) = commands.lock() {
-        _ = commands.send(command);
+    let number = SLOTS.lock().ok().and_then(|mut slots| slots.enqueue(commands, spec, Instant::now())).unwrap_or(0);
+    if cat && number != 0 {
+        fetch_sheet();
     }
+    number
+}
+
+pub fn remove(number: u32) {
+    if let Ok(mut slots) = SLOTS.lock() {
+        slots.release(number);
+    }
+}
+
+fn active(number: u32) -> bool {
+    SLOTS.lock().is_ok_and(|slots| slots.contains(number))
 }
 
 /// Once, on its own thread: from the cache, else from GitHub
@@ -196,18 +174,6 @@ struct Pet {
     drawn: Option<(Sprite, i32, i32, i32)>,
 }
 
-const FRAME_NAMES: [&str; 5] = ["run1", "run2", "sit", "sleep1", "sleep2"];
-
-fn color(text: &str) -> Option<[u8; 4]> {
-    let hex = text.strip_prefix('#')?;
-    let value = u32::from_str_radix(hex, 16).ok()?;
-    match hex.len() {
-        6 => Some([(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]),
-        8 => Some([(value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8]),
-        _ => None,
-    }
-}
-
 impl Pet {
     fn new(number: u32, spec: Spec) -> Option<Self> {
         match spec {
@@ -279,7 +245,7 @@ impl Random {
     }
 }
 
-fn run(commands: Receiver<Command>) {
+fn run(commands: Receiver<Pending>) {
     register_class();
     let mut pets: Vec<Pet> = Vec::new();
     // Where the pointer was last seen over Discord, in page pixels
@@ -288,6 +254,7 @@ fn run(commands: Receiver<Command>) {
     let mut random = Random(seed);
     let mut next_tick = Instant::now();
     loop {
+        pets.retain(|pet| active(pet.number));
         let mut message = MSG::default();
         // SAFETY: this thread's own queue, read into a local. Its messages go to the pet windows this thread made.
         unsafe {
@@ -310,16 +277,16 @@ fn run(commands: Receiver<Command>) {
             }
         };
         match command {
-            Some(Command::Add { number, spec }) => {
-                if let Some(pet) = Pet::new(number, spec) {
-                    pets.push(pet);
-                    // The cat moves first, so the others follow where it is now
-                    pets.sort_by_key(|pet| !matches!(pet.kind, Kind::Cat(_)));
+            Some(Pending { number, spec }) => {
+                if active(number) {
+                    if let Some(pet) = Pet::new(number, spec) {
+                        pets.push(pet);
+                        // The cat moves first, so the others follow where it is now
+                        pets.sort_by_key(|pet| !matches!(pet.kind, Kind::Cat(_)));
+                    } else {
+                        remove(number);
+                    }
                 }
-                continue;
-            }
-            Some(Command::Remove { number }) => {
-                pets.retain(|pet| pet.number != number);
                 continue;
             }
             None => {}
