@@ -1,6 +1,6 @@
 # Plugins
 
-The 76 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
+The 93 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
 
@@ -8,82 +8,99 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 
 | Plugin | Id | Description | Tags | Permissions |
 |---|---|---|---|---|
-| AnonymiseFileNames | `anonymise-file-names` | Anonymize uploaded file names | Privacy, Utility | gateway |
-| AntiSnitch | `anti-snitch` | Sounds an alarm when chosen people type in your channel or join your call | Privacy, Utility | gateway, net |
-| AtSomeone | `at-someone` | Mention a random member of the channel | Chat, Fun | gateway, requests |
+| AnonymiseFileNames | `anonymise-file-names` | Anonymize uploaded file names | Privacy, Utility | gateway-write |
+| AntiSnitch | `anti-snitch` | Sounds an alarm when chosen people type in your channel or join your call | Privacy, Utility | gateway-read, net, ui-actions |
+| AtSomeone | `at-someone` | Mention a random member of the channel | Chat, Fun | gateway-read, requests |
+| AttachmentFacts | `attachment-facts` | Shows reported sizes and dimensions of attachments on recent observed messages without downloading them | Chat, Utility, new | gateway-read, ui-actions |
 | AutoVaporwave | `auto-vaporwave` | Turn every message you send into fullwidth text | Fun, Chat | requests |
-| BlockKeywords | `block-keywords` | Hides messages that contain your keywords, as if their sender were blocked | Appearance, Customization, Privacy | gateway |
-| BlurNSFW | `blur-nsfw` | Hide attachments in NSFW channels behind a spoiler until clicked | Privacy, Appearance | gateway |
-| BoldText | `bold-text` | /bold writes your message in Unicode bold, which works where Markdown doesn't | Commands, Fun | none |
-| BypassStatus | `bypass-status` | Still get notifications from chosen people, servers and channels on Do Not Disturb | Notifications, Utility | gateway |
-| Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | none |
-| Channel Details | `channel-details` | Inspect an observed channel and server from the message menu without a network request | Chat, Utility | state |
-| ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | none |
-| ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway, requests, net |
-| Copy IDs | `copy-ids` | Adds Copy Message ID and Copy Channel ID to the message menu | Chat, Utility | clipboard |
-| Client-Side Block | `client-side-block` | Hides messages, replies and typing from chosen users without blocking them on Discord | Chat, Privacy, Utility | gateway |
-| ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | none |
-| CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests |
-| CustomProfile | `custom-profile` | Customize your display profile and optionally share it with other Endcord users | popular, Customization, Appearance | gateway, requests, discord-api, net, users, clipboard, open |
-| DecodeBase64 | `decode-base64` | /decodebase64 copies valid UTF-8 text from base64 without posting it | Commands, Utility | clipboard |
+| BlockKeywords | `block-keywords` | Hides messages that contain your keywords, as if their sender were blocked | Appearance, Customization, Privacy | gateway-write |
+| BlurNSFW | `blur-nsfw` | Hide attachments in NSFW channels behind a spoiler until clicked | Privacy, Appearance | gateway-read, gateway-write |
+| BoldText | `bold-text` | /bold writes your message in Unicode bold, which works where Markdown doesn't | Commands, Fun | ui-actions |
+| BypassStatus | `bypass-status` | Still get notifications from chosen people, servers and channels on Do Not Disturb | Notifications, Utility | gateway-read, ui-actions |
+| Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | ui-actions |
+| Channel Details | `channel-details` | Inspect an observed channel and server from the message menu without a network request | Chat, Utility | state, ui-actions |
+| ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | ui-actions |
+| ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway-write, requests, net |
+| Client-Side Block | `client-side-block` | Hides messages, replies and typing from chosen users without blocking them on Discord | Chat, Privacy, Utility | gateway-write |
+| ColorContrast | `color-contrast` | Checks the WCAG contrast ratio of two opaque hex colors locally | Commands, Utility, new | ui-actions |
+| ColorText | `color-text` | /color writes your message in color using an ANSI code block | Chat, Commands, Fun | ui-actions |
+| Copy IDs | `copy-ids` | Adds Copy Message ID and Copy Channel ID to the message menu | Chat, Utility | clipboard, ui-actions |
+| Copy Message Link | `copy-message-link` | Copy a canonical Discord message link from its native message menu | Chat, Utility, new | state, clipboard, ui-actions |
+| CSVTable | `csv-table` | Converts pasted CSV to a Markdown table for copying to documents and editors | Commands, Utility, new | clipboard, ui-actions |
+| CustomCommands | `custom-commands` | Make your own commands: /tags create hi Hello {{name=there}}! then /hi sends it. /tags list and /tags delete too. | Commands, Customization, Utility | requests, ui-actions |
+| CustomProfile | `custom-profile` | Customize your display profile and optionally share it with other Endcord users | popular, Customization, Appearance | gateway-read, gateway-write, requests, discord-api, net, users, clipboard, open, ui-actions |
+| DecodeBase64 | `decode-base64` | /decodebase64 copies valid UTF-8 text from base64 without posting it | Commands, Utility | clipboard, ui-actions |
 | EmbeddedURLs | `embedded-urls` | Rewrites TikTok, X and Instagram links you send so their posts and videos embed in Discord | Chat, Utility | requests |
-| Legacy Message Obfuscation | `encrypted-message` | Obscures messages for legacy compatibility; provides no encryption or confidentiality | Chat | gateway, requests |
-| FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway |
-| FakeNitro | `fake-nitro` | Send any emoji or sticker as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway, requests, users |
-| FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard |
-| GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance | requests, net, users |
-| GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility | none |
+| FakeMute | `fake-mute` | Appear muted to others in voice while your microphone stays on. Switch it on in the settings. | popular, Voice, Utility | gateway-write, ui-actions |
+| FakeNitro | `fake-nitro` | Send any emoji or sticker as a link and stream in Nitro quality without Nitro | popular, Emotes, Customization | gateway-read, gateway-write, requests, users, ui-actions |
+| FakeProfileThemes | `fake-profile-themes` | Profile theme colors without Nitro, hidden in your bio as invisible text | Appearance, Customization | requests, clipboard, ui-actions |
+| Friend Status | `friend-status` | /friendstatus shows the latest observed friend presence by user ID, without tracking history | Friends, Commands, Utility, new | state, ui-actions |
+| GlobalBadges | `global-badges` | Adds global badges from other client mods | Appearance | requests, net, users, ui-actions |
+| GoogleThat | `google-that` | /googlethat sends a search link for your query | Commands, Utility | ui-actions |
 | Hide Endcord | `hide-endcord` | Press F8 to hide or bring back Endcord's settings and buttons. Plugins keep working, and badges stay. | popular | none |
-| HopOn | `hop-on` | Opens a link, Fortnite by default, when a message in your channel matches a regex | Fun | gateway, open |
-| ID Translater | `id-translater` | Turns Discord IDs in messages into clickable mentions | Chat, Utility | gateway |
-| iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat | gateway |
-| KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat | gateway, clipboard |
-| LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k | Commands, Fun | none |
-| Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility | gateway |
-| MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications | gateway |
-| MoreCommands | `more-commands` | /choose, /rolldice, /flipcoin, /ask, /randomnumber, /mock, /morse, /uwuify, /freaky, /slap, /lenny and more faces | Commands, Fun | requests |
-| Moyai | `moyai` | Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel. | Fun | gateway, net |
-| NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat | gateway |
-| NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications | gateway |
-| NoF1 | `no-f1` | Disables F1 help bind | Utility | none |
+| HopOn | `hop-on` | Opens a link, Fortnite by default, when a message in your channel matches a regex | Fun | gateway-read, open |
+| ID Translater | `id-translater` | Turns Discord IDs in messages into clickable mentions | Chat, Utility | gateway-read, gateway-write |
+| iLoveSpam | `i-love-spam` | Don't hide messages from likely spammers | Utility, Chat | gateway-write |
+| ImageProbe | `image-probe` | Inspects a small pasted base64 PNG, JPEG, WebP or GIF with the in-memory media decoders | Commands, Utility, new | ui-actions |
+| JSONFormat | `json-format` | Formats or minifies pasted JSON without changing its number or string literals | Commands, Utility, new | clipboard, ui-actions |
+| KeywordNotify | `keyword-notify` | Notifies you when a message matches your keywords or regexes | Notifications, Chat | gateway-read, clipboard, ui-actions |
+| LeetText | `leet-text` | /leet rewrites your message in 1337 5p34k | Commands, Fun | ui-actions |
+| Legacy Message Obfuscation | `encrypted-message` | Obscures messages for legacy compatibility; provides no encryption or confidentiality | Chat | gateway-write, requests, ui-actions |
+| MarkdownEscape | `markdown-escape` | Copies text with Markdown formatting punctuation escaped, without sending it | Commands, Utility, new | clipboard, ui-actions |
+| Member Finder | `member-finder` | Search observed members of your command's server and copy a mention by ID | Commands, Servers, Utility, new | state, clipboard, ui-actions |
+| Message Logger | `message-logger` | Keeps deleted messages on screen and shows what edited messages said before | popular, Chat, Utility | gateway-read, gateway-write, ui-actions |
+| MessageNotifier | `message-notifier` | Notifies you when chosen users send a message | Chat, Notifications | gateway-read, ui-actions |
+| MoreCommands | `more-commands` | /choose, /rolldice, /flipcoin, /ask, /randomnumber, /mock, /morse, /uwuify, /freaky, /slap, /lenny and more faces | Commands, Fun | requests, ui-actions |
+| Moyai | `moyai` | Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel. | Fun | gateway-read, net, ui-actions |
+| My Roles | `my-roles` | /myroles lists your observed assigned roles in the server where you type it | Commands, Servers, Utility, new | state, ui-actions |
+| NoBlockedMessages | `no-blocked-messages` | Hides all blocked/ignored messages from chat completely | Accessibility, Chat | gateway-read, gateway-write |
+| NoDMWhileStreaming | `no-dm-while-streaming` | Hides DM and Group DM notifications while you are streaming | Privacy, Notifications | gateway-read, gateway-write, ui-actions |
+| NoF1 | `no-f1` | Disables F1 help bind | Utility | ui-actions |
 | NoProfileThemes | `no-profile-themes` | Completely removes Nitro profile themes from everyone but yourself | Appearance | requests |
 | NormalizeMessageLinks | `normalize-message-links` | Strip canary/ptb from message links | Chat | requests |
-| oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | none |
-| OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway |
-| PingNotifications | `ping-notifications` | Notifications for mentions, DMs and friends' messages | Chat, Friends, Notifications, Servers | gateway |
+| oneko | `oneko` | The Endcord panda follows your mouse. A cat and a puppy can join it from the settings. | popular, Fun, Appearance | ui-actions |
+| OnePingPerDM | `one-ping-per-dm` | Only the first unread message in a DM pings you. Reading the DM resets it. | Notifications, Customization | gateway-read, gateway-write |
+| PingNotifications | `ping-notifications` | Notifications for mentions, DMs and friends' messages | Chat, Friends, Notifications, Servers | gateway-read, ui-actions |
+| Place Finder | `place-finder` | Find observed servers and channels by name or ID without opening them | Servers, Commands, Utility, new | state, ui-actions |
 | PolishWording | `polish-wording` | Fixes apostrophes, capitals and punctuation in messages you send | Chat | requests |
-| Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway |
-| RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests |
-| ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway |
-| ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun | none |
-| SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat | requests |
-| SendTimestamps | `send-timestamps` | Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp. | Chat, Commands | requests |
-| ServerInfo | `server-info` | Shows reported server metadata from the message menu | Servers, Utility | state |
-| ShipCalc | `ship-calc` | /ship rates the love between two people | Commands, Fun | none |
-| ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customization | gateway |
+| Relationship Notifier | `relationship-notifier` | Notifies you when a friend, group chat, or server removes you | popular, Friends, Notifications | gateway-read, ui-actions |
+| RemindMe | `remind-me` | /remindme <amount> <m\|h\|d> <text> shows a notification later. The command isn't sent, and reminders survive restarts. | Commands, Utility, Notifications | requests, ui-actions |
+| ReplyPingControl | `reply-ping-control` | Choose whether replies to your messages ping you, with per-user exceptions | Chat, Notifications | gateway-write |
+| ReverseText | `reverse-text` | /reverse flips your message backwards | Commands, Fun | ui-actions |
+| Role Finder | `role-finder` | /findrole searches the observed roles in your command's server, without pinging anyone | Commands, Servers, Utility, new | state, ui-actions |
+| SecretGuard | `secret-guard` | Stops a message that looks like it has a token, key, password or card number in it. Send it again to send it anyway. | Privacy, Chat | requests, ui-actions |
+| SendTimestamps | `send-timestamps` | Sends times that show in everyone's own time zone. Write a time in backticks or use /timestamp. | Chat, Commands | requests, ui-actions |
+| ServerInfo | `server-info` | Shows reported server metadata from the message menu | Servers, Utility | state, ui-actions |
+| Session Bookmarks | `session-bookmarks` | Bookmark message links in memory for this session; /bookmarks lists, copies or removes them | Chat, Commands, Utility, new | gateway-read, state, clipboard, ui-actions |
+| ShipCalc | `ship-calc` | /ship rates the love between two people | Commands, Fun | ui-actions |
+| ShowMeYourName | `show-me-your-name` | Display usernames next to nicks, or no nicks at all | Appearance, Customization | gateway-read, gateway-write |
 | Signature | `signature` | Adds a signature to the end of your messages | Appearance, Chat | requests |
-| SilenceUsers | `silence-users` | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | Notifications | gateway |
-| Silent Message | `silent-message` | /silent sends a message with @silent so it makes no sound or notification | Chat, Commands, Notifications | none |
+| SilenceUsers | `silence-users` | Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched. | Notifications | gateway-write |
+| Silent Message | `silent-message` | /silent sends a message with @silent so it makes no sound or notification | Chat, Commands, Notifications | ui-actions |
 | Silent Typing | `silent-typing` | Hide that you are typing | popular, Chat, Privacy | requests |
-| SilentEdit | `silent-edit` | Hides "(edited)" on your own edited messages, for you only. Nothing is deleted or resent. | Chat, Utility | gateway |
-| SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter | Commands, Fun | none |
-| Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆ | Commands, Fun | none |
-| Sticker Blocker | `sticker-blocker` | Hides stickers by ID, as if they weren't in the message | Chat, Emotes, Utility | gateway |
-| Streamer Shield | `streamer-shield` | Hides incoming messages while you share your screen, so a DM can't show up on stream | Privacy, Utility | gateway |
-| SuspiciousLinks | `suspicious-links` | Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online. | Privacy, Chat | gateway |
+| SilentEdit | `silent-edit` | Hides "(edited)" on your own edited messages, for you only. Nothing is deleted or resent. | Chat, Utility | gateway-write |
+| Snowflake Inspector | `snowflake-inspector` | /idinfo or the message menu shows the UTC creation time encoded in a Discord ID | Commands, Chat, Utility, new | ui-actions |
+| SpaceOut | `space-out` | /spaceout p u t s   s p a c e s   between every letter | Commands, Fun | ui-actions |
+| Starify | `starify` | Adds /starify to wrap your message in sparkles ｡ﾟ☆ | Commands, Fun | ui-actions |
+| Sticker Blocker | `sticker-blocker` | Hides stickers by ID, as if they weren't in the message | Chat, Emotes, Utility | gateway-write |
+| Streamer Shield | `streamer-shield` | Hides incoming messages while you share your screen, so a DM can't show up on stream | Privacy, Utility | gateway-read, gateway-write, ui-actions |
+| SuspiciousLinks | `suspicious-links` | Warns under a message when a link in it pretends to be a site like Discord or Steam. Nothing is looked up online. | Privacy, Chat | gateway-write |
 | TextReplace | `text-replace` | Replace text in your messages. Pre-made rules are in #textreplace-rules on Endcord's server. | Chat, Customization, Utility | requests |
-| Title | `title` | Replaces the window title prefix | Customization | none |
-| ToneIndicators | `tone-indicators` | Spells out tone indicators like /srs and /gen in messages you receive | Chat, Utility | gateway |
-| Translate | `translate` | Translate messages with Google Translate | Chat, Utility | gateway, requests, net, clipboard |
-| Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility | gateway, requests |
-| UnitConverter | `unit-converter` | /convert 10 km to mi shows the conversion locally | Commands, Utility | none |
-| VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun | none |
-| VoiceJoinMessages | `voice-join-messages` | Notifies you when a friend joins a voice channel, with who else is there | Servers, Utility, Voice | gateway |
-| WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications | gateway, net |
-| WhosWatching | `whos-watching` | See who is watching your stream | Activity | gateway, clipboard |
-| WordCount | `word-count` | Shows word and character counts for recent observed messages | Chat, Utility | gateway |
+| Title | `title` | Replaces the window title prefix | Customization | ui-actions |
+| ToneIndicators | `tone-indicators` | Spells out tone indicators like /srs and /gen in messages you receive | Chat, Utility | gateway-write |
+| Translate | `translate` | Translate messages with Google Translate | Chat, Utility | gateway-read, requests, net, clipboard, ui-actions |
+| UnicodeInspect | `unicode-inspect` | Copies Unicode code points and encoding sizes, including invisible characters | Commands, Utility, new | clipboard, ui-actions |
+| Unindent | `unindent` | Trims leading indentation from code blocks | Chat, Utility | gateway-write, requests |
+| UnitConverter | `unit-converter` | /convert 10 km to mi shows the conversion locally | Commands, Utility | ui-actions |
+| URLCodec | `url-codec` | Copies encoded or decoded URL components without opening a link or making a request | Commands, Utility, new | clipboard, ui-actions |
+| VibeCheck | `vibe-check` | Adds /vibe to drop a random vaporwave mood into chat | Commands, Fun | ui-actions |
+| Voice Overview | `voice-overview` | /voiceroster summarizes observed voice occupancy in the server where you type it | Commands, Voice, Utility, new | state, ui-actions |
+| VoiceJoinMessages | `voice-join-messages` | Notifies you when a friend joins a voice channel, with who else is there | Servers, Utility, Voice | gateway-read, ui-actions |
+| WebcamStartNotifier | `webcam-start-notifier` | Plays a sound when someone enables/disables their camera in a voice channel | Voice, Notifications | gateway-read, net, ui-actions |
+| WhosWatching | `whos-watching` | See who is watching your stream | Activity | gateway-read, clipboard, ui-actions |
+| WordCount | `word-count` | Shows word and character counts for recent observed messages | Chat, Utility | gateway-read, ui-actions |
 | WriteUpperCase | `write-upper-case` | Capitalizes the first letter of each sentence you send | Appearance, Customization, Chat | requests |
-| ZeroWidthSanitizer | `zero-width-sanitizer` | Removes invisible zero-width characters from messages to prevent fingerprinting and tracking | Privacy, Chat, Utility | requests |
+| ZeroWidthSanitizer | `zero-width-sanitizer` | Removes invisible zero-width characters from messages to prevent fingerprinting and tracking | Privacy, Chat, Utility | requests, ui-actions |
 
 ## What plugins can reach on Phoenix
 
@@ -132,7 +149,10 @@ didn't declare throws an error naming the permission, and its settings on the Pl
 
 | Permission | Shown as | Covers |
 |---|---|---|
-| `gateway` | Can read and change gateway events | `gateway.on`, `gateway.intercept`, `gateway.onSend` |
+| `gateway-read` | Can observe gateway events | `gateway.on` |
+| `gateway-write` | Can intercept and change supported gateway events | `gateway.intercept`, `gateway.onSend` |
+| `ui-actions` | Can register commands and menus, show notifications or change UI | `commands.register`, `ui.toast`, title, held keys, pets, settings actions, message menus and sound playback |
+| `gateway` | Legacy combined capability (API version 1 only) | Both gateway capabilities |
 | `state` | Can read observed Discord metadata | `state.get`, `state.list`, `state.info` |
 | `requests` | Can inspect and modify the listed hooked Discord requests | `http.onRequest`, `http.onResponse` |
 | `discord-api` | Can access the Endcord profiles channel with explicit consent | `discord.request` (built-in Custom Profile only) |
@@ -141,10 +161,11 @@ didn't declare throws an error naming the permission, and its settings on the Pl
 | `clipboard` | Can put text on your clipboard | `ui.copy` |
 | `open` | Can open links in your browser | `ui.open` |
 
-The rest needs none: settings, storage, the log, toasts, timers, commands, pets on Windows, buttons, message menu items
-(`ui.messageMenu`, where the native menu is available), the window title on Windows, held-back F-keys, `discord.me` and
-`discord.currentChannel`. A command's text needs none, since you typed the command. Rewriting a
-message you send goes through `http.onRequest`, so it is `requests`.
+New plugins should declare `apiVersion: 2` and exactly the permissions they use. The shipped plugins use version 2.
+Settings, storage, the log, timers, `discord.me` and `discord.currentChannel` still need none. Version 1 modules retain
+their combined gateway and implicit UI capabilities for compatibility; they still require source and permission review.
+`ui.playSound` needs both `net` and `ui-actions` in version 2. Rewriting a message you send needs `requests`.
+The plugin's own settings pages can use a bounded [declarative layout](PLUGIN-UI.md); this does not add Discord UI slots.
 
 ## Client state
 
@@ -185,8 +206,10 @@ uncommitted drafts until Save. `saves: true` saves before the plugin's action ru
 
 ## Image bytes
 
-`ctx.media.decodePng(bytes)` produces `{ width, height, rgba }`; `encodePng(image)` returns a `Uint8Array`. It accepts
-static PNG only, up to 512 × 512 pixels and 2 MiB of PNG data. The bridge limits codec calls per plugin. These functions
+`ctx.media.decodePng`, `decodeJpeg`, `decodeWebp` and `decodeGif` produce `{ width, height, rgba }`;
+`encodePng` and `encodeGif` return a `Uint8Array`. Static images only, up to 512 × 512 pixels and 2 MiB encoded data.
+`fillRect` and `drawText` return a painted copy; text is printable ASCII in a bounded bitmap font. GIF encoding uses
+a bounded palette and binary transparency. The bridge limits codec calls per plugin. These functions
 handle bytes already owned by the plugin and do not read files, open URLs or draw native widgets.
 
 For typed plugins see [PLUGIN-SDK.md](PLUGIN-SDK.md).

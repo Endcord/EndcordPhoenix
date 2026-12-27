@@ -6,7 +6,7 @@ Endcord Phoenix is not a port of Endcord, and the client forces that. Phoenix ha
 Endcord's 482 plugins, 267 (55%) rewrite Discord's JavaScript and 173 (36%) more look its internals up through webpack,
 so neither group has anything to attach to. 26 (5%) need only behaviour (gateway events, request rewriting, commands)
 and run on the engine as it stands. Everything else is re-implemented natively, feature by feature, or stays in
-[Endcord](https://endcord.com) on the web client, which keeps working as long as that client is JavaScript. The 76
+[Endcord](https://endcord.com) on the web client, which keeps working as long as that client is JavaScript. The 93
 built-ins are listed in [PLUGINS.md](PLUGINS.md).
 
 ## What the client is
@@ -155,7 +155,7 @@ channel filters; other surfaces still need measured builders.
   and last typing is not selection.
 - Native palette overrides and theme library: expose stable color tokens before allowing theme packs. Keep signed updates,
   rollback and compatibility checks intact. No arbitrary memory patches from third-party plugins.
-- The TypeScript SDK and bounded in-memory PNG codec are available. Add more media primitives only with the same limits, then add plugins that use them. Local preference
+- The TypeScript SDK, bounded static image codecs and local bitmap drawing are available. Animated images, audio and native UI slots remain separate work. Local preference
   export already works; cloud sync and other clients' import formats are separate work.
 - Stable/PTB/Canary Windows/Linux x64 package pin checks guard native features. macOS/ARM64 need their own tested loader,
   not just a successful compile.
