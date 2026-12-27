@@ -8,6 +8,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
+pub mod home_acl;
 pub mod http;
 #[cfg(unix)]
 mod unix;

@@ -263,6 +263,9 @@ fn main() -> ExitCode {
             }
         };
     }
+    if home.is_some() || std::env::var_os(endcord_common::HOME_VARIABLE).is_some() {
+        eprintln!("{}", endcord_launcher::home_acl::warning(&paths.root));
+    }
     match Config::seed_if_missing(&paths) {
         Ok(true) => println!("set up {} with the built-in plugins, all off. Turn them on in Discord under User Settings → Plugins", paths.root.display()),
         Ok(false) => {}
