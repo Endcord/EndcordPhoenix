@@ -98,6 +98,7 @@ impl Plugins {
     pub fn new(paths: Paths) -> Self {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
         endcord_common::privacy_data::protect_existing(&paths);
+        _ = endcord_common::privacy_data::scrub_legacy_profile_settings(&paths);
         _ = endcord_common::tab::scrub_saved_links(&paths);
         endcord_common::snapshot::daily(&paths, now);
         Self { paths, known: BTreeMap::new(), started: Vec::new(), held: BTreeSet::new(), holding: false }

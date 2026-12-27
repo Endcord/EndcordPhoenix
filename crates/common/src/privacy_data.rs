@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::{Paths, restrict_dir, restrict_file, write_atomic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +60,22 @@ pub fn protect_existing(paths: &Paths) {
         protect_tree(&paths.root.join(name));
     }
     protect_tree(&marker(paths));
+}
+
+/// Remove account fields older CustomProfile releases saved in its settings. Only this known file is touched.
+pub fn scrub_legacy_profile_settings(paths: &Paths) -> io::Result<()> {
+    let path = paths.settings("custom-profile");
+    if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink()) {
+        return Ok(());
+    }
+    let Ok(bytes) = fs::read(&path) else { return Ok(()) };
+    let Ok(Value::Object(mut settings)) = serde_json::from_slice::<Value>(crate::without_bom(&bytes)) else { return Ok(()) };
+    let removed = settings.remove("email").is_some() | settings.remove("phone").is_some();
+    if !removed {
+        return Ok(());
+    }
+    let json = serde_json::to_vec_pretty(&Value::Object(settings)).map_err(io::Error::other)?;
+    write_atomic(&path, &json)
 }
 
 /// Save the user's explicit purge choice for the launcher, which acts only after Discord is stopped.
@@ -151,6 +169,16 @@ mod tests {
         assert!(paths.root.join("bin/launcher").exists());
         assert!(paths.root.join("unrelated.txt").exists());
         assert!(!marker(&paths).exists());
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn legacy_custom_profile_account_fields_are_removed() {
+        let paths = root("legacy-profile");
+        write_atomic(&paths.settings("custom-profile"), br#"{"bio":"keep","email":"private","phone":"private"}"#).unwrap();
+        scrub_legacy_profile_settings(&paths).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(paths.settings("custom-profile")).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"bio": "keep"}));
         _ = fs::remove_dir_all(&paths.root);
     }
 
