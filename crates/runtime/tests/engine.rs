@@ -70,6 +70,32 @@ fn a_plugin_for_a_newer_endcord_or_another_platform_is_refused() {
 }
 
 #[test]
+fn network_hosts_manifest_is_exact_and_cannot_change_when_started() {
+    let (mut engine, _) = engine();
+    let module = |permissions: &str, hosts: &str| {
+        format!(
+            r#"export default definePlugin({{ name: "T", description: "test", authors: [], permissions: {permissions}, networkHosts: {hosts}, start() {{}} }});"#
+        )
+    };
+    let info = engine.load("net-ok", &module(r#"["net"]"#, r#"["api.example.com", "api.example.com", "other.example.net"]"#)).unwrap();
+    assert_eq!(info.network_hosts, ["api.example.com", "other.example.net"]);
+    engine.start("net-ok").unwrap();
+    for (index, bad) in
+        [r#"["*.example.com"]"#, r#"["https://example.com"]"#, r#"["127.0.0.1"]"#, r#"["foo.localhost"]"#, r#"["api.example.com:443"]"#, r#""api.example.com""#]
+            .into_iter()
+            .enumerate()
+    {
+        assert!(engine.load(&format!("bad-{index}"), &module(r#"["net"]"#, bad)).is_err(), "{bad}");
+    }
+    assert!(engine.load("no-net", &module("[]", r#"["api.example.com"]"#)).is_err());
+    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() + 300;
+    let source = module(r#"["net"]"#, &format!(r#"Date.now() > {later} ? ["other.example.net"] : ["api.example.com"]"#));
+    assert_eq!(engine.load("dynamic-host", &source).unwrap().network_hosts, ["api.example.com"]);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(engine.start("dynamic-host").unwrap_err().to_string().contains("networkHosts changed since permission review"));
+}
+
+#[test]
 fn a_secret_setting_never_reaches_the_log() {
     let (mut engine, host) = engine();
     let module = r#"export default definePlugin({ name: "T", description: "t", authors: [],
@@ -277,6 +303,29 @@ fn settings_have_defaults_validate_persist_and_notify() {
 }
 
 #[test]
+fn declarative_settings_pages_and_text_types_are_validated() {
+    let (mut engine, host) = engine();
+    let source = r#"export default definePlugin({ name:"Rules", description:"Rules", authors:[],
+        settings:{ rules:{ type:"multiline", default:"one\ntwo", description:"Rules", page:"advanced" },
+                   secret:{ type:"password", default:"test-password", description:"Password", page:"credentials" } },
+        actions:{ open:{ label:"Open", opens:"advanced" } },
+        start(ctx) { ctx.log.info("Using", ctx.settings.secret, { password: ctx.settings.secret }); }
+    });"#;
+    let info = engine.load("rules", source).unwrap();
+    assert_eq!(info.settings["rules"]["page"], "advanced");
+    engine.start("rules").unwrap();
+    assert!(host.logs().iter().any(|line| line.message.contains("Using") && !line.message.contains("test-password")));
+    engine.set_setting("rules", "rules", r#""one\ntwo\nthree""#).unwrap();
+    assert!(engine.set_setting("rules", "rules", &serde_json::to_string(&"\n".repeat(20)).unwrap()).is_err());
+    assert!(engine.set_setting("rules", "rules", &serde_json::to_string(&"x".repeat(2001)).unwrap()).is_err());
+    assert!(engine.set_setting("rules", "secret", r#""one\ntwo""#).is_err());
+    let stored: Value = serde_json::from_str(&host.stored("rules", Area::Settings).unwrap()).unwrap();
+    assert_eq!(stored["rules"], "one\ntwo\nthree");
+    assert!(engine.load("bad-page", &source.replace("opens:\"advanced\"", "opens:\"updater\"")).is_err());
+    assert!(engine.load("bad-type", &source.replace("default:\"test-password\"", "default:42")).is_err());
+}
+
+#[test]
 fn a_throwing_plugin_doesnt_stop_the_others() {
     let (mut engine, host) = engine();
     running(&mut engine, "broken", r#"ctx.gateway.intercept("MESSAGE_CREATE", () => { throw new Error("boom"); });"#);
@@ -435,6 +484,9 @@ fn undeclared_apis_throw_naming_their_permission() {
                     "gateway.on": () => ctx.gateway.on("A", () => {}),
                     "gateway.intercept": () => ctx.gateway.intercept("A", () => {}),
                     "gateway.onSend": () => ctx.gateway.onSend("ATTACHMENT", () => {}),
+                    "state.get": () => ctx.state.get("guild", "1"),
+                    "state.list": () => ctx.state.list("guild"),
+                    "state.info": () => ctx.state.info(),
                     "http.onRequest": () => ctx.http.onRequest("/x", () => {}),
                     "http.onResponse": () => ctx.http.onResponse("/x", () => {}),
                     "net.fetchSync": () => ctx.net.fetchSync("https://example.com"),
@@ -465,6 +517,9 @@ fn undeclared_apis_throw_naming_their_permission() {
         ("gateway.on", "gateway"),
         ("gateway.intercept", "gateway"),
         ("gateway.onSend", "gateway"),
+        ("state.get", "state"),
+        ("state.list", "state"),
+        ("state.info", "state"),
         ("http.onRequest", "requests"),
         ("http.onResponse", "requests"),
         ("net.fetchSync", "net"),
@@ -509,7 +564,7 @@ fn declared_permissions_open_only_their_apis() {
 fn permissions_must_be_known_names_and_are_fixed_when_loaded() {
     let (mut engine, host) = engine();
     let error = engine.load("typo", &permitted(r#"["gatway"]"#, "")).unwrap_err().to_string();
-    assert!(error.contains("gatway isn't a permission. They are gateway, requests, discord-api, net, users, clipboard, open"), "{error}");
+    assert!(error.contains("gatway isn't a permission. They are gateway, state, requests, discord-api, net, users, clipboard, open"), "{error}");
     assert!(engine.load("text", &permitted(r#""net""#, "")).unwrap_err().to_string().contains("must be a list"));
 
     // A module that declares more by the time it starts still gets what it showed when it loaded
@@ -605,6 +660,112 @@ fn gateway_plugins_see_clean_data_and_native_secrets_survive_replacements() {
     assert_eq!(out, json!({"id":"7","content":"changed","email":"private","nested":{"token":"original-secret","ok":true}}));
     let state: Value = serde_json::from_str(&host.stored("p", Area::Data).unwrap()).unwrap();
     assert_eq!(state["seen"], json!({"id":"7","content":"original","nested":{"ok":true}}));
+}
+
+#[test]
+fn png_media_uses_typed_arrays_and_bounds_each_turn() {
+    let (mut engine, host) = engine();
+    let source = permitted(
+        "[]",
+        r#"
+        const bytes = new Uint8Array([9, 255, 0, 0, 255, 8]);
+        const png = ctx.media.encodePng({width:1,height:1,rgba:bytes.subarray(1,5)});
+        const image = ctx.media.decodePng(png);
+        ctx.storage.set("image", [image.width,image.height,...image.rgba]);
+        ctx.storage.set("typed", png instanceof Uint8Array && image.rgba instanceof Uint8Array);
+        let limited = false;
+        try { ctx.media.decodePng(png); } catch (e) { limited = /limit reached/.test(e.message); }
+        ctx.storage.set("limited", limited);
+        ctx.ui.onAction("malformed", () => {
+            let rejected = false;
+            try { ctx.media.decodePng(new Uint8Array([1,2,3])); } catch (_) { rejected = true; }
+            ctx.storage.set("malformed", rejected);
+        });
+    "#,
+    );
+    engine.load("media", &source).unwrap();
+    engine.start("media").unwrap();
+    engine.action("media", "malformed");
+    let stored: Value = serde_json::from_str(&host.stored("media", Area::Data).unwrap()).unwrap();
+    assert_eq!(stored["image"], json!([1, 1, 255, 0, 0, 255]));
+    assert_eq!(stored["typed"], true);
+    assert_eq!(stored["limited"], true);
+    assert_eq!(stored["malformed"], true);
+}
+
+#[test]
+fn client_state_is_observed_projected_paged_and_read_only() {
+    let (mut engine, host) = engine();
+    // Capture only state events, even before a state plugin starts.
+    assert!(engine.wants().event("READY") && engine.wants().event("VOICE_STATE_UPDATE"));
+    assert!(!engine.wants().event("MESSAGE_CREATE") && !engine.wants().intercepted("VOICE_STATE_UPDATE"));
+    let _ = engine.gateway(
+        "READY",
+        &json!({
+            "user":{"id":"1","username":"me","email":"private"},
+            "users":[{"id":"2","username":"friend","phone":"private","extra":"private"}],
+            "guilds":[{"id":"10","name":"guild","token":"private","channels":[{"id":"11","name":"voice","type":2,"topic":"private"}],
+                "presences":[{"user":{"id":"2"},"status":"online","activities":[{"name":"private"}]}],
+                "voice_states":[{"user_id":"2","channel_id":"11","self_mute":false,"session_id":"private"}]}],
+            "private_channels":[{"id":"12","type":1}],
+            "relationships":[{"id":"2","type":1,"nickname":"private"}]
+        })
+        .to_string(),
+    );
+    let _ = engine.gateway("MESSAGE_CREATE", r#"{"id":"123","content":"private message","author":{"id":"999","username":"private"}}"#);
+    let source = permitted(
+        r#"["state"]"#,
+        r#"
+        const snapshot = () => {
+            const guild = ctx.state.get("guild", "10");
+            if (guild) guild.name = "attempted local mutation";
+            ctx.storage.set("snapshot", {
+                guild: ctx.state.get("guild", "10"), user: ctx.state.get("user", "2"), me: ctx.state.get("user", "1"),
+                presence: ctx.state.get("presence", "10:2"), voice: ctx.state.get("voice", "10:2"),
+                relationship: ctx.state.get("relationship", "2"), channels: ctx.state.list("channel", {guildId:"10"}),
+                direct: ctx.state.list("channel", {guildId:"@me"}), info: ctx.state.info(),
+                author: ctx.state.get("user", "999"),
+            });
+        };
+        ctx.ui.onAction("snapshot", snapshot); snapshot();
+    "#,
+    );
+    engine.load("state-only", &source).unwrap();
+    engine.start("state-only").unwrap();
+    let snapshot = || serde_json::from_str::<Value>(&host.stored("state-only", Area::Data).unwrap()).unwrap()["snapshot"].clone();
+    let first = snapshot();
+    assert_eq!(first["guild"]["name"], "guild");
+    assert_eq!(first["user"], json!({"key":"2","id":"2","username":"friend"}));
+    assert_eq!(first["presence"], json!({"key":"10:2","guild_id":"10","user_id":"2","status":"online"}));
+    assert_eq!(first["voice"]["channel_id"], "11");
+    assert_eq!(first["relationship"], json!({"key":"2","user_id":"2","type":1}));
+    assert_eq!(first["channels"]["entries"][0]["id"], "11");
+    assert_eq!(first["direct"]["entries"][0]["id"], "12");
+    assert_eq!(first["info"]["ready"], true);
+    assert!(first["author"].is_null());
+    assert!(!first.to_string().contains("private"), "unknown/private fields and messages never enter state: {first}");
+    let _ = engine.gateway("PRESENCE_UPDATE", r#"{"guild_id":"10","user":{"id":"2"},"status":"idle"}"#);
+    let _ = engine.gateway("VOICE_STATE_UPDATE", r#"{"guild_id":"10","user_id":"2","channel_id":null}"#);
+    let _ = engine.gateway("CHANNEL_UPDATE", r#"{"id":"11","name":"new name"}"#);
+    let _ = engine.gateway("RELATIONSHIP_REMOVE", r#"{"id":"2"}"#);
+    let _ = engine.gateway("RESUMED", "{}");
+    engine.action("state-only", "snapshot");
+    let changed = snapshot();
+    assert_eq!(changed["presence"]["status"], "idle");
+    assert!(changed["voice"].is_null() && changed["relationship"].is_null());
+    assert_eq!(changed["channels"]["entries"][0]["name"], "new name");
+    let _ = engine.gateway("GUILD_DELETE", r#"{"id":"10"}"#);
+    engine.action("state-only", "snapshot");
+    assert!(snapshot()["guild"].is_null() && snapshot()["presence"].is_null());
+    assert_eq!(snapshot()["channels"]["entries"], json!([]));
+    let _ = engine.gateway("READY", r#"{"user":{"id":"3","username":"new"}}"#);
+    // An old READY replay for one late plugin must never reset global state.
+    engine.replay("state-only", "READY", r#"{"guilds":[{"id":"10"}]}"#);
+    engine.action("state-only", "snapshot");
+    let reset = snapshot();
+    assert!(reset["user"].is_null() && reset["me"].is_null() && reset["guild"].is_null());
+    assert_eq!(reset["info"]["counts"]["user"], 1);
+    assert!(errors(&host, "state-only").is_empty());
 }
 
 #[test]
@@ -914,4 +1075,31 @@ fn message_menu_items_belong_to_the_plugin_while_it_runs() {
     assert_eq!(host.menu_items(), [("menu".into(), "menu:1".into(), "Wrong channel".into())], "the disposer takes one away");
     engine.stop("menu").unwrap();
     assert!(host.menu_items().is_empty(), "the rest go when the plugin stops");
+}
+
+#[test]
+fn scoped_context_menu_ignores_other_channels_and_old_registrations() {
+    let (mut engine, host) = engine();
+    running(
+        &mut engine,
+        "scoped-menu",
+        r#"
+        ctx.ui.contextMenu("message", {label: "Only here", channels: ["7"]}, message => ctx.ui.copy(message.id));
+        ctx.storage.set("unsupported", ctx.ui.contextMenu("user", {label: "Never"}, () => {}) === null);
+    "#,
+    );
+    let old = host.menu_items()[0].1.clone();
+    engine.action_data("scoped-menu", &old, r#"{"id":"42","channelId":"8"}"#);
+    assert!(host.copied().is_empty());
+    engine.action_data("scoped-menu", &old, r#"{"id":"42","channelId":"7"}"#);
+    assert_eq!(host.copied(), ["42"]);
+    assert_eq!(host.stored("scoped-menu", Area::Data).as_deref(), Some(r#"{"unsupported":true}"#));
+    engine.stop("scoped-menu").unwrap();
+    engine.start("scoped-menu").unwrap();
+    let new = host.menu_items()[0].1.clone();
+    assert_ne!(old, new);
+    engine.action_data("scoped-menu", &old, r#"{"id":"43","channelId":"7"}"#);
+    assert_eq!(host.copied(), ["42"]);
+    engine.action_data("scoped-menu", &new, r#"{"id":"43","channelId":"7"}"#);
+    assert_eq!(host.copied(), ["42", "43"]);
 }

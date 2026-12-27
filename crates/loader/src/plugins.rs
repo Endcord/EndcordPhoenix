@@ -1,10 +1,11 @@
 //! Keeps the engine in step with Endcord's folder. Catalogs built-ins and loads only enabled, approved third-party plugins; picks up toggles,
 //! setting changes and edited or added plugin files while Discord runs.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use endcord_common::{Config, Paths, PluginStatus, plugin_sources};
 use endcord_runtime::EngineThread;
@@ -13,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::log::Log;
 
 struct Known {
-    hash: u64,
+    hash: String,
     name: String,
     description: String,
     schema: Value,
@@ -25,6 +26,7 @@ struct Known {
     restart: bool,
     /// What it declared it reaches, by name
     permissions: Vec<String>,
+    network_hosts: Vec<String>,
     conflicts: Vec<String>,
     /// What can go wrong for the account, shown on its card
     warning: Option<String>,
@@ -50,10 +52,42 @@ pub struct Plugins {
     holding: bool,
 }
 
-fn hash(text: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
+#[derive(Clone)]
+struct NetworkGrant {
+    generation: u64,
+    hash: String,
+    permissions: Vec<String>,
+    hosts: Vec<String>,
+}
+
+static NETWORK_GRANTS: RwLock<BTreeMap<(PathBuf, String), NetworkGrant>> = RwLock::new(BTreeMap::new());
+static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn revoke_network(paths: &Paths, id: &str) {
+    NETWORK_GRANTS.write().unwrap_or_else(|e| e.into_inner()).remove(&(paths.root.clone(), id.to_owned()));
+}
+
+fn grant_network(paths: &Paths, id: &str, known: &Known) {
+    if known.network_hosts.is_empty() {
+        return;
+    }
+    let grant = NetworkGrant {
+        generation: NETWORK_GENERATION.fetch_add(1, Ordering::Relaxed),
+        hash: known.hash.clone(),
+        permissions: known.permissions.clone(),
+        hosts: known.network_hosts.clone(),
+    };
+    NETWORK_GRANTS.write().unwrap_or_else(|e| e.into_inner()).insert((paths.root.clone(), id.to_owned()), grant);
+}
+
+// The engine's start callback can fetch, so this registry must not take the plugin-folder mutex.
+pub(crate) fn live_network_grant(paths: &Paths, plugin: &str, host: &str) -> Option<u64> {
+    let key = (paths.root.clone(), plugin.to_owned());
+    let grant = NETWORK_GRANTS.read().ok()?.get(&key)?.clone();
+    if !endcord_common::tab::approved_network_host(paths, plugin, &grant.hash, &grant.permissions, &grant.hosts, host) {
+        return None;
+    }
+    NETWORK_GRANTS.read().ok()?.get(&key).filter(|live| live.generation == grant.generation).map(|live| live.generation)
 }
 
 fn values(text: Option<&str>) -> Map<String, Value> {
@@ -122,6 +156,7 @@ impl Plugins {
 
         let gone: Vec<String> = self.known.keys().filter(|id| !sources.iter().any(|(source_id, _, _)| source_id == *id)).cloned().collect();
         for id in gone {
+            revoke_network(&self.paths, &id);
             // Unload even if it didn't seem loaded, since a load that timed out may still have landed
             if self.known.remove(&id).is_some() {
                 _ = engine.unload(id.clone());
@@ -135,6 +170,7 @@ impl Plugins {
             // Disabled or modified third-party code must not even be evaluated for catalog metadata. Unload the old
             // (previously approved) copy before considering anything from disk again.
             if !builtin && !enabled {
+                revoke_network(&self.paths, id);
                 if self.known.remove(id).is_some() {
                     _ = engine.unload(id.clone());
                     log.info(&format!("{id} stopped; its source is disabled or not approved"));
@@ -145,8 +181,9 @@ impl Plugins {
             if enabled_only && !enabled && !self.known.contains_key(id) {
                 continue;
             }
-            let source_hash = hash(source);
+            let source_hash = endcord_common::sha256::hex(source.as_bytes());
             if self.known.get(id).is_none_or(|known| known.hash != source_hash) {
+                revoke_network(&self.paths, id);
                 if let Some(known) = self.known.get(id) {
                     // A load that timed out may still have landed, and the engine would refuse this one as a duplicate
                     _ = engine.unload(id.clone());
@@ -168,6 +205,7 @@ impl Plugins {
                         tags: info.tags,
                         restart: info.restart_needed,
                         permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
+                        network_hosts: info.network_hosts,
                         conflicts: info.conflicts.clone(),
                         warning: info.warning.clone(),
                         loaded: true,
@@ -189,6 +227,7 @@ impl Plugins {
                             tags: Vec::new(),
                             restart: false,
                             permissions: Vec::new(),
+                            network_hosts: Vec::new(),
                             conflicts: Vec::new(),
                             warning: None,
                             loaded: false,
@@ -213,9 +252,14 @@ impl Plugins {
             if !known.loaded {
                 continue;
             }
-            let mut wanted = enabled && (*builtin || config.permissions_approved(id, &known.permissions));
+            let capabilities_approved =
+                *builtin || (config.permissions_approved(id, &known.permissions) && config.network_hosts_approved(id, &known.network_hosts));
+            let mut wanted = enabled && capabilities_approved;
             wanted &= !self.held.contains(id);
             if wanted && !known.running {
+                if !builtin {
+                    grant_network(&self.paths, id, known);
+                }
                 let starting = std::time::Instant::now();
                 let started = engine.start(id.clone());
                 known.millis = known.load_millis.saturating_add(u32::try_from(starting.elapsed().as_millis()).unwrap_or(u32::MAX));
@@ -227,12 +271,14 @@ impl Plugins {
                         log.info(&format!("{id} started"));
                     }
                     Err(_) => {
+                        revoke_network(&self.paths, id);
                         known.error = Some("Plugin failed to start".into());
                         log.error(&format!("{id} didn't start"));
                     }
                 }
                 changed = true;
             } else if !wanted && (known.running || known.error.is_some()) {
+                revoke_network(&self.paths, id);
                 // A start that timed out may be running after all
                 if engine.stop(id.clone()).is_err() {
                     log.warn(&format!("{id} stopped with an error"));
@@ -245,6 +291,9 @@ impl Plugins {
                 changed = true;
             }
 
+            if !capabilities_approved {
+                continue;
+            }
             let settings_text = fs::read_to_string(self.paths.settings(id)).ok();
             if settings_text != known.settings_text {
                 // No file means defaults. An unreadable file is left alone, or the plugin would overwrite it with defaults.
@@ -293,8 +342,9 @@ impl Plugins {
 
     /// Makes the next [`Plugins::sync`] reload every plugin from its file and restart the enabled ones
     pub fn forget(&mut self) {
-        for known in self.known.values_mut() {
-            known.hash = 0;
+        for (id, known) in &mut self.known {
+            revoke_network(&self.paths, id);
+            known.hash.clear();
         }
     }
 
@@ -311,6 +361,8 @@ impl Plugins {
                     actions: known.actions.clone(),
                     restart: known.restart,
                     permissions: known.permissions.clone(),
+                    network_hosts: known.network_hosts.clone(),
+                    source_hash: Some(known.hash.clone()),
                     conflicts: known.conflicts.clone(),
                     warning: known.warning.clone(),
                 };
@@ -333,5 +385,61 @@ impl Plugins {
                 busy_ms: 0,
             })
             .collect()
+    }
+}
+
+impl Drop for Plugins {
+    fn drop(&mut self) {
+        for id in self.known.keys() {
+            revoke_network(&self.paths, id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+    use crate::host::PhoenixHost;
+    use endcord_runtime::Options;
+    use std::sync::Arc;
+
+    #[test]
+    fn network_grants_are_tied_to_activated_source_and_generation() {
+        let root = std::env::temp_dir().join(format!("endcord-live-network-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(paths.plugins()).unwrap();
+        let plugin_file = paths.plugins().join("network-test.js");
+        let source = r#"export default definePlugin({ name: 'Test', description: 'test', authors: [], permissions: ['net'], networkHosts: ['api.example.com'], start() {} });"#;
+        fs::write(&plugin_file, source).unwrap();
+        let hash = endcord_common::sha256::hex(source.as_bytes());
+        let permissions = vec!["net".into()];
+        let hosts = vec!["api.example.com".into()];
+        let log = Arc::new(Log::open(&root.join("endcord.log")));
+        let engine = EngineThread::spawn(Arc::new(PhoenixHost::new(paths.clone(), log.clone())), Options::default()).unwrap();
+        let mut folder = Plugins::new(paths.clone());
+        endcord_common::tab::set_plugin_source(&paths, "network-test", &hash, true).unwrap();
+        folder.sync(&engine, &log);
+        assert!(live_network_grant(&paths, "network-test", "api.example.com").is_none());
+        endcord_common::tab::set_plugin_capabilities(&paths, "network-test", &hash, &permissions, &hosts).unwrap();
+        folder.sync(&engine, &log);
+        let first = live_network_grant(&paths, "network-test", "api.example.com").expect("current approved source");
+        assert!(live_network_grant(&paths, "network-test", "sub.api.example.com").is_none());
+        let mut config = Config::load(&paths);
+        config.plugin_network_approvals.insert("network-test".into(), vec!["new.example.com".into()]);
+        config.save(&paths).unwrap();
+        assert!(live_network_grant(&paths, "network-test", "api.example.com").is_none());
+        folder.sync(&engine, &log);
+        endcord_common::tab::set_plugin_capabilities(&paths, "network-test", &hash, &permissions, &hosts).unwrap();
+        folder.sync(&engine, &log);
+        let second = live_network_grant(&paths, "network-test", "api.example.com").expect("new activation");
+        assert_ne!(first, second);
+        fs::write(&plugin_file, format!("{source} // changed")).unwrap();
+        assert!(live_network_grant(&paths, "network-test", "api.example.com").is_none());
+        folder.sync(&engine, &log);
+        assert!(folder.running().is_empty());
+        drop(folder);
+        drop(engine);
+        let _ = fs::remove_dir_all(root);
     }
 }

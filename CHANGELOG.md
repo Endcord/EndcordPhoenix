@@ -23,6 +23,16 @@ What the `architecture` branch adds over `main` (420c8b8).
 - `endcord-check` and its `--full` mode verify every locator and the Message Logger hooks against a build on disk. A
   workflow checks the latest Canary every three hours, and release packages are gated on Stable and PTB checks.
 
+### Plugin platform
+
+- Permissioned `ctx.state` for observed guild, channel, user, relationship, presence and voice metadata.
+- `ui.contextMenu` adds scoped message-menu items and reports unavailable surfaces. Channel Details uses the new state API.
+- Plugin settings tabs, grouped draft controls, multiline fields and password masking.
+- Third-party `networkHosts` grants tied to reviewed source, permissions and active runtime. Exact public HTTPS destinations only.
+- Bounded in-memory PNG decode/encode, with no disk or network access.
+- Local portable preference export, preview and confirmed import with an undo file.
+- TypeScript SDK with strict checks and bundled plugin smoke test in QuickJS. Compatibility CI pins six official x64 builds.
+
 ### Security and privacy hardening
 
 - Separate `discord-api` from passive/interceptor permissions; allow only the approved built-in profiles-channel

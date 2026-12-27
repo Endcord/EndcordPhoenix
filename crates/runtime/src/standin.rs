@@ -332,7 +332,7 @@ impl Host for StandIn {
         self.state().images.retain(|(owner, ..)| owner != plugin);
     }
 
-    fn message_menu_item(&self, plugin: &str, key: &str, label: &str) -> bool {
+    fn message_menu_item(&self, plugin: &str, key: &str, label: &str, _channels: &[u64]) -> bool {
         let mut state = self.state();
         state.menu_items.retain(|(owner, item, _)| !(owner == plugin && item == key));
         state.menu_items.push((plugin.to_owned(), key.to_owned(), label.to_owned()));

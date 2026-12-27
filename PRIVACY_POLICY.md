@@ -24,10 +24,12 @@ Endcord-managed destinations depend on features you enable:
 - A link is opened in your own browser or approved game launcher when a plugin explicitly requests it. That application
   has its own networking and privacy policy.
 
-Plugin HTTPS calls are restricted to the built-in plugin's approved destinations. They don't carry Discord's session
-credentials. `discord.request` is distinct from HTTP interception: it is approved only for the built-in Custom Profile
+Built-in HTTPS calls use fixed approved destinations; third-party plugins can request exact external DNS hosts during
+permission review, bound to their approved source. They don't carry Discord's session credentials. A plugin with access
+to message content can still send that content to an approved host, so review code and destinations before enabling it. `discord.request` is distinct from HTTP interception: it is approved only for the built-in Custom Profile
 and the specific profiles channel, with request limits. The host adds the account authorization privately. It does not
-expose the authorization header to JavaScript. Plugin-facing gateway objects and API responses are filtered for known
+expose the authorization header to JavaScript. The optional state API keeps bounded observed metadata in memory,
+not message bodies or credentials. Plugin-facing gateway objects and API responses are filtered for known
 sensitive fields, and `discord.me()` exposes a limited set of public display fields. This is not a guarantee that message
 text, free-form data or other user-supplied content contains no personal information.
 

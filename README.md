@@ -4,10 +4,10 @@ Endcord for Discord's native desktop client, Phoenix (Rust and GPUI). A loader w
 JavaScript plugins, and adds Endcord's pages to Discord's own User Settings. Original code under GPL-3.0-or-later: fork
 it, and keep your fork open.
 
-The loader, the gateway hook, the settings pages and 71 built-in plugins work against the real Phoenix build. Plugins
-reach gateway events, the messages you send, your typing, your voice state, the names of files you send, the profiles
-you open, users' fields and the pictures Phoenix loads, and can send Discord requests as the signed-in user through
-`ctx.discord.request`. The request interceptors still only cover the hooks named in the docs.
+Endcord includes a native loader, gateway hook, settings pages and 72 built-in plugins. Native features are checked
+against each Phoenix build. Plugins can use observed client state, live gateway events, supported request hooks, native
+message-menu rows and plugin settings tabs. Custom Profile alone can use the approved signed-in profiles API;
+third-party HTTPS destinations require source and host approval.
 
 | Platform | State |
 |---|---|
@@ -31,7 +31,7 @@ time, and Endcord keeps running on the web client.
 | `crates/loader` | `endcord.dll`, loaded into Discord. Finds its code, hooks the gateway, runs the engine and draws Endcord's settings pages |
 | `crates/launcher` | Installs updates, then starts Discord with the loader. `endcord-launch` is the CLI |
 | `crates/common` | What the loader and the launcher share: config, status, updates, the built-in plugins, and the content of Endcord's pages |
-| `plugins/` | The 71 built-in plugins, as plain JS |
+| `plugins/` | The 72 built-in plugins, as plain JS |
 | `manifests/phoenix.json` | The locators the loader resolves in a build |
 | `types/endcord.d.ts` | The plugin API |
 
@@ -40,6 +40,7 @@ Docs:
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit together
 - [PLATFORMS.md](docs/PLATFORMS.md): what works on Windows and Linux, and what is set aside
 - [PLUGINS.md](docs/PLUGINS.md): every built-in plugin and how it differs from Endcord's
+- [PLUGIN-SDK.md](docs/PLUGIN-SDK.md): write and bundle TypeScript plugins
 - [SETTINGS-PAGE.md](docs/SETTINGS-PAGE.md): how the pages are drawn inside Discord, and a live-test checklist
 - [PROFILES-MIRROR.md](docs/PROFILES-MIRROR.md): the copy of #profiles that CustomProfile reads
 - [ROADMAP.md](docs/ROADMAP.md): what the client turned out to be, and what comes next
@@ -98,13 +99,13 @@ target/release/endcord-launch --exe /path/to/discord-phoenix
 
 ### Automated Phoenix compatibility
 
-The [Phoenix compatibility workflow](.github/workflows/phoenix-compat.yml) polls the official Linux x86-64 Canary
-manifest every three hours. Canary serves as the early compatibility target. For a new package digest or
-`architecture` commit, the workflow verifies the package SHA-256 and runs `endcord-check --full` on its executable.
-The Actions summary identifies failed checks and the features they affect. The run also provides a JSON report.
-Enable scheduled runs by publishing the workflow on the repository's default branch with `architecture` available.
+The [Phoenix compatibility workflow](.github/workflows/phoenix-compat.yml) pins the official Stable, PTB and Canary
+packages for Windows and Linux x86-64 every three hours. Pushes to `main` or `architecture` check the triggering
+commit. Each run publishes `phoenix-pins.json` with the exact versions and package hashes. Pass that JSON to the
+manual workflow to replay the matrix without substituting newer builds. A missing upstream package is a failure.
+Reports verify the package, executable architecture, checker revision and each native locator.
 
-Run the same scan locally with Bash, Cargo, curl, jq, Brotli, tar and sha256sum:
+Run a local scan (Canary/Linux by default) with Bash, Cargo, curl, Python 3, jq, Brotli, tar and sha256sum:
 
 ```sh
 cargo build --locked --release -p endcord-loader --bin endcord-check
@@ -122,7 +123,7 @@ settings: a header with the page's buttons, then sections of cards.
 | Page | What it has |
 |---|---|
 | Endcord | The version, a problem line when something is wrong, and Relaunch Discord. Cards for a start that runs with plugins held back, what a crash turned off and plugins in trouble. General: Start with Windows, Start minimized, where the Endcord group goes in the sidebar, the Endcord and Plugins folders, installing a plugin from a copied link and updating such plugins. Developer: debug logging, the crash probe, the log, reload plugins, clear cache, copy diagnostics for a bug report, and what this start cost. Troubleshooting: safe mode and plugin switch snapshots to restore and confirmed local-data cleanup. About: the Endcord server, the source code, and whether this Discord build was tested |
-| Plugins | Filter by status, search or tag. Popular plugins appear first. Each row has two cards with a description, a switch and a gear when more details are available. Open the gear to review warnings, settings and permissions. |
+| Plugins | Filter by status, search or tag. Review warnings, source, permissions and exact external hosts. Plugins can group settings on their own tabs with Save/Discard, and provide multiline and masked password fields. |
 | Custom Profile (while CustomProfile is on) | CustomProfile's editor: names, pictures, profile colours (a colour picker with an eyedropper), decorations, effects and nameplates picked by name, the display name's font and effect, and badges with their icons. Save, Share with other Endcord users, and Join the Endcord server |
 | Updater | Check for updates, Update automatically, Include pre-releases, the last check, What's new, Go back to the version before the last update, and a Safety section: whether updates are signed, whether the installed files still match the update that put them in, and whether a version is kept to go back to. Each says "waiting" until something has checked it |
 

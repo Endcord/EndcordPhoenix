@@ -438,7 +438,7 @@ impl Ui<'_> {
                     }
                     Some(self.finish(&mut top))
                 }
-                Item::Text { label, description, text, placeholder, active, .. } => {
+                Item::Text { label, description, text, placeholder, active, multiline, .. } => {
                     // Label and description over the field (its text or a faint placeholder, a caret while typing)
                     let mut column = self.column(6.0);
                     self.push(&mut column, self.text(TEXT_LABEL, label, Tone::Plain));
@@ -446,12 +446,19 @@ impl Ui<'_> {
                         self.push(&mut column, self.text(TEXT_SMALL, description, Tone::Muted));
                     }
                     let mut inside = Vec::new();
-                    if !text.is_empty() {
+                    if !text.is_empty() || *multiline {
                         let mut words = self.column(0.0);
                         let style = self.style(&mut words);
                         set(style, style::FLEX_SHRINK, some(1.0));
                         set(style, style::MIN_WIDTH, 0u64);
-                        self.push(&mut words, self.text(TEXT_SMALL_STRONG, text, if *placeholder { Tone::Muted } else { Tone::Plain }));
+                        let tone = if *placeholder { Tone::Muted } else { Tone::Plain };
+                        if *multiline {
+                            for line in text.split('\n').take(page::MAX_MULTILINE_LINES) {
+                                self.push(&mut words, self.text(TEXT_SMALL_STRONG, if line.is_empty() { " " } else { line }, tone));
+                            }
+                        } else {
+                            self.push(&mut words, self.text(TEXT_SMALL_STRONG, text, tone));
+                        }
                         let words = self.finish(&mut words);
                         inside.push(words);
                     }

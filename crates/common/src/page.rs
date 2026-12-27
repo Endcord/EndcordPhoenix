@@ -94,6 +94,8 @@ pub struct View {
     pub filter: Filter,
     /// The plugin whose settings are open on the Plugins page
     pub settings: Option<String>,
+    /// A named settings page owned by one plugin, within the Plugins sidebar entry
+    pub plugin_page: Option<(String, String)>,
     /// The Plugins page's search text
     pub query: String,
     /// Typing goes into the search box
@@ -126,6 +128,7 @@ pub struct Editing {
     pub key: String,
     /// Parsed as a number when saved, and clamped to `min` and `max`
     pub number: bool,
+    pub multiline: bool,
     pub min: Option<serde_json::Number>,
     pub max: Option<serde_json::Number>,
     /// The value when typing started. Saving it unchanged writes nothing.
@@ -215,6 +218,7 @@ pub enum Action {
         id: String,
         hash: String,
         permissions: Vec<String>,
+        network_hosts: Vec<String>,
     },
     /// A plugin's on/off option
     Flag {
@@ -264,6 +268,7 @@ pub enum Action {
         plugin: String,
         key: String,
         number: bool,
+        multiline: bool,
         from: String,
         min: Option<serde_json::Number>,
         max: Option<serde_json::Number>,
@@ -308,6 +313,11 @@ pub enum Action {
     },
     /// Show another of Endcord's pages: `overview`, `plugins`, `profile` or `updates`
     Page(String),
+    PluginPage {
+        plugin: String,
+        page: String,
+    },
+    ClosePluginPage,
     /// Holds the inner change unsaved until the page's Save. A plugin's own button inside saves first.
     Draft(Box<Action>),
     /// Write a plugin's unsaved changes
@@ -450,7 +460,7 @@ pub enum Item {
     /// Label and description, with a drop-down at the end
     Dropdown { label: String, description: String, dropdown: Dropdown },
     /// A text field showing the value or a faint placeholder. A click starts typing.
-    Text { label: String, description: String, text: String, placeholder: bool, active: bool, action: Action },
+    Text { label: String, description: String, text: String, placeholder: bool, active: bool, multiline: bool, action: Action },
     /// A colour field with a swatch and `#rrggbb`. Clicking it opens or closes the picker, and `clear` empties it.
     Color {
         label: String,
@@ -941,10 +951,31 @@ pub struct PluginMeta {
     pub restart: bool,
     /// The permissions it declared, by name: `gateway`, `requests`, `net`, `users`, `clipboard`, `open`
     pub permissions: Vec<String>,
+    pub network_hosts: Vec<String>,
+    pub source_hash: Option<String>,
     /// Plugin ids it doesn't combine with
     pub conflicts: Vec<String>,
     /// What can go wrong for the account if it's on
     pub warning: Option<String>,
+}
+
+pub fn plugin_settings_allowed(paths: &Paths, id: &str, meta: &PluginMeta) -> bool {
+    if tab::plugin_platform_reason(id).is_some() {
+        return false;
+    }
+    if crate::BUILTIN.iter().any(|builtin| builtin.id == id) {
+        return true;
+    }
+    if !crate::valid_plugin_id(id) {
+        return false;
+    }
+    let Some(hash) = meta.source_hash.as_ref() else { return false };
+    let Ok(source) = std::fs::read_to_string(paths.plugins().join(format!("{id}.js"))) else { return false };
+    if &crate::sha256::hex(source.as_bytes()) != hash {
+        return false;
+    }
+    let config = Config::load(paths);
+    config.source_enabled(id, &source, false) && config.permissions_approved(id, &meta.permissions) && config.network_hosts_approved(id, &meta.network_hosts)
 }
 
 /// The plugins `id` doesn't combine with, whichever of the two declared it
@@ -1092,6 +1123,10 @@ fn accepts(setting: &Value, value: &Value) -> bool {
                 && setting.get("max").and_then(Value::as_f64).is_none_or(|max| number <= max)
         }),
         Some("select") => choices(setting).iter().any(|(_, choice)| choice == value),
+        Some("multiline") => value.as_str().is_some_and(|text| {
+            text.chars().count() <= MAX_DRAFT && text.split('\n').count() <= MAX_MULTILINE_LINES && text.chars().all(|c| c == '\n' || !c.is_control())
+        }),
+        Some("password") => value.as_str().is_some_and(|text| text.chars().count() <= MAX_DRAFT && !text.chars().any(char::is_control)),
         _ => value.is_string(),
     }
 }
@@ -1361,15 +1396,17 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
         }
         kind => {
             let number = kind == Some("number");
+            let multiline = kind == Some("multiline");
             let active = view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.key == key);
-            let secret = setting.get("secret").and_then(Value::as_bool).unwrap_or(false);
+            let secret = kind == Some("password") || setting.get("secret").and_then(Value::as_bool).unwrap_or(false);
             let held = match value {
                 Value::String(text) => text.clone(),
                 Value::Null => String::new(),
                 other => other.to_string(),
             };
             let (text, placeholder) = if active {
-                (view.draft.clone(), false)
+                let text = if secret { "•".repeat(view.draft.chars().count().min(24)) } else { view.draft.clone() };
+                (text, false)
             } else if held.is_empty() {
                 (setting.get("placeholder").and_then(Value::as_str).unwrap_or("Not set").to_owned(), true)
             } else if secret {
@@ -1377,16 +1414,23 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
             } else {
                 (held.clone(), false)
             };
+            let description = if multiline {
+                if note.is_empty() { "Shift+Enter for a new line. Enter finishes editing.".to_owned() } else { format!("{note} · Shift+Enter for a new line") }
+            } else {
+                note
+            };
             Item::Text {
                 label: title,
-                description: note,
+                description,
                 text,
                 placeholder,
                 active,
+                multiline,
                 action: wrap(Action::Edit {
                     plugin: id.into(),
                     key: key.into(),
                     number,
+                    multiline,
                     from: held,
                     min: setting.get("min").and_then(Value::as_number).cloned(),
                     max: setting.get("max").and_then(Value::as_number).cloned(),
@@ -1394,6 +1438,25 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
             }
         }
     }
+}
+
+/// A page belongs to its plugin; only Custom Profile has its own native sidebar entry.
+fn plugin_pages(id: &str, settings: &Value, actions: &Value) -> Vec<String> {
+    let mut pages = Vec::new();
+    for (_, entry) in ordered(settings).into_iter().chain(ordered(actions)) {
+        if let Some(page) = page_of(entry)
+            && valid_plugin_id(page)
+            && !(id == PROFILE_PLUGIN && page == "profile")
+            && !pages.iter().any(|known| known == page)
+        {
+            pages.push(page.to_owned());
+        }
+    }
+    pages
+}
+
+fn plugin_page_action(id: &str, page: &str) -> Action {
+    if id == PROFILE_PLUGIN && page == "profile" { Action::Page(page.to_owned()) } else { Action::PluginPage { plugin: id.to_owned(), page: page.to_owned() } }
 }
 
 /// A plugin's settings, then its own buttons, leaving out those that belong to another page
@@ -1406,6 +1469,16 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         let value = values.get(key).cloned().unwrap_or(Value::Null);
         section.items.push(setting_item(id, key, setting, &value, view, None, false));
     }
+    for page in plugin_pages(id, schema, actions) {
+        let explicit = ordered(actions).iter().any(|(_, action)| {
+            action.get("opens").and_then(Value::as_str) == Some(page.as_str())
+                && (page_of(action).is_none() || action.get("alsoInSettings").and_then(Value::as_bool) == Some(true))
+        });
+        if !explicit {
+            let description = if view.has_unsaved(id) { "Open your plugin's settings. Unsaved changes are kept." } else { "Open a dedicated settings page." };
+            section.button(prettify(&page), description, button("Open", plugin_page_action(id, &page)));
+        }
+    }
     for (key, action) in ordered(actions) {
         if page_of(action).is_some() && action.get("alsoInSettings").and_then(Value::as_bool) != Some(true) {
             continue;
@@ -1415,7 +1488,10 @@ fn plugin_options(section: &mut Section, paths: &Paths, id: &str, schema: &Value
         let row = if description.is_empty() { label.clone() } else { description.to_owned() };
         let target = action.get("opens").and_then(Value::as_str).filter(|page| !page.is_empty());
         let pressed = match target {
-            Some(page) => Action::Page(page.to_owned()),
+            Some(page) if (id == PROFILE_PLUGIN && page == "profile") || plugin_pages(id, schema, actions).iter().any(|name| name == page) => {
+                plugin_page_action(id, page)
+            }
+            Some(_) => continue,
             // A button like Share saves pending changes first, here too
             None if action.get("saves").and_then(Value::as_bool) == Some(true) => {
                 Action::Draft(Box::new(Action::PluginAction { plugin: id.into(), key: key.clone() }))
@@ -1469,6 +1545,7 @@ fn has_panel(meta: Option<&PluginMeta>) -> bool {
 fn permission_label(plugin: &str, name: &str) -> String {
     match name {
         "gateway" => "Can read and change gateway events".into(),
+        "state" => "Can read observed guilds, channels, public users, relationships, presence and voice state".into(),
         "requests" => "Can read and change supported Discord request hooks".into(),
         "discord-api" => "Can read and post Endcord profiles with your consent".into(),
         "net" => match plugin {
@@ -1869,9 +1946,12 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     let mut popup = None;
     let mut cards = Vec::with_capacity(listed.len());
     for (index, (popular, name, row)) in listed.into_iter().enumerate() {
-        let meta = (row.builtin || row.enabled).then(|| catalog.get(&row.id)).flatten();
+        let meta = catalog.get(&row.id).filter(|meta| row.builtin || (row.enabled && meta.source_hash == row.approval_hash));
         let platform_reason = tab::plugin_platform_reason(&row.id);
-        let permission_pending = !row.builtin && row.enabled && meta.is_some_and(|meta| !config.permissions_approved(&row.id, &meta.permissions));
+        let permission_pending = !row.builtin
+            && row.enabled
+            && meta
+                .is_some_and(|meta| !config.permissions_approved(&row.id, &meta.permissions) || !config.network_hosts_approved(&row.id, &meta.network_hosts));
         let mut tags = Vec::new();
         if permission_pending {
             tags.push(line("Review permissions", Tone::Warning));
@@ -1907,8 +1987,16 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             if permission_pending && let Some(hash) = row.approval_hash.as_ref() {
                 options.button(
                     "Requested permissions",
-                    "Review the listed capabilities. The plugin has not been started.",
-                    button("Allow and start", Action::PluginPermissions { id: row.id.clone(), hash: hash.clone(), permissions: meta.permissions.clone() }),
+                    "Review the listed capabilities and exact HTTPS hosts. The plugin has not been started.",
+                    button(
+                        "Allow and start",
+                        Action::PluginPermissions {
+                            id: row.id.clone(),
+                            hash: hash.clone(),
+                            permissions: meta.permissions.clone(),
+                            network_hosts: meta.network_hosts.clone(),
+                        },
+                    ),
                 );
             } else {
                 plugin_options(&mut options, paths, &row.id, &meta.settings, &meta.actions, view);
@@ -1923,7 +2011,18 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
                 title: name.clone(),
                 description: meta.description.clone(),
                 close: Action::Settings(None),
-                permissions: meta.permissions.iter().map(|name| permission_label(&row.id, name)).collect(),
+                permissions: meta
+                    .permissions
+                    .iter()
+                    .map(|name| {
+                        if !row.builtin && name == "net" && !meta.network_hosts.is_empty() {
+                            "Can send HTTPS requests to the listed hosts only".into()
+                        } else {
+                            permission_label(&row.id, name)
+                        }
+                    })
+                    .chain(meta.network_hosts.iter().filter(|_| !row.builtin).map(|host| format!("HTTPS host: {host}")))
+                    .collect(),
                 warning: meta.warning.clone(),
                 items: options.items,
             }));
@@ -2070,6 +2169,99 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     Page { header, blocks }
 }
 
+/// Declarative plugin pages use the same verified native section, input, button and dropdown builders as Custom Profile.
+/// The plugin's own page names are never routes into Discord's sidebar or another plugin.
+fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &str) -> Page {
+    let unsaved = view.has_unsaved(id) || view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.draft && editing.from != view.draft);
+    let mut header = Header {
+        title: prettify(id),
+        subtitle: prettify(page),
+        status: None,
+        buttons: vec![button(if unsaved { "Back to plugins (keep drafts)" } else { "Back to plugins" }, Action::ClosePluginPage)],
+        filters: Vec::new(),
+    };
+    let Some(meta) = catalog.get(id).filter(|meta| plugin_settings_allowed(paths, id, meta)) else {
+        header.status = Some(line("Plugin settings unavailable", Tone::Warning));
+        if unsaved {
+            header.buttons.push(button("Discard all drafts", Action::Discard(id.to_owned())));
+        }
+        return Page { header, blocks: Vec::new() };
+    };
+    let pages = plugin_pages(id, &meta.settings, &meta.actions);
+    if !pages.iter().any(|name| name == page) {
+        header.status = Some(line("This page no longer exists", Tone::Warning));
+        if unsaved {
+            header.buttons.push(button("Discard all drafts", Action::Discard(id.to_owned())));
+        }
+        return Page { header, blocks: Vec::new() };
+    }
+    header.title = if meta.name.is_empty() { prettify(id) } else { meta.name.clone() };
+    let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == id && row.enabled);
+    header.status = if unsaved {
+        Some(line("Unsaved changes", Tone::Warning))
+    } else if !enabled {
+        Some(line("Plugin is off. Settings can be edited; actions only run when it's on.", Tone::Muted))
+    } else if view.saved {
+        Some(line("Saved", Tone::Good))
+    } else {
+        None
+    };
+    let save = || Button { label: "Save".into(), action: Action::Save(id.to_owned()), primary: true };
+    if unsaved {
+        header.buttons.push(save());
+        header.buttons.push(button("Discard all drafts", Action::Discard(id.to_owned())));
+    }
+    if pages.len() > 1 {
+        header.filters = pages.iter().map(|name| Button { label: prettify(name), action: plugin_page_action(id, name), primary: name == page }).collect();
+    }
+    for (key, action) in ordered(&meta.actions) {
+        if page_of(action) != Some(page) {
+            continue;
+        }
+        let label = action.get("label").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
+        if let Some(target) = action.get("opens").and_then(Value::as_str) {
+            if pages.iter().any(|name| name == target) && target != page {
+                header.buttons.push(button(label, plugin_page_action(id, target)));
+            }
+        } else if enabled {
+            let pressed = Action::PluginAction { plugin: id.to_owned(), key: key.clone() };
+            let primary = !unsaved && action.get("primary").and_then(Value::as_bool) == Some(true);
+            let action = if action.get("saves").and_then(Value::as_bool) == Some(true) { Action::Draft(Box::new(pressed)) } else { pressed };
+            header.buttons.push(Button { label, action, primary });
+        }
+    }
+    let keys: Vec<String> = ordered(&meta.settings).into_iter().filter(|(_, s)| page_of(s) == Some(page)).map(|(key, _)| key.clone()).collect();
+    if !keys.is_empty() {
+        header.buttons.push(button("Reset this page", Action::Draft(Box::new(Action::Reset { plugin: id.to_owned(), keys }))));
+    }
+    let values = setting_values(paths, id, &meta.settings);
+    let mut sections: Vec<Section> = Vec::new();
+    for (index, (key, setting)) in ordered(&meta.settings).into_iter().enumerate() {
+        if page_of(setting) != Some(page) {
+            continue;
+        }
+        let section = setting.get("section").and_then(Value::as_str).unwrap_or_default();
+        let group = sections.iter().position(|current| current.title == section).unwrap_or_else(|| {
+            sections.push(Section::new(section));
+            sections.len() - 1
+        });
+        let value = match view.unsaved_value(id, key) {
+            Some(value) if value.is_null() => setting.get("default").cloned().unwrap_or(Value::Null),
+            Some(value) => value.clone(),
+            None => values.get(key).cloned().unwrap_or(Value::Null),
+        };
+        sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok(), true));
+    }
+    let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
+    blocks.extend(sections.into_iter().map(Block::Section));
+    if unsaved {
+        let mut section = Section::new("");
+        section.items.push(Item::Warning { title: "Unsaved changes".into(), text: "Save applies changes across this plugin's pages.".into(), button: save() });
+        blocks.push(Block::Section(section));
+    }
+    Page { header, blocks }
+}
+
 fn updater(paths: &Paths, version: &str) -> Page {
     let config = Config::load(paths);
     let check = update::load_check(paths);
@@ -2146,7 +2338,10 @@ fn safety(paths: &Paths, version: &str) -> Section {
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
     match page {
-        "plugins" => plugins(paths, catalog, view),
+        "plugins" => match view.plugin_page.as_ref() {
+            Some((id, page)) => plugin_page(paths, catalog, view, id, page),
+            None => plugins(paths, catalog, view),
+        },
         "updates" => updater(paths, version),
         "profile" => profile(paths, catalog, view),
         _ => endcord(paths, version, view),
@@ -2164,11 +2359,54 @@ pub fn act(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::Res
     act_in(paths, &Catalog::new(), action, on, view)
 }
 
+fn settings_owner<'a>(action: &'a Action, view: &'a View) -> Option<&'a str> {
+    match action {
+        Action::Draft(inner) => settings_owner(inner, view),
+        Action::Flag { plugin, .. }
+        | Action::Choice { plugin, .. }
+        | Action::Edit { plugin, .. }
+        | Action::Picker { plugin, .. }
+        | Action::Pick { plugin, .. }
+        | Action::Hue { plugin, .. }
+        | Action::Part { plugin, .. }
+        | Action::Reset { plugin, .. }
+        | Action::Save(plugin)
+        | Action::PluginAction { plugin, .. } => Some(plugin),
+        Action::PickerMode | Action::Dropper => view.picker.as_ref().map(|picker| picker.plugin.as_str()),
+        _ => None,
+    }
+}
+
 /// [`act`] with what the loaded plugins declared, so turning one on turns off those it conflicts with
 pub fn act_in(paths: &Paths, catalog: &Catalog, action: &Action, on: bool, view: &mut View) -> io::Result<Option<Effect>> {
-    if let Action::PluginPermissions { id, permissions, .. } = action
+    // A cached page must not keep controls alive after a plugin's source or permissions have been revoked.
+    if let Some((id, _)) = view.plugin_page.as_ref()
+        && settings_owner(action, view) == Some(id.as_str())
+    {
+        if !catalog.get(id).is_some_and(|meta| plugin_settings_allowed(paths, id, meta)) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the plugin's page is unavailable"));
+        }
+        let inner = match action {
+            Action::Draft(inner) => inner.as_ref(),
+            action => action,
+        };
+        if matches!(inner, Action::PluginAction { .. }) && !tab::plugin_rows(paths).iter().any(|row| row.id == *id && row.enabled) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the plugin is off"));
+        }
+    }
+    if let Action::PluginPage { plugin, page } = action
         && on
-        && catalog.get(id).is_none_or(|meta| &meta.permissions != permissions)
+        && !catalog
+            .get(plugin)
+            .is_some_and(|meta| plugin_settings_allowed(paths, plugin, meta) && plugin_pages(plugin, &meta.settings, &meta.actions).contains(page))
+    {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the plugin's page is unavailable"));
+    }
+    if let Action::PluginPermissions { id, hash, permissions, network_hosts } = action
+        && on
+        && catalog
+            .get(id)
+            .is_none_or(|meta| meta.source_hash.as_ref() != Some(hash) || &meta.permissions != permissions || &meta.network_hosts != network_hosts)
     {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the plugin's permission declaration changed; review again"));
     }
@@ -2230,7 +2468,9 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             note_change(view, id, None);
             tab::set_plugin_source(paths, id, hash, on).map(|()| None)
         }
-        Action::PluginPermissions { id, hash, permissions } if on => tab::set_plugin_permissions(paths, id, hash, permissions).map(|()| None),
+        Action::PluginPermissions { id, hash, permissions, network_hosts } if on => {
+            tab::set_plugin_capabilities(paths, id, hash, permissions, network_hosts).map(|()| None)
+        }
         Action::PluginPermissions { .. } => Ok(None),
         Action::Flag { plugin, key } => write(paths, view, plugin, key, Value::Bool(on), draft).map(|()| None),
         Action::Choice { plugin, key, value } if on => {
@@ -2357,7 +2597,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             view.finding = true;
             Ok(Some(Effect::Search))
         }
-        Action::Edit { plugin, key, number, from, min, max } if on => {
+        Action::Edit { plugin, key, number, multiline, from, min, max } if on => {
             if typing_here {
                 return Ok(Some(Effect::Search));
             }
@@ -2366,6 +2606,7 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
                 plugin: plugin.clone(),
                 key: key.clone(),
                 number: *number,
+                multiline: *multiline,
                 min: min.clone(),
                 max: max.clone(),
                 from: from.clone(),
@@ -2379,8 +2620,17 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
                 return Ok(Some(Effect::Search));
             }
             view.draft = from.clone();
-            view.editing =
-                Some(Editing { plugin: plugin.clone(), key: key.clone(), number: false, min: None, max: None, from: from.clone(), part: Some(*part), draft });
+            view.editing = Some(Editing {
+                plugin: plugin.clone(),
+                key: key.clone(),
+                number: false,
+                multiline: false,
+                min: None,
+                max: None,
+                from: from.clone(),
+                part: Some(*part),
+                draft,
+            });
             Ok(Some(Effect::Search))
         }
         Action::PluginAction { plugin, key } if on => {
@@ -2394,6 +2644,21 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
             view.settings = None;
             view.picker = None;
             Ok(Some(Effect::Page(page.clone())))
+        }
+        Action::PluginPage { plugin, page } if on => {
+            if view.plugin_page.as_ref().is_none_or(|(id, _)| id != plugin) {
+                view.saved = false;
+            }
+            view.plugin_page = Some((plugin.clone(), page.clone()));
+            view.settings = None;
+            view.picker = None;
+            Ok(None)
+        }
+        Action::ClosePluginPage if on => {
+            view.plugin_page = None;
+            view.settings = None;
+            view.picker = None;
+            Ok(None)
         }
         Action::Reset { plugin, keys } if on => {
             view.picker = None;
@@ -2448,6 +2713,8 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         | Action::Edit { .. }
         | Action::PluginAction { .. }
         | Action::Page(_)
+        | Action::PluginPage { .. }
+        | Action::ClosePluginPage
         | Action::Reset { .. }
         | Action::Save(_)
         | Action::Discard(_)
@@ -2578,6 +2845,8 @@ fn reset_settings(paths: &Paths, plugin: &str, keys: &[String]) -> io::Result<()
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
+    /// Shift+Enter in a multiline field, otherwise the same as Enter
+    LineBreak,
     Backspace,
     /// Ctrl+Backspace
     DeleteWord,
@@ -2591,11 +2860,13 @@ pub enum Key {
 pub const MAX_QUERY: usize = 64;
 /// The longest text a setting takes from the keyboard
 pub const MAX_DRAFT: usize = 2000;
+pub const MAX_MULTILINE_LINES: usize = 20;
 
 /// Applies a key to the setting being typed into, else an open drop-down's search, else the search box. Done saves a
 /// setting's text. Returns whether anything changed.
 pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
     let editing = view.editing.is_some();
+    let multiline = view.editing.as_ref().is_some_and(|e| e.multiline);
     let finding = !editing && view.finding;
     let (text, most) = if editing {
         (&mut view.draft, MAX_DRAFT)
@@ -2605,6 +2876,12 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
         (&mut view.query, MAX_QUERY)
     };
     match key {
+        Key::Char('\n') | Key::LineBreak if multiline => {
+            if text.chars().count() >= most || text.split('\n').count() >= MAX_MULTILINE_LINES {
+                return false;
+            }
+            text.push('\n');
+        }
         Key::Char(c) if !c.is_control() && text.chars().count() < most => text.push(c),
         Key::Char(_) => return false,
         Key::Backspace => return text.pop().is_some(),
@@ -2616,20 +2893,30 @@ pub fn type_key(paths: &Paths, view: &mut View, key: Key) -> bool {
             }
             text.truncate(kept);
         }
-        Key::Done if editing => _ = save_draft(paths, view),
+        Key::Done | Key::LineBreak if editing => _ = save_draft(paths, view),
         Key::Cancel if editing => {
             view.editing = None;
             view.draft.clear();
         }
-        Key::Done if finding => view.finding = false,
+        Key::Done | Key::LineBreak if finding => view.finding = false,
         Key::Cancel if finding => {
             view.finding = false;
             view.dropdown = None;
             view.find.clear();
         }
-        Key::Done | Key::Cancel => view.searching = false,
+        Key::Done | Key::LineBreak | Key::Cancel => view.searching = false,
     }
     true
+}
+
+/// Paste every line into a multiline field, but keep the first line for ordinary fields and search boxes.
+pub fn paste_text(paths: &Paths, view: &mut View, text: &str) -> bool {
+    let text = if view.editing.as_ref().is_some_and(|editing| editing.multiline) { text } else { text.lines().next().unwrap_or_default() };
+    let mut changed = false;
+    for c in text.chars() {
+        changed |= type_key(paths, view, Key::Char(c));
+    }
+    changed
 }
 
 /// Ends typing and writes the text if the setting takes it (numbers must parse). Held unsaved on a page with a Save
@@ -2727,6 +3014,8 @@ mod tests {
                 actions: json!({ "share": { "label": "Copy", "description": "Copy what to share" } }),
                 restart: false,
                 permissions: Vec::new(),
+                network_hosts: Vec::new(),
+                source_hash: None,
                 conflicts: Vec::new(),
                 warning: None,
             },
@@ -2750,6 +3039,46 @@ mod tests {
             assert!(!Config::load(&paths).enabled(id));
         }
         _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn third_party_host_review_displays_and_approves_the_exact_manifest() {
+        let paths = scratch("network-host-review");
+        let source = "// example local plugin source";
+        fs::create_dir_all(paths.plugins()).unwrap();
+        fs::write(paths.plugins().join("network-plugin.js"), source).unwrap();
+        let hash = crate::sha256::hex(source.as_bytes());
+        let permissions = vec!["net".into()];
+        let hosts = vec!["api.example.com".into(), "other.example.net".into()];
+        tab::set_plugin_source(&paths, "network-plugin", &hash, true).unwrap();
+        let mut catalog = Catalog::new();
+        let meta = PluginMeta {
+            name: "Network plugin".into(),
+            description: "test".into(),
+            permissions: permissions.clone(),
+            network_hosts: hosts.clone(),
+            source_hash: Some(hash.clone()),
+            ..PluginMeta::default()
+        };
+        catalog.insert("network-plugin".into(), meta.clone());
+        let mut view = View { settings: Some("network-plugin".into()), ..View::default() };
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let popup = grid(&page).popup.as_ref().unwrap();
+        assert!(popup.permissions.iter().any(|line| line == "HTTPS host: api.example.com"));
+        assert!(popup.permissions.iter().any(|line| line == "HTTPS host: other.example.net"));
+        let action =
+            Action::PluginPermissions { id: "network-plugin".into(), hash: hash.clone(), permissions: permissions.clone(), network_hosts: hosts.clone() };
+        assert!(popup.items.iter().any(|item| matches!(item, Item::Button { button, .. } if button.action == action)));
+        assert!(!plugin_settings_allowed(&paths, "network-plugin", &meta));
+        act_in(&paths, &catalog, &action, true, &mut view).unwrap();
+        assert!(plugin_settings_allowed(&paths, "network-plugin", &meta));
+        let mut updated = meta.clone();
+        updated.network_hosts.push("new.example.com".into());
+        catalog.insert("network-plugin".into(), updated);
+        assert!(act_in(&paths, &catalog, &action, true, &mut view).is_err());
+        fs::write(paths.plugins().join("network-plugin.js"), "changed").unwrap();
+        assert!(!plugin_settings_allowed(&paths, "network-plugin", &meta));
+        let _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]
@@ -2921,8 +3250,15 @@ mod tests {
         assert!(set_setting(&paths, "../x", "a", json!(1)).is_err());
 
         // Typing into the fields: a number is saved as one, Escape keeps what was there, another control keeps the text
-        let delay =
-            Action::Edit { plugin: "silent-typing".into(), key: "delay".into(), number: true, from: "5".into(), min: Some(0.into()), max: Some(60.into()) };
+        let delay = Action::Edit {
+            plugin: "silent-typing".into(),
+            key: "delay".into(),
+            number: true,
+            multiline: false,
+            from: "5".into(),
+            min: Some(0.into()),
+            max: Some(60.into()),
+        };
         assert_eq!(act(&paths, &delay, true, &mut view).unwrap(), Some(Effect::Search));
         assert!(view.takes_keys() && view.draft == "5");
         type_key(&paths, &mut view, Key::Backspace);
@@ -2938,7 +3274,8 @@ mod tests {
         type_key(&paths, &mut view, Key::Done);
         assert!(!view.takes_keys());
         assert_eq!(setting_values(&paths, "silent-typing", &catalog["silent-typing"].settings)["delay"], json!(12.0));
-        let note = Action::Edit { plugin: "silent-typing".into(), key: "note".into(), number: false, from: String::new(), min: None, max: None };
+        let note =
+            Action::Edit { plugin: "silent-typing".into(), key: "note".into(), number: false, multiline: false, from: String::new(), min: None, max: None };
         act(&paths, &note, true, &mut view).unwrap();
         type_key(&paths, &mut view, Key::Char('x'));
         type_key(&paths, &mut view, Key::Cancel);
@@ -2956,6 +3293,151 @@ mod tests {
 
         act(&paths, &Action::Settings(None), true, &mut view).unwrap();
         assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.iter().all(|block| !matches!(block, Block::Grid(Grid { popup: Some(_), .. }))));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn plugin_pages_have_scoped_navigation_and_keep_drafts_across_tabs() {
+        let paths = scratch("plugin-pages");
+        let id = "silent-typing";
+        let mut catalog = silent_typing();
+        let meta = catalog.get_mut(id).unwrap();
+        meta.settings = json!({
+            "rules": {"type":"multiline", "default":"first", "description":"Rules", "page":"rules", "section":"Filters"},
+            "token": {"type":"password", "default":"", "description":"Token", "page":"advanced", "section":"Auth"},
+            "legacy": {"type":"string", "default":"legacy-secret", "description":"Legacy", "secret":true, "page":"advanced", "section":"Auth"}
+        });
+        meta.actions = json!({"open": {"label":"Advanced", "opens":"advanced"},
+            "apply": {"label":"Apply", "page":"advanced", "saves":true}});
+        tab::set_plugin(&paths, id, true).unwrap();
+        let mut view = View { settings: Some(id.into()), ..View::default() };
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let popup = grid(&page).popup.as_ref().unwrap();
+        let rules = popup
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Button { button, .. } if button.action == plugin_page_action(id, "rules") => Some(button.action.clone()),
+                _ => None,
+            })
+            .expect("pages without explicit buttons get navigation automatically");
+        assert!(popup.items.iter().any(|item| matches!(item, Item::Button { button, .. } if button.label == "Advanced"
+            && button.action == plugin_page_action(id, "advanced"))));
+        assert!(act_in(&paths, &catalog, &plugin_page_action(id, "updates"), true, &mut view).is_err(), "cannot open an undeclared page");
+        act_in(&paths, &catalog, &rules, true, &mut view).unwrap();
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert_eq!(page.header.title, "Silent Typing");
+        assert!(page.header.filters.iter().any(|button| button.label == "Rules" && button.primary));
+        let action = page
+            .section("Filters")
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text { action, multiline: true, text, .. } if text == "first" => Some(action.clone()),
+                _ => None,
+            })
+            .unwrap();
+        act_in(&paths, &catalog, &action, true, &mut view).unwrap();
+        type_key(&paths, &mut view, Key::LineBreak);
+        assert!(paste_text(&paths, &mut view, "second\r\nthird"));
+        assert_eq!(view.draft, "first\nsecond\nthird");
+        type_key(&paths, &mut view, Key::Done);
+        assert!(view.has_unsaved(id));
+        assert_eq!(setting_values(&paths, id, &catalog[id].settings)["rules"], "first");
+
+        let advanced = plugin_page_action(id, "advanced");
+        act_in(&paths, &catalog, &advanced, true, &mut view).unwrap();
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let field = |page: &Page, label: &str| {
+            page.section("Auth")
+                .unwrap()
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Text { label: name, text, action, .. } if name == label => Some((text.clone(), action.clone())),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(field(&page, "Legacy").0, "••••••••");
+        act_in(&paths, &catalog, &field(&page, "Legacy").1, true, &mut view).unwrap();
+        let active = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(!field(&active, "Legacy").0.contains("legacy-secret"));
+        type_key(&paths, &mut view, Key::Cancel);
+        act_in(&paths, &catalog, &field(&page, "Token").1, true, &mut view).unwrap();
+        for c in "test-password".chars() {
+            type_key(&paths, &mut view, Key::Char(c));
+        }
+        let active = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        assert!(!field(&active, "Token").0.contains("test-password"));
+        type_key(&paths, &mut view, Key::Done);
+        let page = build(&paths, "plugins", &catalog, "0.1.0", &view);
+        let apply = page.header.buttons.iter().find(|b| b.label == "Apply").unwrap();
+        assert_eq!(act_in(&paths, &catalog, &apply.action, true, &mut view).unwrap(), Some(Effect::Saved { plugin: id.into(), then: Some("apply".into()) }));
+        let values = setting_values(&paths, id, &catalog[id].settings);
+        assert_eq!(values["rules"], "first\nsecond\nthird");
+        assert_eq!(values["token"], "test-password");
+        assert!(!view.has_unsaved(id));
+        act_in(&paths, &catalog, &Action::ClosePluginPage, true, &mut view).unwrap();
+        assert!(view.plugin_page.is_none());
+        assert_eq!(build(&paths, "plugins", &catalog, "0.1.0", &view).header.title, "Plugins");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn a_plugin_page_cannot_save_or_act_after_source_revocation() {
+        let paths = scratch("stale-page");
+        let source = "// example local plugin source";
+        let id = "local-notes";
+        fs::create_dir_all(paths.plugins()).unwrap();
+        fs::write(paths.plugins().join("local-notes.js"), source).unwrap();
+        let hash = crate::sha256::hex(source.as_bytes());
+        tab::set_plugin_source(&paths, id, &hash, true).unwrap();
+        tab::set_plugin_capabilities(&paths, id, &hash, &[], &[]).unwrap();
+        let meta = PluginMeta {
+            name: "Notes".into(),
+            source_hash: Some(hash),
+            settings: json!({"flag":{"type":"boolean", "default":false, "page":"details"}}),
+            actions: json!({"apply":{"page":"details", "label":"Apply"}}),
+            ..PluginMeta::default()
+        };
+        let catalog = Catalog::from([(id.into(), meta)]);
+        let mut view = View::default();
+        act_in(&paths, &catalog, &plugin_page_action(id, "details"), true, &mut view).unwrap();
+        let flag = Action::Draft(Box::new(Action::Flag { plugin: id.into(), key: "flag".into() }));
+        act_in(&paths, &catalog, &flag, true, &mut view).unwrap();
+        fs::write(paths.plugins().join("local-notes.js"), "changed").unwrap();
+        assert!(act_in(&paths, &catalog, &flag, false, &mut view).is_err());
+        assert!(act_in(&paths, &catalog, &Action::Save(id.into()), true, &mut view).is_err());
+        assert!(act_in(&paths, &catalog, &Action::PluginAction { plugin: id.into(), key: "apply".into() }, true, &mut view).is_err());
+        assert!(!paths.settings(id).exists());
+        assert!(build(&paths, "plugins", &catalog, "0.1.0", &view).blocks.is_empty());
+        act_in(&paths, &catalog, &Action::ClosePluginPage, true, &mut view).unwrap();
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn multiline_fields_limit_newlines_in_typing_and_saved_values() {
+        let paths = scratch("multiline-limits");
+        let mut view = View::default();
+        let action =
+            Action::Edit { plugin: "silent-typing".into(), key: "lines".into(), number: false, multiline: true, from: "".into(), min: None, max: None };
+        act(&paths, &action, true, &mut view).unwrap();
+        for _ in 1..MAX_MULTILINE_LINES {
+            assert!(type_key(&paths, &mut view, Key::LineBreak));
+        }
+        assert!(!type_key(&paths, &mut view, Key::Char('\n')));
+        assert_eq!(view.draft.split('\n').count(), MAX_MULTILINE_LINES);
+        let multiline = json!({"type":"multiline"});
+        let password = json!({"type":"password"});
+        assert!(accepts(&multiline, &json!("one\ntwo")));
+        assert!(!accepts(&multiline, &json!("\n".repeat(MAX_MULTILINE_LINES))));
+        assert!(!accepts(&password, &json!("one\ntwo")));
+        type_key(&paths, &mut view, Key::Cancel);
+        view.searching = true;
+        assert!(paste_text(&paths, &mut view, "only the first\nnot this"));
+        assert_eq!(view.query, "only the first");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -3431,6 +3913,8 @@ mod tests {
                 }),
                 restart: true,
                 permissions: Vec::new(),
+                network_hosts: Vec::new(),
+                source_hash: None,
                 conflicts: Vec::new(),
                 warning: None,
             },
@@ -3510,6 +3994,7 @@ mod tests {
             plugin: PROFILE_PLUGIN.into(),
             key: "username".into(),
             number: false,
+            multiline: false,
             from: String::new(),
             min: None,
             max: None,
@@ -3742,8 +4227,15 @@ mod tests {
         let paths = scratch("typing-edges");
         let catalog = silent_typing();
         let mut view = View::default();
-        let delay =
-            Action::Edit { plugin: "silent-typing".into(), key: "delay".into(), number: true, from: "5".into(), min: Some(0.into()), max: Some(60.into()) };
+        let delay = Action::Edit {
+            plugin: "silent-typing".into(),
+            key: "delay".into(),
+            number: true,
+            multiline: false,
+            from: "5".into(),
+            min: Some(0.into()),
+            max: Some(60.into()),
+        };
         act(&paths, &delay, true, &mut view).unwrap();
         type_key(&paths, &mut view, Key::DeleteWord);
         for c in "500".chars() {
@@ -3769,6 +4261,7 @@ mod tests {
             plugin: PROFILE_PLUGIN.into(),
             key: "username".into(),
             number: false,
+            multiline: false,
             from: String::new(),
             min: None,
             max: None,

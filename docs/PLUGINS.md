@@ -1,6 +1,6 @@
 # Plugins
 
-The 71 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Copy IDs which only exists here, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
+The 72 built-in plugins are mostly Endcord's (Electron) plugins rewritten for Phoenix, plus Phoenix-native tools like Copy IDs and Channel Details, embedded in the loader (`endcord.dll` or `libendcord.so`). Each Endcord port follows the logic and settings of its version (`Endcord-main2`), with the changes Phoenix needs listed below. None
 needs a token or a patched client. Turn them on in Discord under User Settings, Plugins. A plugin's settings are in
 `settings/<id>.json`, and data it keeps is in `storage/`.
 
@@ -17,6 +17,7 @@ The `popular` tag marks Endcord's popular plugins that Phoenix can run.
 | BoldText | `bold-text` | /bold writes your message in Unicode bold, which works where Markdown doesn't | Commands, Fun | none |
 | BypassStatus | `bypass-status` | Still get notifications from chosen people, servers and channels on Do Not Disturb | Notifications, Utility | gateway |
 | Calculator | `calculator` | /calc does quick math in the chat box | Commands, Utility | none |
+| Channel Details | `channel-details` | Inspect an observed channel and server from the message menu without a network request | Chat, Utility | state |
 | ClapText | `clap-text` | /clap puts a clap emoji between your words | Commands, Fun | none |
 | ClearURLs | `clear-urls` | Removes tracking parameters from links you send and receive | Privacy, Utility | gateway, requests, net |
 | Copy IDs | `copy-ids` | Adds Copy Message ID and Copy Channel ID to the message menu | Chat, Utility | clipboard |
@@ -95,8 +96,10 @@ have no counterpart. A plugin works through what the loader hooks:
 - outside Discord: desktop notifications (`ui.toast`), sounds (`ui.playSound`), the clipboard (`ui.copy`), links
   (`ui.open`), the window title (`ui.setTitle`) and pets (`ui.pet`) on Windows, F-keys held back (`ui.blockKey`), HTTPS requests (`net.fetch`,
   `net.fetchSync`) and the plugin's own buttons in its settings (`actions`)
-- the message context menu (`ui.messageMenu`), on Windows and Linux builds where Endcord's native menu hook is found;
-  elsewhere it returns a disposer that does nothing
+- the message context menu (`ui.contextMenu("message", { label, channels? }, handler)`) on builds with the native menu
+  hook. An optional list of channel IDs scopes the item; an unavailable surface returns `null`. The old
+  `ui.messageMenu(label, handler)` still works. Other native menu surfaces aren't hooked yet.
+- read-only observed metadata (`ctx.state`) for guilds, channels, public users, relationships, presence and voice.
 
 What changes, plugin by plugin, is where Endcord draws into Discord's views: a menu entry, a button, a tooltip, a box
 under a message. On Phoenix that becomes a setting, a settings button, a notification, or a small `-#` line in the
@@ -112,6 +115,7 @@ Besides `name`, `description`, `authors` and `permissions`, a plugin may declare
 - `conflicts: ["other-id"]`: plugins that change the same thing in a way that doesn't combine. Turning this one on
   turns those off, and the Plugins page says so.
 - `warning: "..."`: shown on its card and page when it can surprise someone.
+- `networkHosts: ["api.example.com"]`: exact external HTTPS hosts to review with the `net` permission.
 
 At runtime `ctx.platform` is `windows`, `linux`, `macos`, `android` or `ios`, `ctx.endcordVersion` is the running
 Endcord's version, and `ctx.language` is the language Endcord's pages are in (`en` for now).
@@ -124,9 +128,10 @@ didn't declare throws an error naming the permission, and its settings on the Pl
 | Permission | Shown as | Covers |
 |---|---|---|
 | `gateway` | Can read and change gateway events | `gateway.on`, `gateway.intercept`, `gateway.onSend` |
+| `state` | Can read observed Discord metadata | `state.get`, `state.list`, `state.info` |
 | `requests` | Can inspect and modify the listed hooked Discord requests | `http.onRequest`, `http.onResponse` |
 | `discord-api` | Can access the Endcord profiles channel with explicit consent | `discord.request` (built-in Custom Profile only) |
-| `net` | Can use the approved destinations for this built-in | `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound) |
+| `net` | Can use its reviewed HTTPS hosts | `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound) |
 | `users` | Can change how users and profiles look | `ui.overrideUser`, `ui.image` |
 | `clipboard` | Can put text on your clipboard | `ui.copy` |
 | `open` | Can open links in your browser | `ui.open` |
@@ -135,6 +140,46 @@ The rest needs none: settings, storage, the log, toasts, timers, commands, pets 
 (`ui.messageMenu`, where the native menu is available), the window title on Windows, held-back F-keys, `discord.me` and
 `discord.currentChannel`. A command's text needs none, since you typed the command. Rewriting a
 message you send goes through `http.onRequest`, so it is `requests`.
+
+## Client state
+
+The `state` permission gives a best-effort snapshot of metadata the gateway has delivered since the current READY.
+It is not a query into Discord's SQLite cache or message history and does not infer a selected channel. Records are
+copies: changing them in JS does not change Discord. For example:
+
+```js
+const channel = ctx.state.get("channel", channelId);
+if (channel?.guild_id) {
+    const guild = ctx.state.get("guild", channel.guild_id);
+    const page = ctx.state.list("channel", { guildId: channel.guild_id, limit: 50 });
+}
+```
+
+List results contain `entries` and `next`; pass `next` as `after` for the next page. `info()` reports observed counts
+and truncated tables. Presence and voice keys are `guildId:userId` (`@me:userId` without a guild). A new READY resets
+state; RESUMED does not. Missing records can mean the client has not observed them yet.
+
+## External network hosts
+
+A third-party plugin can declare `permissions: ["net"]` and `networkHosts: ["api.example.com"]`. Review the source hash
+first, then the permission and host list. Changing source or declarations invalidates the grant. Host names must be
+exact lowercase DNS names, without wildcards, URLs or IP literals. The client refuses private addresses, redirects and
+credential-bearing headers. The authenticated Discord endpoint and native media limits do not change.
+
+## Settings pages
+
+Give settings a `page: "advanced"` and optional `section: "Group"` to put them on that plugin's own settings tab.
+A button with `opens: "advanced"` opens a declared page; otherwise the Plugins page supplies navigation. Tabs keep
+uncommitted drafts until Save. `saves: true` saves before the plugin's action runs. `multiline` supports 20 lines and
+2000 characters (Shift+Enter adds a line); `password` masks the field but is not a credential vault.
+
+## Image bytes
+
+`ctx.media.decodePng(bytes)` produces `{ width, height, rgba }`; `encodePng(image)` returns a `Uint8Array`. It accepts
+static PNG only, up to 512 × 512 pixels and 2 MiB of PNG data. The bridge limits codec calls per plugin. These functions
+handle bytes already owned by the plugin and do not read files, open URLs or draw native widgets.
+
+For typed plugins see [PLUGIN-SDK.md](PLUGIN-SDK.md).
 
 ## Changes from Endcord's versions
 
@@ -202,7 +247,7 @@ Phoenix and the Electron build.
 - GlobalBadges shows badges in profiles. There is no "see all" window. Icons from unapproved HTTPS hosts are not loaded.
 - HopOn, MessageNotifier, AntiSnitch, Moyai and PingNotifications treat the channel you last typed in as the channel
   you're in. Moyai has no "even when unfocused" switch, since plugins can't tell whether Discord's window has focus.
-- Copy IDs appears in the message menu on Windows and Linux, where Message Logger's own two commands also sit.
+- Copy IDs and Channel Details appear in the message menu on builds with the native menu hook. Channel Details uses only observed state.
 - Client-Side Block keeps the server filters, hides messages and typing from the users you list, and removes replies to
   hidden messages. Endcord also hides blocked Discord users, voice channels with hidden users and role headers, which
   Phoenix doesn't expose yet. It doesn't hide reactions or voice states.

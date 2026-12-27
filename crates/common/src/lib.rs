@@ -398,6 +398,7 @@ pub struct Config {
     pub plugin_approvals: BTreeMap<String, String>,
     /// User-confirmed capabilities for the exact approved third-party source.
     pub plugin_permission_approvals: BTreeMap<String, Vec<String>>,
+    pub plugin_network_approvals: BTreeMap<String, Vec<String>>,
     /// Block Discord's native `/science`, `/metrics`, `/track`, and crash-report telemetry requests
     pub block_telemetry: bool,
     /// Strip tracking parameters (`utm_*`, `fbclid`, `si`, etc.) from links opened in the browser
@@ -423,6 +424,7 @@ impl Default for Config {
             plugin_links: BTreeMap::new(),
             plugin_approvals: BTreeMap::new(),
             plugin_permission_approvals: BTreeMap::new(),
+            plugin_network_approvals: BTreeMap::new(),
             block_telemetry: true,
             clean_links: true,
             offline_mode: false,
@@ -529,6 +531,14 @@ impl Config {
                 .plugin_permission_approvals
                 .get(plugin)
                 .is_some_and(|approved| approved.len() == permissions.len() && permissions.iter().all(|permission| approved.contains(permission)))
+    }
+
+    pub fn network_hosts_approved(&self, plugin: &str, hosts: &[String]) -> bool {
+        tab::valid_network_hosts(hosts)
+            && self
+                .plugin_network_approvals
+                .get(plugin)
+                .map_or(hosts.is_empty(), |approved| approved.len() == hosts.len() && hosts.iter().all(|host| approved.contains(host)))
     }
 
     /// Writes a config with every built-in off when none exists. Returns whether it wrote one.
@@ -679,7 +689,7 @@ macro_rules! builtin {
     };
 }
 
-/// The plugins every install has. A user plugin with the same id replaces one.
+/// The plugins every install has. A user plugin cannot replace a built-in ID.
 #[rustfmt::skip]
 pub const BUILTIN: &[Builtin] = builtin![
     "anonymise-file-names",
@@ -691,6 +701,7 @@ pub const BUILTIN: &[Builtin] = builtin![
     "bold-text",
     "bypass-status",
     "calculator",
+    "channel-details",
     "clap-text",
     "clear-urls",
     "client-side-block",

@@ -186,6 +186,7 @@ fn every_builtin_declares_the_permissions_it_uses() {
     let calls = |permission: Permission| -> &[&str] {
         match permission {
             Permission::Gateway => &["ctx.gateway.on(", "ctx.gateway.intercept(", "ctx.gateway.onSend("],
+            Permission::State => &["ctx.state.get(", "ctx.state.list(", "ctx.state.info("],
             Permission::Requests => &["ctx.http.onRequest(", "ctx.http.onResponse("],
             Permission::DiscordApi => &["ctx.discord.request("],
             Permission::Net => &["ctx.net.fetch(", "ctx.net.fetchSync(", "ctx.ui.playSound("],
@@ -248,6 +249,8 @@ fn every_builtins_options_show_in_its_settings() {
                 actions: info.actions,
                 restart: info.restart_needed,
                 permissions: info.permissions.iter().map(|permission| permission.name().to_owned()).collect(),
+                network_hosts: info.network_hosts,
+                source_hash: None,
                 conflicts: info.conflicts,
                 warning: info.warning,
             },

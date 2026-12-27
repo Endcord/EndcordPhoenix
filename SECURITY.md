@@ -16,7 +16,8 @@ Endcord runs inside Discord and can see what Discord sends and what you type bef
   `ctx.discord.me()` returns public display fields only. Free-form message content may still contain private information.
 - Plugins have separate QuickJS runtimes, declared permissions, time and memory limits and bounded storage. Third-party
   source is approved by exact SHA-256 before evaluation, and its declared permissions are approved separately before start. It cannot replace a built-in ID; changed bytes revoke prior approvals.
-- The network client restricts destinations, headers and redirects. On Linux the authorization secret does not go in
+- The network client restricts destinations, headers and redirects. Third-party exact host grants are tied to the source
+  hash, reviewed permissions and the live activation; revoking a grant invalidates pending requests. On Linux the authorization secret does not go in
   a temporary curl configuration file or command-line argument. Offline mode prevents new Endcord requests.
 - Data files use owner-only permissions on Unix; this is not encryption at rest. Logs and diagnostics omit plugin text.
 - Updates are checked against signed `SHA256SUMS` and binary headers. The release signing keys are not in the repository;

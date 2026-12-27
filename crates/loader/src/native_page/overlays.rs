@@ -234,7 +234,14 @@ pub(super) fn estimated_height(popup: &Popup) -> f32 {
             Item::Dropdown { dropdown, .. } => {
                 48.0 + if dropdown.open { 8.0 + 34.0 * (dropdown.options.len() + 2 * usize::from(dropdown.search.is_some())) as f32 } else { 0.0 }
             }
-            Item::Text { text, .. } => 64.0 + 22.0 * (text.chars().count() / 50) as f32,
+            Item::Text { text, multiline, .. } => {
+                let lines = if *multiline {
+                    text.split('\n').map(|line| line.chars().count().div_ceil(50).max(1)).sum::<usize>()
+                } else {
+                    (text.chars().count() / 50).max(1)
+                };
+                64.0 + 22.0 * lines.saturating_sub(1) as f32
+            }
             Item::Note(text) => 20.0 * (1 + text.chars().count() / 60) as f32,
         }
     };

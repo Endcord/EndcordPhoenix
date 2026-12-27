@@ -70,6 +70,7 @@ static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 static VIEW: Mutex<View> = Mutex::new(View {
     filter: page::Filter::All,
     settings: None,
+    plugin_page: None,
     query: String::new(),
     searching: false,
     dropdown: None,

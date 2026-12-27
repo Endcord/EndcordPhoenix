@@ -665,6 +665,19 @@ fn your_own_share_deleted_is_no_longer_counted_as_shared() {
 }
 
 #[test]
+fn channel_details_uses_observed_state_without_requesting_data() {
+    let (mut engine, host) = with(&["channel-details"]);
+    let _ = event(&mut engine, "READY", json!({"guilds": [{"id":"200", "name":"Server", "channels":[{"id":"7", "name":"general", "type":0}]}]}));
+    let key = host.menu_items()[0].1.clone();
+    engine.action_data("channel-details", &key, r#"{"id":"42","channelId":"7"}"#);
+    assert_eq!(host.toasts().last().unwrap().1, "general\nText\nServer\nID: 7");
+    engine.action_data("channel-details", &key, r#"{"id":"42","channelId":"8"}"#);
+    assert_eq!(host.toasts().last().unwrap().1, "Channel details haven't been observed yet.");
+    assert!(host.api_calls().is_empty());
+    no_errors(&host);
+}
+
+#[test]
 fn copy_ids_adds_message_menu_rows_and_copies_them() {
     let (mut engine, host) = with(&["copy-ids"]);
     let items = host.menu_items();

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Persistent, Runtime, Value};
+use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Persistent, Runtime, TypedArray, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::host::{ApiRequest, Area, Host, Level};
@@ -98,6 +98,8 @@ pub struct PluginInfo {
     /// What it declared it reaches; the rest of the API throws for it
     #[serde(default)]
     pub permissions: Vec<Permission>,
+    #[serde(default, rename = "networkHosts")]
+    pub network_hosts: Vec<String>,
     /// The oldest Endcord it runs on
     #[serde(default, rename = "minEndcord")]
     pub min_endcord: Option<String>,
@@ -136,6 +138,9 @@ fn version_triple(text: &str) -> Option<(u64, u64, u64)> {
 impl PluginInfo {
     /// Why this Endcord can't run it, if it can't
     pub fn unsupported(&self) -> Option<String> {
+        if !endcord_common::tab::valid_network_hosts(&self.network_hosts) || (!self.network_hosts.is_empty() && !self.permissions.contains(&Permission::Net)) {
+            return Some("networkHosts needs exact HTTPS host names and the net permission".into());
+        }
         if let Some(wanted) = &self.min_endcord
             && version_triple(wanted) > version_triple(ENDCORD_VERSION)
         {
@@ -207,7 +212,7 @@ pub struct Wants {
 
 impl Wants {
     pub fn event(&self, name: &str) -> bool {
-        self.events.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(name)
+        crate::state::observes(name) || self.events.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(name)
     }
 
     /// Whether some plugin intercepts `name`. An event that is only listened to can't change, so nobody waits for it.
@@ -277,6 +282,7 @@ struct Vm {
     deadline: Rc<Cell<Option<Instant>>>,
     /// Remaining `net.fetchSync` calls allowed in the current `timed()` turn
     fetch_sync_left: Rc<Cell<u32>>,
+    media_budget: Rc<RefCell<crate::media::Budget>>,
     /// `null` errors caught by the prelude, checked against memory usage once the call returns
     null_errors: Rc<RefCell<Vec<String>>>,
     /// Since when its jobs have filled every turn
@@ -293,22 +299,39 @@ const MAX_FETCH_SYNC_EXTEND: Duration = Duration::from_secs(10);
 impl Vm {
     fn new(
         options: &Options,
-        setup: impl for<'js> FnOnce(&Ctx<'js>, &Rc<Cell<Option<Instant>>>, &Rc<Cell<u32>>, &Rc<RefCell<Vec<String>>>) -> Result<Object<'js>, Error>,
+        setup: impl for<'js> FnOnce(
+            &Ctx<'js>,
+            &Rc<Cell<Option<Instant>>>,
+            &Rc<Cell<u32>>,
+            &Rc<RefCell<crate::media::Budget>>,
+            &Rc<RefCell<Vec<String>>>,
+        ) -> Result<Object<'js>, Error>,
     ) -> Result<Self, Error> {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(options.memory_limit);
         runtime.set_max_stack_size(512 << 10);
         let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
         let fetch_sync_left: Rc<Cell<u32>> = Rc::new(Cell::new(MAX_FETCH_SYNC_PER_TURN));
+        let media_budget: Rc<RefCell<crate::media::Budget>> = Rc::default();
         let null_errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let watch = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || watch.get().is_some_and(|at| Instant::now() > at))));
         let context = Context::full(&runtime)?;
         let engine = context.with(|ctx| {
-            let obj = setup(&ctx, &deadline, &fetch_sync_left, &null_errors)?;
+            let obj = setup(&ctx, &deadline, &fetch_sync_left, &media_budget, &null_errors)?;
             Ok::<_, Error>(Persistent::save(&ctx, obj))
         })?;
-        Ok(Self { engine, runtime, context, deadline, fetch_sync_left, null_errors, busy_since: Cell::new(None), busy: Cell::new(Duration::ZERO) })
+        Ok(Self {
+            engine,
+            runtime,
+            context,
+            deadline,
+            fetch_sync_left,
+            media_budget,
+            null_errors,
+            busy_since: Cell::new(None),
+            busy: Cell::new(Duration::ZERO),
+        })
     }
 
     fn at_memory_limit(&self, limit: usize) -> bool {
@@ -385,11 +408,13 @@ pub struct Engine {
     plugins: Vec<Plugin>,
     wants: Arc<Wants>,
     timers: Rc<RefCell<Vec<Timer>>>,
+    state: Rc<RefCell<crate::state::State>>,
+    menu_sequence: Rc<Cell<u64>>,
 }
 
 impl Engine {
     pub fn new(host: Arc<dyn Host>, options: Options) -> Result<Self, Error> {
-        Ok(Self { host, options, plugins: Vec::new(), wants: Arc::default(), timers: Rc::default() })
+        Ok(Self { host, options, plugins: Vec::new(), wants: Arc::default(), timers: Rc::default(), state: Rc::default(), menu_sequence: Rc::default() })
     }
 
     /// Whether a running plugin has promise jobs left over from a call that ran out of time
@@ -563,8 +588,8 @@ impl Engine {
         during: &str,
         live: bool,
     ) -> Result<(Vm, String), Error> {
-        let vm = Vm::new(&self.options, |ctx, deadline, fetch_sync_left, null_errors| {
-            self.bridge(ctx, id, subscriptions, granted, deadline, fetch_sync_left, null_errors, live)?;
+        let vm = Vm::new(&self.options, |ctx, deadline, fetch_sync_left, media_budget, null_errors| {
+            self.bridge(ctx, id, subscriptions, granted, deadline, fetch_sync_left, media_budget, null_errors, live)?;
             ctx.eval::<(), _>(WEB).catch(ctx).map_err(|error| Error::Engine(format!("web: {error}")))?;
             ctx.eval::<Object, _>(PRELUDE).catch(ctx).map_err(|error| Error::Engine(format!("prelude: {error}")))
         })?;
@@ -588,7 +613,11 @@ impl Engine {
         if plugin.running() {
             return Ok(());
         }
-        let (vm, _) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start", true)?;
+        let (vm, meta) = self.instantiate(id, &plugin.source, &plugin.subscriptions, &plugin.info.permissions, "start", true)?;
+        let declared: PluginInfo = serde_json::from_str(&meta).map_err(|error| Error::Engine(format!("{id}'s definition: {error}")))?;
+        if declared.network_hosts != plugin.info.network_hosts {
+            return Err(Error::Plugin { plugin: id.into(), message: "networkHosts changed since permission review".into() });
+        }
         let started = self.timed(id, &vm, self.options.start_budget, |vm| invoke(vm, |_, engine| engine.get::<_, Function>("start")?.call::<_, ()>((id,))));
         self.plugins[index].vm = Some(vm);
         if let Err(message) = started {
@@ -644,6 +673,7 @@ impl Engine {
     /// and the new event's listeners see it.
     pub fn gateway(&mut self, event: &str, payload: &str) -> Outcome {
         let Some(clean) = crate::privacy::event_json(event, payload) else { return Outcome::Pass };
+        self.state.borrow_mut().observe(event, &clean);
         let mut changed: Option<String> = None;
         let budget = self.budget_for(event);
         // Session initialization is always delivered to Discord unchanged. Plugins can still observe it.
@@ -815,6 +845,7 @@ impl Engine {
         let deadline = started + budget;
         vm.deadline.set(Some(deadline));
         vm.fetch_sync_left.set(MAX_FETCH_SYNC_PER_TURN);
+        vm.media_budget.borrow_mut().begin_turn();
         let out = f(vm);
         while vm.runtime.is_job_pending() && Instant::now() <= deadline {
             // A job started in time gets at least the hook budget. Cut short, it would reject its promise without a word.
@@ -857,11 +888,58 @@ impl Engine {
         granted: &[Permission],
         deadline: &Rc<Cell<Option<Instant>>>,
         fetch_sync_left: &Rc<Cell<u32>>,
+        media_budget: &Rc<RefCell<crate::media::Budget>>,
         null_errors: &Rc<RefCell<Vec<String>>>,
         live: bool,
     ) -> Result<(), Error> {
         let native = Object::new(ctx.clone())?;
         let granted: Rc<[Permission]> = granted.into();
+
+        let (budget, image_deadline) = (media_budget.clone(), deadline.clone());
+        native.set(
+            "pngDecode",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, input: TypedArray<'js, u8>| -> rquickjs::Result<Object<'js>> {
+                if !live {
+                    return Err(Exception::throw_message(&ctx, "media only works while a plugin runs"));
+                }
+                budget.borrow_mut().claim(image_deadline.get()).map_err(|error| Exception::throw_message(&ctx, error))?;
+                // SAFETY: the codec runs entirely in Rust and no JS executes while this borrowed view exists.
+                let decoded = unsafe { input.as_bytes() }
+                    .ok_or("detached PNG input")
+                    .and_then(crate::media::decode)
+                    .map_err(|error| Exception::throw_message(&ctx, error))?;
+                if image_deadline.get().is_none_or(|deadline| Instant::now() > deadline) {
+                    return Err(Exception::throw_message(&ctx, "image work exceeded its execution budget"));
+                }
+                let result = Object::new(ctx.clone())?;
+                result.set("width", decoded.width)?;
+                result.set("height", decoded.height)?;
+                result.set("rgba", TypedArray::new_copy(ctx.clone(), decoded.rgba)?)?;
+                Ok(result)
+            })?,
+        )?;
+        let (budget, image_deadline) = (media_budget.clone(), deadline.clone());
+        native.set(
+            "pngEncode",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, width: f64, height: f64, input: TypedArray<'js, u8>| -> rquickjs::Result<TypedArray<'js, u8>> {
+                if !live {
+                    return Err(Exception::throw_message(&ctx, "media only works while a plugin runs"));
+                }
+                budget.borrow_mut().claim(image_deadline.get()).map_err(|error| Exception::throw_message(&ctx, error))?;
+                if [width, height].iter().any(|n| !(1.0..=512.0).contains(n) || n.fract() != 0.0) {
+                    return Err(Exception::throw_range(&ctx, "PNG dimensions must be integers from 1 to 512"));
+                }
+                // SAFETY: the codec runs entirely in Rust and no JS executes while this borrowed view exists.
+                let encoded = unsafe { input.as_bytes() }
+                    .ok_or("detached RGBA input")
+                    .and_then(|bytes| crate::media::encode(width as u32, height as u32, bytes))
+                    .map_err(|error| Exception::throw_message(&ctx, error))?;
+                if image_deadline.get().is_none_or(|deadline| Instant::now() > deadline) {
+                    return Err(Exception::throw_message(&ctx, "image work exceeded its execution budget"));
+                }
+                TypedArray::new_copy(ctx, encoded)
+            })?,
+        )?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set("log", Function::new(ctx.clone(), move |level: String, message: String| host.log(&plugin, Level::parse(&level), &message))?)?;
@@ -897,6 +975,30 @@ impl Engine {
 
         let host = self.host.clone();
         native.set("me", Function::new(ctx.clone(), move || host.me().and_then(|json| crate::privacy::public_user(&json)))?)?;
+        let (state, allowed) = (self.state.clone(), granted.clone());
+        native.set(
+            "stateGet",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, kind: String, key: String| -> rquickjs::Result<Option<String>> {
+                check(&ctx, &allowed, Permission::State, "state.get")?;
+                state.borrow().get(&kind, &key).map_err(|error| Exception::throw_type(&ctx, error))
+            })?,
+        )?;
+        let (state, allowed) = (self.state.clone(), granted.clone());
+        native.set(
+            "stateList",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, kind: String, options: String| -> rquickjs::Result<String> {
+                check(&ctx, &allowed, Permission::State, "state.list")?;
+                state.borrow().list(&kind, &options).map_err(|error| Exception::throw_type(&ctx, error))
+            })?,
+        )?;
+        let (state, allowed) = (self.state.clone(), granted.clone());
+        native.set(
+            "stateInfo",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<String> {
+                check(&ctx, &allowed, Permission::State, "state.info")?;
+                Ok(state.borrow().info())
+            })?,
+        )?;
         native.set("platform", Function::new(ctx.clone(), platform)?)?;
         native.set("version", Function::new(ctx.clone(), || ENDCORD_VERSION)?)?;
         let host = self.host.clone();
@@ -1071,7 +1173,24 @@ impl Engine {
         native.set("blockKey", Function::new(ctx.clone(), move |key: String, on: bool| if live { host.block_key(&plugin, &key, on) } else { false })?)?;
 
         let (host, plugin) = (self.host.clone(), id.to_owned());
-        native.set("menuItem", Function::new(ctx.clone(), move |key: String, label: String| live && host.message_menu_item(&plugin, &key, &label))?)?;
+        let menu_sequence = self.menu_sequence.clone();
+        native.set(
+            "menuItem",
+            Function::new(ctx.clone(), move |label: String, channel_json: String| -> Option<String> {
+                if !live {
+                    return None;
+                }
+                let channels: Vec<String> = serde_json::from_str(&channel_json).ok()?;
+                if channels.len() > 128 {
+                    return None;
+                }
+                let channels: Vec<u64> = channels.iter().map(|id| id.parse::<u64>().ok().filter(|&n| n != 0)).collect::<Option<_>>()?;
+                let sequence = menu_sequence.get();
+                menu_sequence.set(sequence.checked_add(1)?);
+                let key = format!("menu:{sequence:x}");
+                host.message_menu_item(&plugin, &key, &label, &channels).then_some(key)
+            })?,
+        )?;
         let (host, plugin) = (self.host.clone(), id.to_owned());
         native.set(
             "unmenuItem",

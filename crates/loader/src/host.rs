@@ -190,14 +190,14 @@ impl Host for PhoenixHost {
     fn fetch(&self, plugin: &str, request: u32, json: &str) {
         let id = plugin.to_owned();
         match serde_json::from_str::<crate::net::Request>(json) {
-            Ok(parsed) => crate::net::fetch(plugin, parsed, move |answer| crate::running::fetched(id, request, answer)),
+            Ok(parsed) => crate::net::fetch(&self.paths, plugin, parsed, move |answer| crate::running::fetched(id, request, answer)),
             Err(error) => crate::running::fetched(id, request, crate::net::Answer::Failed(error.to_string())),
         }
     }
 
     fn fetch_now(&self, plugin: &str, json: &str) -> String {
         let answer = match serde_json::from_str::<crate::net::Request>(json) {
-            Ok(parsed) => crate::net::fetch_now(plugin, parsed, std::time::Duration::from_millis(2500)),
+            Ok(parsed) => crate::net::fetch_now(&self.paths, plugin, parsed, std::time::Duration::from_millis(2500)),
             Err(error) => crate::net::Answer::Failed(error.to_string()),
         };
         match answer {
@@ -262,8 +262,8 @@ impl Host for PhoenixHost {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn message_menu_item(&self, plugin: &str, key: &str, label: &str) -> bool {
-        crate::message_history::menu_item_add(plugin, key, label)
+    fn message_menu_item(&self, plugin: &str, key: &str, label: &str, channels: &[u64]) -> bool {
+        crate::message_history::menu_item_add(plugin, key, label, channels)
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -272,8 +272,8 @@ impl Host for PhoenixHost {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
-    fn message_menu_item(&self, plugin: &str, key: &str, label: &str) -> bool {
-        crate::message_history_win::menu_item_add(plugin, key, label)
+    fn message_menu_item(&self, plugin: &str, key: &str, label: &str, channels: &[u64]) -> bool {
+        crate::message_history_win::menu_item_add(plugin, key, label, channels)
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]

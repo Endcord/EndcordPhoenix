@@ -13,6 +13,9 @@ pub mod log;
 pub mod native_map;
 mod net;
 pub mod overrides;
+#[cfg(any(windows, unix))]
+#[cfg_attr(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
+mod plugin_menu;
 pub mod plugins;
 mod running;
 pub mod scan;

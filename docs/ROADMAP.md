@@ -6,7 +6,7 @@ Endcord Phoenix is not a port of Endcord, and the client forces that. Phoenix ha
 Endcord's 482 plugins, 267 (55%) rewrite Discord's JavaScript and 173 (36%) more look its internals up through webpack,
 so neither group has anything to attach to. 26 (5%) need only behaviour (gateway events, request rewriting, commands)
 and run on the engine as it stands. Everything else is re-implemented natively, feature by feature, or stays in
-[Endcord](https://endcord.com) on the web client, which keeps working as long as that client is JavaScript. The 71
+[Endcord](https://endcord.com) on the web client, which keeps working as long as that client is JavaScript. The 72
 built-ins are listed in [PLUGINS.md](PLUGINS.md).
 
 ## What the client is
@@ -82,10 +82,9 @@ when a new build breaks it.
 
 ## Phase 3: the request API (partly done)
 
-The request API is in: `http.onRequest`, `http.onResponse` and `ctx.discord.request` (`crates/runtime`). On Windows and
-Linux, `ctx.discord.request` is answered asynchronously by the host: the loader finds the signed-in session token in
-Discord's memory, signs the HTTPS request outside JavaScript and returns status and JSON to the plugin. CustomProfile
-uses it to read #profiles' history. Some requests are hooked on the live client, each at a function found by its shape
+The request API is in: `http.onRequest`, `http.onResponse` and `ctx.discord.request` (`crates/runtime`). Direct Discord
+requests are limited to the built-in Custom Profile's approved #profiles operations; they require explicit consent.
+Third-party `net.fetch` uses separately reviewed exact external hosts, never the Discord session. Some requests are hooked on the live client, each at a function found by its shape
 and cached per build ([ARCHITECTURE.md](ARCHITECTURE.md#requests) lists them):
 
 - Typing. Phoenix's `typing` command calls one function in `client/src\ops\typing.rs`. The loader asks the plugins
@@ -116,14 +115,16 @@ Planned from reading the build, then checked in a live Discord. The sidebar and 
   with their code unchanged. Otherwise a click opens Endcord's folder.
 - Done: `endcord-launch` checks GitHub releases before it starts Discord and installs a newer one. Pushing a tag
   publishes a release.
-- Dropped on 2026-12-08: themes, Backup & Restore and Diagnostics. Painting Discord's theme file didn't hold up in a
-  live Discord, and the other two pages had nothing a Phoenix user needed.
+- The old file-based theme approach was retired on 2026-12-08. A native palette library still needs measured GPUI
+  integration, not QuickCSS pretending to affect Rust widgets. Portable preferences now have local export/preview/import
+  in the launcher with a safe format and undo file. Diagnostics stay in the Endcord page.
 - Done: the page builders are found by the shape of their code (`shape.rs`, `native_map.rs`), so the pages follow new
   builds instead of being refused.
 
-Reading the UI can go through AccessKit's tree. Drawing in it means hooking GPUI's element tree, which is the most
-version-fragile thing in this document, so pick a handful of features worth that cost rather than chasing the plugin
-list.
+Reading the UI can go through AccessKit's tree. Drawing in it means hooking GPUI's element tree. New plugin surfaces
+should share registrations and verified builders, with independent capability checks per native hook. Settings already
+support plugin-owned tabs, drafts and scoped actions, plus multiline/password inputs. The message context menu supports
+channel filters; other surfaces still need measured builders.
 
 ## Phase 6: hold up when things go wrong (done)
 
@@ -142,12 +143,18 @@ list.
   built, tested or released. `docs/PLATFORMS.md` says what would be needed later.
 - Windows on ARM, 32-bit and big-endian images aren't supported.
 
-## Later
+## Next platform work
 
-- More of Endcord's native Windows views. Windows and Linux share the settings pages, message hooks, native message
-  context menu, native deleted-message colour, installer and launcher.
-- More of Endcord's plugins, where they are worth re-implementing.
-- `http.onRequest` and `http.onResponse` for more Discord request sites, where the client can be hooked safely.
+- Find and measure the native user/channel/server context menus, chat buttons and profile sections. Reuse the registration
+  model instead of cloning platform code. Keep unavailable surfaces explicit.
+- Extend the observed state layer with selected channel, focus, draft and reply target only when there are reliable native
+  witnesses. Message history and edits require their own measured entry points; do not treat last typing as selection.
+- Native palette overrides and theme library: expose stable color tokens before allowing theme packs. Keep signed updates,
+  rollback and compatibility checks intact. No arbitrary memory patches from third-party plugins.
+- The TypeScript SDK and bounded in-memory PNG codec are available. Add more media primitives only with the same limits, then add plugins that use them. Local preference
+  export already works; cloud sync and other clients' import formats are separate work.
+- Stable/PTB/Canary Windows/Linux x64 package pin checks guard native features. macOS/ARM64 need their own tested loader,
+  not just a successful compile.
 
 ## Not doing
 

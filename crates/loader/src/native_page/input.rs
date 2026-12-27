@@ -47,7 +47,7 @@ pub(super) fn drain_pending_paste() {
     if let Some(text) = text
         && SEARCHING.load(Ordering::Relaxed)
     {
-        type_text(text.lines().next().unwrap_or_default());
+        type_text(&text, true);
     }
 }
 
@@ -215,6 +215,7 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
                     }
                     match key.as_str() {
                         "escape" => type_key(Key::Cancel),
+                        "enter" if shift && !control => type_key(Key::LineBreak),
                         "enter" | "tab" => type_key(Key::Done),
                         "backspace" if control => type_key(Key::DeleteWord),
                         "backspace" => type_key(Key::Backspace),
@@ -225,7 +226,7 @@ unsafe fn linux_handle_input(window: *mut u8, input: *mut u8, orig: usize) {
                             if let Some(text) = unsafe { read_gpui_string(base + 0x20) } {
                                 let clean: String = text.chars().filter(|c| !c.is_control()).collect();
                                 if !clean.is_empty() {
-                                    type_text(&clean);
+                                    type_text(&clean, false);
                                 }
                             }
                         }
@@ -430,6 +431,7 @@ fn take_message(message: &mut MSG) {
             let control = held(VK_CONTROL);
             let typed = match key {
                 VK_ESCAPE => Some(Key::Cancel),
+                VK_RETURN if held(VK_SHIFT) && !control => Some(Key::LineBreak),
                 VK_RETURN | VK_TAB => Some(Key::Done),
                 VK_BACK if control => Some(Key::DeleteWord),
                 VK_BACK => Some(Key::Backspace),
@@ -476,12 +478,12 @@ fn take_message(message: &mut MSG) {
     }
 }
 
-/// Ctrl+V: the clipboard's text, up to its first line, goes into the search box.
+/// Ctrl+V: multiline fields take all lines; ordinary fields and searches take the first.
 /// On Linux, reading the clipboard runs off the UI thread so Discord's own clipboard selection never deadlocks.
 #[cfg(windows)]
 pub(super) fn paste() {
     let text = clipboard_text();
-    type_text(text.lines().next().unwrap_or_default());
+    type_text(&text, true);
 }
 
 #[cfg(target_os = "linux")]
@@ -564,14 +566,19 @@ pub(super) fn clipboard_text() -> String {
 
 /// Several characters at once (a paste): typed in one go, drawn once
 #[cfg(any(windows, target_os = "linux"))]
-fn type_text(text: &str) {
+fn type_text(text: &str, pasted: bool) {
     let Some(paths) = PATHS.get() else { return };
     let changed = {
         let Some(mut view) = take(&VIEW) else { return };
-        let mut changed = false;
-        for c in text.chars() {
-            changed |= page::type_key(paths, &mut view, Key::Char(c));
-        }
+        let changed = if pasted {
+            page::paste_text(paths, &mut view, text)
+        } else {
+            let mut changed = false;
+            for c in text.chars() {
+                changed |= page::type_key(paths, &mut view, Key::Char(c));
+            }
+            changed
+        };
         SEARCHING.store(view.takes_keys(), Ordering::Relaxed);
         changed
     };

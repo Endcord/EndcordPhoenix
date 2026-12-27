@@ -11,6 +11,7 @@ use endcord_sigscan::Image;
 
 use crate::guard::{self, Feature};
 use crate::log::Log;
+use crate::plugin_menu::{self, Item as PluginMenuItem, MAX_KEY, MAX_PLUGIN};
 use crate::shape;
 
 const NAME: &str = "message_logger.menu";
@@ -310,50 +311,12 @@ struct Actions {
 const MAX_ROWS: usize = 5000;
 static ROWS: Mutex<Option<HashMap<Target, Actions>>> = Mutex::new(None);
 
-const MAX_PLUGIN_ITEMS: usize = 32;
-const MAX_LABEL: usize = 80;
-const MAX_PLUGIN: usize = 64;
-const MAX_KEY: usize = 24;
-
-#[derive(Clone)]
-struct PluginMenuItem {
-    plugin: String,
-    key: String,
-    label: String,
-}
-
-static PLUGIN_ITEMS: Mutex<Vec<PluginMenuItem>> = Mutex::new(Vec::new());
-
-/// Adds an item for a running plugin when the native menu hook is in place. Returns false elsewhere.
-pub(crate) fn menu_item_add(plugin: &str, key: &str, label: &str) -> bool {
-    if MENU.get().is_none() {
-        return false;
-    }
-    remember_item(plugin, key, label)
-}
-
-fn remember_item(plugin: &str, key: &str, label: &str) -> bool {
-    let label = label.trim();
-    if label.is_empty() || label.len() > MAX_LABEL || plugin.is_empty() || plugin.len() > MAX_PLUGIN || key.is_empty() || key.len() > MAX_KEY {
-        return false;
-    }
-    let Ok(mut items) = PLUGIN_ITEMS.lock() else { return false };
-    if !items.iter().any(|item| item.plugin == plugin && item.key == key) && items.len() >= MAX_PLUGIN_ITEMS {
-        return false;
-    }
-    items.retain(|item| !(item.plugin == plugin && item.key == key));
-    items.push(PluginMenuItem { plugin: plugin.to_owned(), key: key.to_owned(), label: label.to_owned() });
-    true
+pub(crate) fn menu_item_add(plugin: &str, key: &str, label: &str, channels: &[u64]) -> bool {
+    MENU.get().is_some() && plugin_menu::add(plugin, key, label, channels)
 }
 
 pub(crate) fn menu_item_remove(plugin: &str, key: &str) {
-    if let Ok(mut items) = PLUGIN_ITEMS.lock() {
-        items.retain(|item| !(item.plugin == plugin && item.key == key));
-    }
-}
-
-fn plugin_items() -> Vec<PluginMenuItem> {
-    PLUGIN_ITEMS.lock().map(|items| items.clone()).unwrap_or_default()
+    plugin_menu::remove(plugin, key);
 }
 
 pub(crate) fn publish(id: &str, channel: &str, gone: bool, edited: bool) {
@@ -417,7 +380,7 @@ unsafe extern "C-unwind" fn build_menu(
                 }
             }
         }
-        let items = plugin_items();
+        let items = plugin_menu::visible(target.channel);
         if !items.is_empty() {
             // SAFETY: same menu builder, same UI thread; labels and captures are copied into Discord's allocations.
             unsafe {
@@ -492,14 +455,17 @@ unsafe extern "C" fn plugin_click(value: *const u8, _event: usize, _window: usiz
     let value = unsafe { &*value.cast::<PluginValue>() };
     let plugin = std::str::from_utf8(&value.plugin[..usize::from(value.plugin_len)]).unwrap_or("").to_owned();
     let key = std::str::from_utf8(&value.key[..usize::from(value.key_len)]).unwrap_or("").to_owned();
-    if plugin.is_empty() || key.is_empty() {
+    let channel = value.target.channel;
+    if !plugin_menu::active(&plugin, &key, channel) {
         return;
     }
     let target = value.target.view();
     let Some(loader) = crate::running::loader() else { return };
     let post_plugin = plugin.clone();
     if !loader.engine.try_post(move |engine| {
-        _ = engine.action_data(&post_plugin, &key, &target);
+        if plugin_menu::active(&post_plugin, &key, channel) {
+            _ = engine.action_data(&post_plugin, &key, &target);
+        }
     }) {
         loader.host.toast(&plugin, "The message menu is busy. Please try again.");
     }
@@ -598,25 +564,6 @@ unsafe fn add_plugin_item(out: *mut Menu, target: Target, item: &PluginMenuItem,
 mod tests {
     use super::*;
     use endcord_sigscan::Layout;
-
-    #[test]
-    fn plugin_menu_items_are_bounded_and_removed_by_key() {
-        assert!(remember_item("menu", "menu:0", "Copy ID"));
-        assert!(!remember_item("menu", "menu:1", ""));
-        assert!(!remember_item("menu", "menu:2", " "));
-        assert!(remember_item("menu", "menu:0", "Copy ID"));
-        assert_eq!(plugin_items().len(), 1);
-        for index in 0..MAX_PLUGIN_ITEMS + 4 {
-            _ = remember_item("other", &format!("menu:{index}"), "Item");
-        }
-        assert_eq!(plugin_items().len(), MAX_PLUGIN_ITEMS);
-        menu_item_remove("menu", "menu:0");
-        assert!(plugin_items().iter().all(|item| item.plugin != "menu"));
-        for item in plugin_items() {
-            menu_item_remove(&item.plugin, &item.key);
-        }
-        assert!(plugin_items().is_empty());
-    }
 
     #[test]
     fn menu_state_is_scoped_to_the_channel_and_removed_on_stop() {

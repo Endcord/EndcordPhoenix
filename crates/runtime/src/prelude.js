@@ -19,7 +19,11 @@
         let out = line;
         for (const [key, setting] of Object.entries(schema)) {
             const secret = values[key];
-            if (setting?.secret === true && typeof secret === "string" && secret.length >= 4) out = out.split(secret).join("••••••");
+            if ((setting?.secret === true || setting?.type === "password") && typeof secret === "string" && secret.length) {
+                const escaped = JSON.stringify(secret).slice(1, -1);
+                if (escaped !== secret) out = out.split(escaped).join("••••••");
+                out = out.split(secret).join("••••••");
+            }
         }
         return out;
     };
@@ -39,7 +43,7 @@
     globalThis.definePlugin = definition => definition;
 
     // As in permission.rs. The engine enforces them; this only names a mistake early.
-    const PERMISSIONS = ["gateway", "requests", "discord-api", "net", "users", "clipboard", "open"];
+    const PERMISSIONS = ["gateway", "state", "requests", "discord-api", "net", "users", "clipboard", "open"];
 
     // What ctx.gateway.retype returns. Only the prelude can make one, so a plugin can't forge the marker.
     const retyped = new WeakSet();
@@ -56,7 +60,6 @@
     // net.fetch and discord.request promises waiting for their answer, by number
     const fetching = new Map();
     const asking = new Map();
-    let nextMenu = 0;
 
     const valid = (setting, value) => {
         switch (setting.type) {
@@ -66,6 +69,12 @@
                     && (setting.min === undefined || value >= setting.min) && (setting.max === undefined || value <= setting.max);
             case "select": return (setting.options ?? []).some(option => option.value === value);
             case "color": return typeof value === "string" && /^(#?[0-9a-fA-F]{6})?$/.test(value.trim());
+            case "multiline":
+                return typeof value === "string" && value.length <= 4000 && [...value].length <= 2000
+                    && value.split("\n").length <= 20 && !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(value);
+            case "password":
+                return typeof value === "string" && value.length <= 4000 && [...value].length <= 2000
+                    && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
             default: return typeof value === "string";
         }
     };
@@ -129,6 +138,32 @@
 
     const store = () => (stored ??= JSON.parse(native.read("data") ?? "{}"));
     const save = () => native.write("data", JSON.stringify(stored));
+
+    function registerMenu(item, handler) {
+        const hooked = running("ui.contextMenu");
+        if (typeof handler !== "function") throw new TypeError("ui.contextMenu needs a handler");
+        const label = String(item?.label ?? "").trim();
+        if (!label) throw new TypeError("ui.contextMenu needs a label");
+        const scope = item?.channels;
+        if (scope !== undefined && (!Array.isArray(scope) || !scope.length || scope.length > 128
+            || scope.some(id => typeof id !== "string" || !/^[1-9]\d{0,19}$/.test(id)))) {
+            throw new TypeError("ui.contextMenu channels must be a non-empty list of channel IDs");
+        }
+        const channels = [...new Set(scope ?? [])];
+        const key = native.menuItem(label, JSON.stringify(channels));
+        if (!key) return null;
+        const callback = target => {
+            if (!channels.length || channels.includes(target?.channelId)) return handler(target);
+        };
+        hooked.actions.set(key, callback);
+        hooked.menus.push(key);
+        return () => {
+            if (!hooks || !hooks.menus.includes(key)) return;
+            hooks.menus = hooks.menus.filter(other => other !== key);
+            if (hooks.actions.get(key) === callback) hooks.actions.delete(key);
+            native.unmenuItem(key);
+        };
+    }
 
     function context(id) {
         const settings = {};
@@ -231,6 +266,31 @@
                         commands.delete(command.name);
                         native.uncommand(command.name);
                     };
+                }
+            }),
+            media: Object.freeze({
+                decodePng: bytes => {
+                    running("media.decodePng");
+                    return native.pngDecode(bytes);
+                },
+                encodePng: image => {
+                    running("media.encodePng");
+                    return native.pngEncode(image.width, image.height, image.rgba);
+                }
+            }),
+            state: Object.freeze({
+                get: (kind, key) => {
+                    running("state.get");
+                    const value = native.stateGet(String(kind), String(key));
+                    return value ? JSON.parse(value) : null;
+                },
+                list: (kind, options = {}) => {
+                    running("state.list");
+                    return JSON.parse(native.stateList(String(kind), JSON.stringify(options)));
+                },
+                info: () => {
+                    running("state.info");
+                    return JSON.parse(native.stateInfo());
                 }
             }),
             discord: Object.freeze({
@@ -336,22 +396,8 @@
                         if (actions.get(String(key)) === handler) actions.delete(String(key));
                     };
                 },
-                messageMenu: (label, handler) => {
-                    const hooked = running("ui.messageMenu");
-                    if (typeof handler !== "function") throw new TypeError("ui.messageMenu needs a handler");
-                    const text = String(label ?? "").trim();
-                    if (!text) throw new TypeError("ui.messageMenu needs a label");
-                    const key = `menu:${nextMenu++}`;
-                    if (!native.menuItem(key, text)) return () => {};
-                    hooked.actions.set(key, handler);
-                    hooked.menus.push(key);
-                    return () => {
-                        if (!hooks || !hooks.menus.includes(key)) return;
-                        hooks.menus = hooks.menus.filter(other => other !== key);
-                        if (hooks.actions.get(key) === handler) hooks.actions.delete(key);
-                        native.unmenuItem(key);
-                    };
-                },
+                messageMenu: (label, handler) => registerMenu({ label }, handler) ?? (() => {}),
+                contextMenu: (surface, item, handler) => surface === "message" ? registerMenu(item, handler) : null,
                 pet: spec => {
                     const pets = running("ui.pet").pets;
                     const id = native.pet(JSON.stringify(spec));
@@ -388,12 +434,36 @@
                 return [...new Set(value)];
             };
             const platforms = list("platforms", "platform names");
+            const networkHosts = list("networkHosts", "exact HTTPS host names").sort();
             const conflicts = list("conflicts", "plugin ids");
             if (exported.minEndcord !== undefined && (typeof exported.minEndcord !== "string" || !/^\d+\.\d+\.\d+/.test(exported.minEndcord))) {
                 throw new TypeError("definePlugin's minEndcord must be a version like 0.2.0");
             }
             definition = exported;
             schema = exported.settings ?? {};
+            const actions = exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {};
+            if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw new TypeError("definePlugin's settings must be an object");
+            const pages = new Set();
+            for (const [key, entry] of [...Object.entries(schema), ...Object.entries(actions)]) {
+                if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new TypeError(`settings or action ${key} must be an object`);
+                if (entry.page !== undefined && entry.page !== "") {
+                    if (typeof entry.page !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.page)) {
+                        throw new TypeError(`settings page for ${key} needs a lowercase page id`);
+                    }
+                    pages.add(entry.page);
+                }
+            }
+            if (pages.size > 16) throw new TypeError("a plugin can declare at most 16 settings pages");
+            for (const [key, action] of Object.entries(actions)) {
+                if (action.opens !== undefined && action.opens !== "" && !pages.has(action.opens)) {
+                    throw new TypeError(`action ${key} opens an undeclared plugin page`);
+                }
+            }
+            for (const [key, setting] of Object.entries(schema)) {
+                if ((setting.type === "multiline" || setting.type === "password") && !valid(setting, setting.default)) {
+                    throw new TypeError(`invalid default for setting ${key}`);
+                }
+            }
             // A broken hand-edited settings file leaves every setting at its default instead of failing the load. A
             // leading byte-order mark is fine.
             let saved = {};
@@ -414,9 +484,10 @@
                 tags: Array.isArray(exported.tags) ? exported.tags.filter(tag => typeof tag === "string" && tag) : [],
                 warning: typeof exported.warning === "string" && exported.warning ? exported.warning : null,
                 settings: schema,
-                actions: exported.actions && typeof exported.actions === "object" && !Array.isArray(exported.actions) ? exported.actions : {},
+                actions,
                 restartNeeded: exported.restartNeeded === true,
                 permissions: [...new Set(permissions)],
+                networkHosts,
                 minEndcord: exported.minEndcord ?? null,
                 platforms,
                 conflicts

@@ -175,7 +175,7 @@ pub trait Host: Send + Sync + 'static {
         false
     }
     /// Adds an item to the client's message context menu. False when the client has no menu to add it to.
-    fn message_menu_item(&self, _plugin: &str, _key: &str, _label: &str) -> bool {
+    fn message_menu_item(&self, _plugin: &str, _key: &str, _label: &str, _channels: &[u64]) -> bool {
         false
     }
     fn unmessage_menu_item(&self, _plugin: &str, _key: &str) {}

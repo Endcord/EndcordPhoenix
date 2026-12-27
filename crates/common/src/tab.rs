@@ -17,6 +17,30 @@ pub fn plugin_platform_reason(id: &str) -> Option<&'static str> {
     }
 }
 
+pub fn valid_network_host(host: &str) -> bool {
+    if host.len() > 253 || host.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    let Some((_, top)) = host.rsplit_once('.') else { return false };
+    if !top.bytes().all(|b| b.is_ascii_lowercase()) && !top.starts_with("xn--") {
+        return false;
+    }
+    if ["localhost", "local", "localdomain", "internal", "lan", "home", "arpa", "test", "invalid", "example", "onion"].contains(&top) {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+pub fn valid_network_hosts(hosts: &[String]) -> bool {
+    hosts.len() <= 32 && hosts.iter().enumerate().all(|(index, host)| valid_network_host(host) && !hosts[..index].contains(host))
+}
+
 /// One plugin row in the tab
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginRow {
@@ -54,6 +78,7 @@ pub fn set_plugin(paths: &Paths, id: &str, enabled: bool) -> io::Result<()> {
     if !enabled {
         config.plugin_approvals.remove(id);
         config.plugin_permission_approvals.remove(id);
+        config.plugin_network_approvals.remove(id);
     }
     config.save(paths)
 }
@@ -73,6 +98,7 @@ pub fn set_plugin_source(paths: &Paths, id: &str, hash: &str, enabled: bool) -> 
     let mut config = Config::load(paths);
     if config.plugin_approvals.get(id).is_none_or(|approved| approved != hash) {
         config.plugin_permission_approvals.remove(id);
+        config.plugin_network_approvals.remove(id);
     }
     config.plugin_approvals.insert(id.to_owned(), hash.to_owned());
     config.plugins.insert(id.to_owned(), true);
@@ -82,6 +108,13 @@ pub fn set_plugin_source(paths: &Paths, id: &str, hash: &str, enabled: bool) -> 
 /// Approve exactly the permissions displayed for this already-approved source. The runtime compares the actual
 /// definition against the grant before it starts a plugin; dynamic declarations cannot expand this grant.
 pub fn set_plugin_permissions(paths: &Paths, id: &str, hash: &str, permissions: &[String]) -> io::Result<()> {
+    set_plugin_capabilities(paths, id, hash, permissions, &[])
+}
+
+pub fn set_plugin_capabilities(paths: &Paths, id: &str, hash: &str, permissions: &[String], hosts: &[String]) -> io::Result<()> {
+    if !valid_network_hosts(hosts) || (!hosts.is_empty() && !permissions.iter().any(|permission| permission == "net")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "networkHosts needs exact HTTPS host names and the net permission"));
+    }
     let source = plugin_sources(paths)
         .into_iter()
         .find(|(source_id, _, builtin)| source_id == id && !builtin)
@@ -91,7 +124,33 @@ pub fn set_plugin_permissions(paths: &Paths, id: &str, hash: &str, permissions: 
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "plugin changed since it was displayed; review and try again"));
     }
     config.plugin_permission_approvals.insert(id.to_owned(), permissions.to_vec());
+    config.plugin_network_approvals.insert(id.to_owned(), hosts.to_vec());
     config.save(paths)
+}
+
+pub fn approved_network_host(paths: &Paths, id: &str, hash: &str, permissions: &[String], hosts: &[String], host: &str) -> bool {
+    if !valid_plugin_id(id)
+        || crate::BUILTIN.iter().any(|builtin| builtin.id == id)
+        || crate::RENAMED.iter().any(|(old, _)| *old == id)
+        || !valid_network_host(host)
+        || !hosts.iter().any(|allowed| allowed == host)
+        || !permissions.iter().any(|permission| permission == "net")
+    {
+        return false;
+    }
+    let config = Config::load(paths);
+    if config.offline_mode
+        || !config.enabled(id)
+        || config.plugin_approvals.get(id).is_none_or(|approved| approved != hash)
+        || !config.permissions_approved(id, permissions)
+        || !config.network_hosts_approved(id, hosts)
+    {
+        return false;
+    }
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(paths.plugins().join(format!("{id}.js"))) else { return false };
+    let mut bytes = Vec::new();
+    file.take(MAX_PLUGIN_FILE as u64 + 1).read_to_end(&mut bytes).is_ok() && bytes.len() <= MAX_PLUGIN_FILE && crate::sha256::hex(&bytes) == hash
 }
 
 /// The file itself for a GitHub page address (`github.com/<owner>/<repo>/blob/<branch>/<path>`), which people copy
@@ -187,6 +246,7 @@ pub fn install_plugin(paths: &Paths, link: &str, source: &[u8]) -> Result<(Strin
     config.plugins.insert(id.clone(), false);
     config.plugin_approvals.remove(&id);
     config.plugin_permission_approvals.remove(&id);
+    config.plugin_network_approvals.remove(&id);
     if persistable_link(link.trim()) {
         config.plugin_links.insert(id.clone(), link.trim().to_owned());
     } else {
@@ -338,6 +398,53 @@ mod tests {
         install_plugin(&paths, link, source).unwrap();
         let config = Config::load(&paths);
         assert!(!config.enabled(&id) && !config.plugin_approvals.contains_key(&id) && !config.plugin_permission_approvals.contains_key(&id));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn exact_hosts_and_current_source_are_required() {
+        for host in ["api.example.com", "api-v2.example.net", "xn--bcher-kva.example.com"] {
+            assert!(valid_network_host(host), "{host}");
+        }
+        for host in [
+            "*.example.com",
+            "https://example.com",
+            "user@example.com",
+            "example.com:443",
+            "example.com/a",
+            "example.com.",
+            "example.COM",
+            "127.0.0.1",
+            "0x7f.0x0.0x0.0x1",
+            "::1",
+            "localhost",
+            "foo.localhost",
+            "foo.local",
+            "foo.internal",
+            "foo..com",
+        ] {
+            assert!(!valid_network_host(host), "{host}");
+        }
+        let paths = scratch("network-hosts");
+        let source = b"export default definePlugin({ name: 'local' });";
+        let (id, _) = install_plugin(&paths, "https://example.com/network.js", source).unwrap();
+        let hash = crate::sha256::hex(source);
+        let permissions = vec!["net".into()];
+        let hosts = vec!["api.example.com".into()];
+        set_plugin_source(&paths, &id, &hash, true).unwrap();
+        assert!(!approved_network_host(&paths, &id, &hash, &permissions, &hosts, "api.example.com"));
+        assert!(set_plugin_capabilities(&paths, &id, &hash, &[], &hosts).is_err());
+        assert!(set_plugin_capabilities(&paths, &id, &hash, &permissions, &["*.example.com".into()]).is_err());
+        set_plugin_capabilities(&paths, &id, &hash, &permissions, &hosts).unwrap();
+        assert!(approved_network_host(&paths, &id, &hash, &permissions, &hosts, "api.example.com"));
+        assert!(!approved_network_host(&paths, &id, &hash, &permissions, &hosts, "sub.api.example.com"));
+        assert!(!approved_network_host(&paths, &id, &hash, &permissions, &["api.example.com".into(), "new.example.com".into()], "api.example.com"));
+        fs::write(paths.plugins().join("network.js"), b"new file").unwrap();
+        assert!(!approved_network_host(&paths, &id, &hash, &permissions, &hosts, "api.example.com"));
+        assert!(set_plugin_capabilities(&paths, &id, &hash, &permissions, &hosts).is_err());
+        let new_hash = crate::sha256::hex(b"new file");
+        set_plugin_source(&paths, &id, &new_hash, true).unwrap();
+        assert!(!approved_network_host(&paths, &id, &new_hash, &permissions, &hosts, "api.example.com"));
         _ = fs::remove_dir_all(&paths.root);
     }
 

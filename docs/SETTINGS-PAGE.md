@@ -296,6 +296,16 @@ whose flag, just before it, was seen at -1 while drawing (the layout check) and 
 A plugin matches the search when every word typed is in its name, its initials ("ml" is Message Logger), its id,
 description or tags, or, from three letters on, one of its settings' descriptions. Case doesn't matter.
 
+### Plugin pages
+
+A setting's `page` names an additional tab inside Plugins. Settings and actions on that tab use the existing native
+builders; they do not get independent Discord sidebar entries. Page ids are scoped to their plugin, and drafts stay
+pending when switching tabs. Save writes them together; Discard drops unsaved edits. Reset changes the current page's
+draft values back to their defaults. An action marked `saves: true` runs after Save.
+
+Multiline fields render up to 20 lines, accept Shift+Enter and multiline paste, and finish editing with Enter.
+Password and secret text fields stay masked during editing. They remain local settings, not an OS credential store.
+
 ### Custom Profile
 
 The Custom Profile row shows only while CustomProfile is on. The sidebar's per-id filter, already hooked to list

@@ -1,12 +1,14 @@
 //! `ctx.net.fetch` for plugins: HTTPS on one thread per request, through WinHTTP on Windows and curl elsewhere.
 //! Only `https://`, with a generic user agent and none of Discord's cookies or credentials, so the token never leaves.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use endcord_common::Paths;
 use serde::Deserialize;
 
 #[cfg(not(windows))]
@@ -107,8 +109,68 @@ pub enum Answer {
     Failed(String),
 }
 
+const DENIED: &str = "network destination is not allowed for this plugin";
+
+struct NetworkGrant {
+    paths: Paths,
+    plugin: String,
+    host: String,
+    generation: u64,
+}
+
+impl NetworkGrant {
+    fn admit(paths: &Paths, plugin: &str, url: &str) -> Result<Option<Self>, &'static str> {
+        let host = https_host(url).ok_or(DENIED)?.to_ascii_lowercase();
+        if endcord_common::BUILTIN.iter().any(|builtin| builtin.id == plugin) {
+            return if plugin_host_allowed(plugin, &host) { Ok(None) } else { Err(DENIED) };
+        }
+        let generation = crate::plugins::live_network_grant(paths, plugin, &host).ok_or(DENIED)?;
+        Ok(Some(Self { paths: paths.clone(), plugin: plugin.to_owned(), host, generation }))
+    }
+
+    fn approved(&self) -> bool {
+        crate::plugins::live_network_grant(&self.paths, &self.plugin, &self.host) == Some(self.generation)
+    }
+}
+
+// Check consent before DNS, before connecting and before delivering a response. While a request
+// is active, poll consent without rereading the plugin and its config for every response chunk.
+struct RequestCheck<'a> {
+    online: Online,
+    grant: Option<&'a NetworkGrant>,
+    last_checked: Cell<Instant>,
+    revoked: Cell<bool>,
+}
+
+impl<'a> RequestCheck<'a> {
+    fn new(online: Online, grant: Option<&'a NetworkGrant>) -> Self {
+        Self { online, grant, last_checked: Cell::new(Instant::now()), revoked: Cell::new(false) }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.online.check()?;
+        if self.revoked.get() {
+            return Err(DENIED.into());
+        }
+        if self.grant.is_some() && self.last_checked.get().elapsed() >= Duration::from_millis(250) {
+            self.recheck()?;
+        }
+        Ok(())
+    }
+
+    fn recheck(&self) -> Result<(), String> {
+        self.online.check()?;
+        if self.revoked.get() || self.grant.is_some_and(|grant| !grant.approved()) {
+            self.revoked.set(true);
+            return Err(DENIED.into());
+        }
+        self.last_checked.set(Instant::now());
+        self.online.check()
+    }
+}
+
 /// `done` runs on the request's thread
-pub fn fetch(plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 'static) {
+pub fn fetch(paths: &Paths, plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 'static) {
     let online = match Online::current() {
         Ok(online) => online,
         Err(error) => {
@@ -116,10 +178,6 @@ pub fn fetch(plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 
             return;
         }
     };
-    if !https_host(&request.url).is_some_and(|host| plugin_host_allowed(plugin, host)) {
-        done(Answer::Failed("network destination is not allowed for this plugin".into()));
-        return;
-    }
     if !["GET", "POST", "HEAD"].contains(&request.method.to_ascii_uppercase().as_str()) {
         done(Answer::Failed(format!("{} isn't a method plugins may use", request.method)));
         return;
@@ -131,24 +189,32 @@ pub fn fetch(plugin: &str, request: Request, done: impl FnOnce(Answer) + Send + 
             return;
         }
     };
+    let grant = match NetworkGrant::admit(paths, plugin, &request.url) {
+        Ok(grant) => grant,
+        Err(error) => {
+            drop(slot);
+            done(Answer::Failed(error.into()));
+            return;
+        }
+    };
     // A thread that doesn't start drops the closure, and with it the slot
     _ = std::thread::Builder::new().name("endcord-fetch".into()).spawn(move || {
-        let answer =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&request, online))).unwrap_or_else(|_| Answer::Failed("the request failed".into()));
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&request, online, grant.as_ref())))
+            .unwrap_or_else(|_| Answer::Failed("the request failed".into()));
         drop(slot);
         done(answer);
     });
 }
 
 /// `ctx.net.fetchSync`: waits up to `timeout`. After a timeout the request finishes in the background and is dropped.
-pub fn fetch_now(plugin: &str, request: Request, timeout: Duration) -> Answer {
+pub fn fetch_now(paths: &Paths, plugin: &str, request: Request, timeout: Duration) -> Answer {
     let (sender, receiver) = std::sync::mpsc::channel();
-    fetch(plugin, request, move |answer| _ = sender.send(answer));
+    fetch(paths, plugin, request, move |answer| _ = sender.send(answer));
     receiver.recv_timeout(timeout).unwrap_or_else(|_| Answer::Failed("timed out".into()))
 }
 
-fn run(request: &Request, online: Online) -> Answer {
-    match run_bytes(request, None, online) {
+fn run(request: &Request, online: Online, grant: Option<&NetworkGrant>) -> Answer {
+    match run_bytes(request, None, online, grant) {
         Ok((status, bytes)) => Answer::Done { status, body: String::from_utf8_lossy(&bytes).into_owned() },
         Err(error) => Answer::Failed(error),
     }
@@ -165,7 +231,7 @@ pub(crate) fn api(token: &str, method: &str, url: &str, body: Option<&str>, onli
         headers.push(("Content-Type".into(), "application/json".into()));
     }
     let request = Request { url: url.to_owned(), method: method.to_owned(), headers, body: body.map(str::to_owned) };
-    run_bytes(&request, Some(token), online)
+    run_bytes(&request, Some(token), online, None)
 }
 
 /// Whether a session token is safe to put in a header. Tokens are base64url-ish, never whitespace or control bytes.
@@ -179,7 +245,7 @@ pub fn get_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
     if https_host(url).is_none() {
         return Err("only https:// addresses are fetched".into());
     }
-    run_bytes(&Request { url: url.to_owned(), method: "GET".into(), headers: Vec::new(), body: None }, None, online)
+    run_bytes(&Request { url: url.to_owned(), method: "GET".into(), headers: Vec::new(), body: None }, None, online, None)
 }
 
 /// Parse only normal HTTPS DNS names. No userinfo, IP literals, alternate ports, fragments,
@@ -189,24 +255,7 @@ pub(crate) fn https_host(url: &str) -> Option<&str> {
         return None;
     }
     let host = url.strip_prefix("https://")?.split(['/', '?']).next()?;
-    if host.len() > 253 || !host.contains('.') || !host.rsplit('.').next()?.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return None;
-    }
-    for label in host.split('.') {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return None;
-        }
-    }
-    let lower = host.to_ascii_lowercase();
-    if ["localhost", "local", "internal", "home.arpa", "lan", "onion"].iter().any(|suffix| lower == *suffix || lower.ends_with(&format!(".{suffix}"))) {
-        return None;
-    }
-    Some(host)
+    endcord_common::tab::valid_network_host(&host.to_ascii_lowercase()).then_some(host)
 }
 
 /// The built-in plugins that actually use ctx.net.fetch. No wildcard third-party egress.
@@ -254,13 +303,17 @@ fn public_addresses(host: &str) -> Result<Vec<IpAddr>, String> {
     if ips.is_empty() { Err("couldn't resolve the HTTPS destination".into()) } else { Ok(ips) }
 }
 
-fn run_bytes(request: &Request, authorization: Option<&str>, online: Online) -> Result<(u16, Vec<u8>), String> {
-    online.check()?;
+fn run_bytes(request: &Request, authorization: Option<&str>, online: Online, grant: Option<&NetworkGrant>) -> Result<(u16, Vec<u8>), String> {
+    let check = RequestCheck::new(online, grant);
+    check.recheck()?;
     let host = https_host(&request.url).ok_or("invalid HTTPS destination")?;
+    if grant.is_some_and(|grant| !host.eq_ignore_ascii_case(&grant.host)) {
+        return Err(DENIED.into());
+    }
     let ips = public_addresses(host)?;
-    online.check()?;
-    let answer = platform_request(request, authorization, host, &ips, online);
-    online.check()?;
+    check.recheck()?;
+    let answer = platform_request(request, authorization, host, &ips, &check);
+    check.recheck()?;
     answer
 }
 
@@ -280,7 +333,7 @@ mod winhttp {
         WinHttpSetOption, WinHttpSetTimeouts,
     };
 
-    use super::{MOST, Online, Request, TIMEOUT, sendable};
+    use super::{MOST, Request, RequestCheck, TIMEOUT, sendable};
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
@@ -298,8 +351,14 @@ mod winhttp {
         }
     }
 
-    pub fn run_bytes(request: &Request, authorization: Option<&str>, _host: &str, ips: &[std::net::IpAddr], online: Online) -> Result<(u16, Vec<u8>), String> {
-        online.check()?;
+    pub fn run_bytes(
+        request: &Request,
+        authorization: Option<&str>,
+        _host: &str,
+        ips: &[std::net::IpAddr],
+        check: &RequestCheck<'_>,
+    ) -> Result<(u16, Vec<u8>), String> {
+        check.check()?;
         let url = wide(&request.url);
         let mut host = vec![0u16; 256];
         let mut path = vec![0u16; 4096];
@@ -358,7 +417,7 @@ mod winhttp {
         } {
             return Err("couldn't restrict WinHTTP network destination".into());
         }
-        online.check()?;
+        check.recheck()?;
         let mut headers = String::new();
         for (name, value) in &request.headers {
             if sendable(name, value) {
@@ -374,6 +433,9 @@ mod winhttp {
             headers.push(0);
         }
         let body = request.body.as_deref().unwrap_or_default().as_bytes();
+        if authorization.is_none() {
+            check.recheck()?;
+        }
         // SAFETY: `handle` was checked open. The headers end in a zero, which u32::MAX (-1) tells WinHTTP, and the body
         // is passed with its own length. Both outlive this blocking call.
         let sent = unsafe {
@@ -394,7 +456,7 @@ mod winhttp {
             }
             std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
         }
-        online.check()?;
+        check.check()?;
         // SAFETY: the reserved argument must be null.
         if sent == 0 || unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
             return Err("no answer".into());
@@ -415,7 +477,7 @@ mod winhttp {
         let mut bytes = Vec::new();
         let mut chunk = vec![0u8; 64 << 10];
         loop {
-            online.check()?;
+            check.check()?;
             let mut read: u32 = 0;
             // SAFETY: `chunk` is passed with its length, and `read` comes back no larger.
             if unsafe { WinHttpReadData(handle.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read) } == 0 {
@@ -441,7 +503,7 @@ mod curl {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use super::{MOST, Online, Request, TIMEOUT, sendable};
+    use super::{MOST, Request, RequestCheck, TIMEOUT, sendable};
 
     /// curl's exit code when the answer passes `--max-filesize`
     const TOO_BIG: i32 = 63;
@@ -469,7 +531,7 @@ mod curl {
         writer.write_all(b"\"\n")
     }
 
-    pub fn run_bytes(request: &Request, authorization: Option<&str>, host: &str, ips: &[IpAddr], online: Online) -> Result<(u16, Vec<u8>), String> {
+    pub fn run_bytes(request: &Request, authorization: Option<&str>, host: &str, ips: &[IpAddr], check: &RequestCheck<'_>) -> Result<(u16, Vec<u8>), String> {
         let method = request.method.to_ascii_uppercase();
         let body = request.body.clone().unwrap_or_default();
         // Never consult PATH, curlrc, proxy variables, TLS overrides or preload environment.
@@ -501,7 +563,7 @@ mod curl {
         }
         command.args(["--config", "-", "--write-out", "\n%{http_code}"]);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        online.check()?;
+        check.recheck()?;
         let mut child = command.spawn().map_err(|error| format!("couldn't run curl: {error}"))?;
         // The parent can cancel even if curl is blocked waiting for a response or writing stdout.
         let (sender, receiver) = mpsc::sync_channel(2);
@@ -547,7 +609,7 @@ mod curl {
                 })
             });
             let read = loop {
-                if let Err(error) = online.check() {
+                if let Err(error) = check.check() {
                     break Err(error);
                 }
                 match receiver.recv_timeout(Duration::from_millis(25)) {
@@ -567,7 +629,7 @@ mod curl {
             }
             drop(receiver);
             let status = loop {
-                if online.check().is_err() {
+                if check.check().is_err() {
                     _ = child.kill();
                 }
                 match child.try_wait() {
@@ -593,7 +655,7 @@ mod curl {
         });
         _ = reader.join();
         result?;
-        online.check()?;
+        check.check()?;
         let split = bytes.iter().rposition(|&byte| byte == b'\n').ok_or("curl gave no status")?;
         let code = std::str::from_utf8(&bytes[split + 1..]).ok().and_then(|code| code.trim().parse().ok()).ok_or("curl gave no status")?;
         bytes.truncate(split);
@@ -608,6 +670,10 @@ mod curl {
 mod tests {
     use super::*;
 
+    fn test_paths() -> Paths {
+        Paths::at(std::env::temp_dir().join(format!("endcord-net-test-{}", std::process::id())))
+    }
+
     #[test]
     fn one_plugin_cannot_take_every_request_slot() {
         let held: Vec<Slot> = (0..PLUGIN_IN_FLIGHT).map(|_| Slot::take("greedy").unwrap()).collect();
@@ -621,11 +687,11 @@ mod tests {
     fn only_https_is_fetched() {
         let (sender, receiver) = std::sync::mpsc::channel();
         let request = Request { url: "http://example.invalid/".into(), method: "GET".into(), headers: Vec::new(), body: None };
-        fetch("test", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
+        fetch(&test_paths(), "test", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
         assert!(receiver.recv().unwrap());
         let (sender, receiver) = std::sync::mpsc::channel();
         let request = Request { url: "https://raw.githubusercontent.com/a/b".into(), method: "DELETE".into(), headers: Vec::new(), body: None };
-        fetch("clear-urls", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
+        fetch(&test_paths(), "clear-urls", request, move |answer| _ = sender.send(matches!(answer, Answer::Failed(_))));
         assert!(receiver.recv().unwrap(), "only GET, POST and HEAD");
     }
 
@@ -685,6 +751,76 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_without_live_consent_cannot_open_an_approved_builtin_host() {
+        let paths = test_paths();
+        let target = "https://raw.githubusercontent.com/a/b";
+        assert!(matches!(NetworkGrant::admit(&paths, "clear-urls", target), Ok(None)));
+        assert!(NetworkGrant::admit(&paths, "clear-urls", "https://example.com/").is_err());
+        assert!(NetworkGrant::admit(&paths, "remind-me", target).is_err());
+        assert!(NetworkGrant::admit(&paths, "unapproved-test-plugin", target).is_err());
+        let request = Request { url: target.into(), method: "GET".into(), headers: Vec::new(), body: None };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        fetch(&paths, "unapproved-test-plugin", request, move |answer| _ = sender.send(answer));
+        assert!(matches!(receiver.recv().unwrap(), Answer::Failed(error) if error == DENIED));
+    }
+
+    #[test]
+    fn a_request_cannot_use_an_expired_live_generation() {
+        let grant = NetworkGrant { paths: test_paths(), plugin: "expired-test-plugin".to_owned(), host: "example.com".to_owned(), generation: 1 };
+        let check = RequestCheck::new(Online::current().unwrap(), Some(&grant));
+        assert!(check.recheck().is_err());
+        assert!(check.revoked.get());
+        assert!(check.check().is_err());
+    }
+
+    #[test]
+    fn running_consent_is_bound_to_the_source_and_activation() {
+        use endcord_common::{Config, tab};
+        use endcord_runtime::{EngineThread, Options};
+        use std::{fs, sync::Arc};
+
+        let root = std::env::temp_dir().join(format!("endcord-net-grant-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::at(root.clone());
+        fs::create_dir_all(paths.plugins()).unwrap();
+        let plugin = "network-transport-test";
+        let source = r#"export default definePlugin({ name: 'Test', description: 'test', authors: [], permissions: ['net'], networkHosts: ['api.example.com'], start() {} });"#;
+        let file = paths.plugins().join(format!("{plugin}.js"));
+        fs::write(&file, source).unwrap();
+        let hash = endcord_common::sha256::hex(source.as_bytes());
+        let permissions = vec!["net".to_owned()];
+        let hosts = vec!["api.example.com".to_owned()];
+        let log = Arc::new(crate::log::Log::open(&root.join("endcord.log")));
+        let engine = EngineThread::spawn(Arc::new(crate::host::PhoenixHost::new(paths.clone(), log.clone())), Options::default()).unwrap();
+        let mut folder = crate::plugins::Plugins::new(paths.clone());
+        tab::set_plugin_source(&paths, plugin, &hash, true).unwrap();
+        tab::set_plugin_capabilities(&paths, plugin, &hash, &permissions, &hosts).unwrap();
+        folder.sync_enabled(&engine, &log);
+        let grant = NetworkGrant::admit(&paths, plugin, "https://API.EXAMPLE.COM/path").unwrap().unwrap();
+        let check = RequestCheck::new(Online::current().unwrap(), Some(&grant));
+        assert!(check.recheck().is_ok());
+        assert!(NetworkGrant::admit(&paths, plugin, "https://sub.api.example.com/").is_err());
+        assert!(NetworkGrant::admit(&paths, plugin, "https://api.example.com:443/").is_err());
+        let mut config = Config::load(&paths);
+        config.plugin_permission_approvals.remove(plugin);
+        config.save(&paths).unwrap();
+        assert!(check.recheck().is_err());
+        folder.sync_enabled(&engine, &log);
+        tab::set_plugin_capabilities(&paths, plugin, &hash, &permissions, &hosts).unwrap();
+        folder.sync_enabled(&engine, &log);
+        let next = NetworkGrant::admit(&paths, plugin, "https://api.example.com/").unwrap().unwrap();
+        assert_ne!(grant.generation, next.generation);
+        assert!(check.recheck().is_err(), "approval after restart cannot revive the old request");
+        let next_check = RequestCheck::new(Online::current().unwrap(), Some(&next));
+        assert!(next_check.recheck().is_ok());
+        fs::write(&file, format!("{source} // changed on disk")).unwrap();
+        assert!(next_check.recheck().is_err(), "a modified source invalidates the grant before any network call");
+        drop(folder);
+        drop(engine);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn credentials_and_injected_lines_stay_home() {
         assert!(sendable("Accept", "text/plain"));
         assert!(!sendable("authorization", "x"));
@@ -707,7 +843,7 @@ mod tests {
             headers: vec![("Accept".into(), "text/plain".into()), ("Authorization".into(), "never sent".into())],
             body: None,
         };
-        fetch("clear-urls", request, move |answer| {
+        fetch(&test_paths(), "clear-urls", request, move |answer| {
             _ = sender.send(match answer {
                 Answer::Done { status, body } => (status, body.len(), body.contains("oneko")),
                 Answer::Failed(error) => panic!("{error}"),
@@ -723,11 +859,14 @@ mod tests {
     fn fetches_right_away_or_times_out() {
         let url = "https://raw.githubusercontent.com/adryd325/oneko.js/c4ee66353b11a44e4a5b7e914a81f8d33111555e/oneko.js";
         let request = || Request { url: url.into(), method: "GET".into(), headers: Vec::new(), body: None };
-        match fetch_now("clear-urls", request(), Duration::from_secs(10)) {
+        match fetch_now(&test_paths(), "clear-urls", request(), Duration::from_secs(10)) {
             Answer::Done { status, body } => assert!(status == 200 && body.contains("oneko")),
             Answer::Failed(error) => panic!("{error}"),
         }
-        assert!(matches!(fetch_now("clear-urls", request(), Duration::from_millis(1)), Answer::Failed(error) if error == "timed out"));
-        assert!(matches!(fetch_now("clear-urls", Request { url: "http://example.com".into(), ..request() }, Duration::from_secs(1)), Answer::Failed(_)));
+        assert!(matches!(fetch_now(&test_paths(), "clear-urls", request(), Duration::from_millis(1)), Answer::Failed(error) if error == "timed out"));
+        assert!(matches!(
+            fetch_now(&test_paths(), "clear-urls", Request { url: "http://example.com".into(), ..request() }, Duration::from_secs(1)),
+            Answer::Failed(_)
+        ));
     }
 }

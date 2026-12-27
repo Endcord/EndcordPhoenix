@@ -24,9 +24,9 @@ export interface SettingLayout {
     placeholder?: string;
     /** A Discord icon by name, e.g. StaffBadge, NitroWheel, BoostGem, Bug, Gift, Quests, Orbs, Calendar */
     icon?: string;
-    /** Shows the setting on this Endcord page instead of in the plugin's settings. `"profile"` is the Custom Profile page */
+    /** A lowercase page id (`rules`, `advanced`, etc.) names a dedicated page inside this plugin's settings. */
     page?: string;
-    /** Section title on that page */
+    /** Section title on a dedicated page */
     section?: string;
     /** Position on the page. Settings otherwise come back sorted by key, so set this to keep the declared order */
     order?: number;
@@ -45,8 +45,12 @@ export type SettingDefinition = SettingLayout & (
     | { type: "select"; default: string | number | boolean; description: string; options: { label: string; value: string | number | boolean }[] }
     /** `#rrggbb`, or "" for none. Shown as a field that opens a colour picker */
     | { type: "color"; default: string; description: string }
-    /** `secret` hides the value on the settings page and in the plugin's log lines */
-    | { type: "string"; default: string; description: string; secret?: boolean });
+    /** `secret` masks the value in the settings UI, including while typing, and in the plugin's log lines. */
+    | { type: "string"; default: string; description: string; secret?: boolean }
+    /** Text with up to 20 lines and 2000 characters. Shift+Enter adds a line; Enter finishes typing. */
+    | { type: "multiline"; default: string; description: string }
+    /** Masked single-line text and log redaction. Stored in the plugin's settings file, not a credential vault. */
+    | { type: "password"; default: string; description: string });
 
 export type SettingsSchema = Record<string, SettingDefinition>;
 
@@ -56,6 +60,7 @@ export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]:
  * What a plugin may reach beyond settings, storage, the log, toasts, timers, commands, pets, buttons, the title, keys and
  * `discord.me`/`currentChannel`. A call it didn't declare throws an error naming the permission.
  * - `gateway`: `gateway.on`, `gateway.intercept`, `gateway.onSend`
+ * - `state`: `state.get`, `state.list`, `state.info` (observed client metadata; no messages)
  * - `requests`: `http.onRequest`, `http.onResponse`
  * - `discord-api`: `discord.request` (built-in Custom Profile, explicit opt-in, #profiles only)
  * - `net`: `net.fetch`, `net.fetchSync`, `ui.playSound` (it downloads the sound)
@@ -63,7 +68,7 @@ export type SettingValues<S extends SettingsSchema> = { readonly [K in keyof S]:
  * - `clipboard`: `ui.copy`
  * - `open`: `ui.open`
  */
-export type Permission = "gateway" | "requests" | "discord-api" | "net" | "users" | "clipboard" | "open";
+export type Permission = "gateway" | "state" | "requests" | "discord-api" | "net" | "users" | "clipboard" | "open";
 
 export type PluginCategory = "messages" | "notifications" | "social" | "servers" | "privacy" | "filters" | "data" | "utility" | "appearance";
 
@@ -81,9 +86,9 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     settings?: S;
     /**
      * Buttons in the plugin's settings. A press calls the handler given to `ctx.ui.onAction(key, …)`. `page` moves the
-     * button to that page's header (`alsoInSettings` keeps it in the settings too), `opens` makes it open that page,
-     * `primary` gives it Discord's filled look, and `order` keeps the declared order. `saves` saves a page's unsaved
-     * changes (Custom Profile) first, and the handler runs once the plugin has them.
+     * button to that plugin page's header (`alsoInSettings` keeps it in the settings too). `opens` navigates to a page
+     * declared by this plugin. `primary` gives supported header buttons Discord's filled look; `order` keeps the
+     * declared order. `saves` writes that plugin's drafts first, then the handler runs once the plugin has them.
      */
     actions?: Record<
         string,
@@ -93,6 +98,8 @@ export interface PluginDefinition<S extends SettingsSchema = {}> {
     restartNeeded?: boolean;
     /** Shown in the plugin's settings. Read when the plugin loads; without it the plugin gets only what needs none */
     permissions?: Permission[];
+    /** Exact lowercase HTTPS host names for external net.fetch; no wildcards, URLs or IP literals. User approved. */
+    networkHosts?: string[];
     /** The oldest Endcord it runs on, like "0.2.0". An older one refuses to load it */
     minEndcord?: string;
     /** Where it runs. Left out, everywhere */
@@ -120,6 +127,8 @@ export interface PluginContext<S extends SettingsSchema = {}> {
     readonly log: Log;
     readonly storage: Storage;
     readonly gateway: Gateway;
+    readonly state: ClientState;
+    readonly media: Media;
     readonly http: Http;
     readonly commands: Commands;
     readonly discord: DiscordApi;
@@ -127,9 +136,43 @@ export interface PluginContext<S extends SettingsSchema = {}> {
     readonly net: Net;
 }
 
+/**
+ * Requires `state`. Best-effort, bounded snapshots of gateway metadata seen by the engine before plugin interceptors.
+ * State resets on a new READY; absent data is not proof of absence. No messages, credentials, or live API calls.
+ * Entries are independent copies and cannot modify native Discord state.
+ */
+export interface ClientState {
+    /** Presence and voice use `guildId:userId` keys, or `@me:userId` when no guild ID was supplied. */
+    get<K extends StateKind>(kind: K, key: string): StateRecords[K] | null;
+    /** Pages sorted by key; use the returned next cursor as after. Maximum 128 entries per page. */
+    list<K extends StateKind>(kind: K, options?: { after?: string; limit?: number; guildId?: string }): { entries: StateRecords[K][]; next: string | null };
+    info(): { ready: boolean; counts: Record<StateKind, number>; truncated: StateKind[] };
+}
+export type StateKind = keyof StateRecords;
+export interface StateRecords {
+    guild: { key: string; id: string; name?: string | null; icon?: string | null; unavailable?: boolean };
+    channel: { key: string; id: string; guild_id?: string | null; parent_id?: string | null; name?: string | null; type?: number; nsfw?: boolean };
+    user: { key: string; id: string; username?: string | null; global_name?: string | null; avatar?: string | null; discriminator?: string | null; bot?: boolean; system?: boolean };
+    relationship: { key: string; user_id: string; type: number };
+    presence: { key: string; user_id: string; guild_id: string | null; status: "online" | "offline" | "idle" | "dnd" | "invisible" };
+    voice: { key: string; user_id: string; guild_id: string | null; channel_id: string; mute?: boolean; deaf?: boolean; self_mute?: boolean; self_deaf?: boolean; self_video?: boolean; self_stream?: boolean; suppress?: boolean };
+}
+
+/** Pure in-memory image work; static PNG only, maximum 512×512 and 2 MiB PNG data. */
+export interface Media {
+    decodePng(bytes: Uint8Array): RgbaImage;
+    encodePng(image: RgbaImage): Uint8Array;
+}
+export interface RgbaImage {
+    width: number;
+    height: number;
+    /** Row-major, four bytes per pixel (red, green, blue, alpha). Owned by the calling plugin. */
+    rgba: Uint8Array;
+}
+
 export interface FetchInit {
     method?: "GET" | "POST" | "HEAD";
-    /** Any header except Authorization and Cookie */
+    /** Only permitted non-credential headers; authorization, cookies, proxy and host overrides are refused. */
     headers?: Record<string, string>;
     body?: string;
 }
@@ -308,17 +351,18 @@ export interface OnekoPet {
 }
 
 export interface Ui {
-    /** A desktop notification titled with the plugin's name, also written to the log */
+    /** A desktop notification titled with the plugin's name; its text is not logged. */
     toast(text: string): void;
     /** A pet that walks over Discord's window while the plugin runs */
     pet(spec: PixelPet | OnekoPet): Dispose;
     /** Needs `clipboard`. Puts text on the clipboard */
     copy(text: string): void;
     /**
-     * Adds an item to the message context menu on Linux builds where Endcord's menu hook is found. Elsewhere it returns a
-     * disposer that does nothing, so nothing shows up there yet.
+     * Legacy convenience API for the native message menu on supported Windows/Linux builds. Returns a no-op disposer if unavailable.
      */
     messageMenu(label: string, handler: (message: { id: string; channelId: string }) => void): Dispose;
+    /** Null when the native menu isn't available. Optional channels limit where the item appears. */
+    contextMenu(surface: "message", item: { label: string; channels?: string[] }, handler: (message: { id: string; channelId: string }) => void): Dispose | null;
     /** Needs `open`. Opens an https link or an app's own link, never a file, script or shell location */
     open(url: string): void;
     /** Needs `net`. Plays the sound at an https address, volume 0 to 100 */

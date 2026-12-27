@@ -943,6 +943,10 @@ struct Rewrite {
     stickers: Option<Vec<u64>>,
 }
 
+fn held_command(stickers: Option<&[u64]>) -> Rewrite {
+    Rewrite { content: Some(String::new()), stickers: stickers.filter(|ids| !ids.is_empty()).map(|_| Vec::new()) }
+}
+
 /// The content and stickers the plugins want instead, if any. The channel is the one last typed in.
 fn rewrite_message(original: &str, original_stickers: Option<Vec<u64>>) -> Option<Rewrite> {
     let channel = LAST_CHANNEL.load(Ordering::Relaxed);
@@ -950,8 +954,10 @@ fn rewrite_message(original: &str, original_stickers: Option<Vec<u64>>) -> Optio
     let mut content = original.to_owned();
     if content.starts_with('/')
         && let Some(made) = crate::running::ask_command(content.clone(), channel, WAIT)
-        && !made.is_empty()
     {
+        if made.is_empty() {
+            return Some(held_command(original_stickers.as_deref()));
+        }
         content = made;
     }
     let mut body = serde_json::Map::new();
@@ -1309,4 +1315,13 @@ mod argument_tests {
         assert_eq!(argument_slot(Format::Pe, &win, Register::RBX), Some(0));
         assert_eq!(argument_slot(Format::Pe, &win, Register::RSI), Some(1));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_command_returning_empty_text_does_not_send_its_name_or_stickers() {
+    let held = held_command(Some(&[1, 2]));
+    assert_eq!(held.content.as_deref(), Some(""));
+    assert_eq!(held.stickers.as_deref(), Some(&[][..]));
+    assert!(held_command(None).stickers.is_none());
 }
