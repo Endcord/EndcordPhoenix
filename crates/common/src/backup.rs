@@ -24,8 +24,17 @@ pub struct Backup {
     version: u32,
     // Null means the key was not present (so restoring it resets only this known preference).
     plugins: BTreeMap<String, Option<bool>>,
-    settings_location: Option<SettingsLocation>,
+    // Omitted means leave the destination alone. Null means the source used the default position.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_location_preference")]
+    settings_location: Option<Option<SettingsLocation>>,
     settings: Settings,
+}
+
+fn deserialize_location_preference<'de, D>(deserializer: D) -> Result<Option<Option<SettingsLocation>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<SettingsLocation>::deserialize(deserializer).map(Some)
 }
 
 impl Default for Backup {
@@ -204,7 +213,7 @@ pub fn export(paths: &Paths, destination: &Path) -> io::Result<()> {
     check_home(paths)?;
     let config = read_object(&paths.config())?;
     let plugins = plugin_switches(&config)?;
-    let mut backup = Backup { settings_location: location(&config)?, ..Backup::default() };
+    let mut backup = Backup { settings_location: Some(location(&config)?), ..Backup::default() };
     for plugin in BUILTIN {
         if let Some(value) = plugins.get(plugin.id) {
             // Skip corrupt values rather than accidentally serializing them or resetting them on import.
@@ -299,11 +308,23 @@ pub fn plan(paths: &Paths, backup: &Backup) -> io::Result<Plan> {
     }
     if let Some(wanted) = backup.settings_location {
         let prior = location(&config)?;
-        if prior != Some(wanted) {
-            // The absent position means the default and is semantically restored by that default value.
-            plan.rollback.settings_location = Some(prior.unwrap_or_default());
-            config.insert("settings_location".into(), serde_json::to_value(wanted).map_err(io::Error::other)?);
-            plan.summary.push(format!("Settings sidebar position: {} -> {}", prior.unwrap_or_default().label(), wanted.label()));
+        let wanted_value = wanted.unwrap_or_default();
+        let differs = match wanted {
+            None => config.contains_key("settings_location"),
+            Some(_) => prior != Some(wanted_value),
+        };
+        if differs {
+            plan.rollback.settings_location = Some(prior);
+            if wanted.is_none() {
+                config.remove("settings_location");
+            } else {
+                config.insert("settings_location".into(), serde_json::to_value(wanted_value).map_err(io::Error::other)?);
+            }
+            plan.summary.push(format!(
+                "Settings sidebar position: {} -> {}",
+                prior.unwrap_or_default().label(),
+                if wanted.is_none() { SettingsLocation::default().label() } else { wanted_value.label() }
+            ));
         }
     }
     if let Some(change) = changed_file(path, bytes, &original, config)? {
@@ -440,6 +461,26 @@ mod tests {
         backup.version += 1;
         assert!(backup.validate().is_err());
         _ = fs::remove_dir_all(paths.root);
+    }
+
+    #[test]
+    fn default_sidebar_position_is_exported_and_restores_the_default() {
+        let source = root("default-location-source");
+        let target = root("default-location-target");
+        write_atomic(&source.config(), br#"{"plugins":{"oneko":true}}"#).unwrap();
+        let file = source.root.join("portable.json");
+        export(&source, &file).unwrap();
+        assert_eq!(read(&file).unwrap().settings_location, Some(None));
+        write_atomic(&target.config(), br#"{"plugins":{"oneko":true},"settings_location":"top"}"#).unwrap();
+        let changes = plan(&target, &read(&file).unwrap()).unwrap();
+        assert!(changes.preview().iter().any(|line| line.contains("sidebar position")));
+        let undo = apply(&target, &changes).unwrap().unwrap();
+        assert!(!read_object(&target.config()).unwrap().contains_key("settings_location"));
+        let undone = plan(&target, &read(&undo).unwrap()).unwrap();
+        apply(&target, &undone).unwrap();
+        assert_eq!(read_object(&target.config()).unwrap()["settings_location"], "top");
+        _ = fs::remove_dir_all(source.root);
+        _ = fs::remove_dir_all(target.root);
     }
 
     #[cfg(unix)]
