@@ -11,7 +11,9 @@
   Launcher and checker discovery prefer current versioned Phoenix installs (Canary, PTB, Stable) and fall back to the
   older standalone app. The launcher verifies injected modules through PSAPI, and the telemetry hook keeps the Rust
   return ABI on Windows x64 so blocked requests return cleanly. The settings section lookup writes the 24-byte
-  `SharedString` answer used by Phoenix 2.0 instead of the old five-word answer. The checker uses the platform's own
+  `SharedString` answer used by Phoenix 2.0 instead of the old five-word answer. The native settings page selects the
+  `SharedString` overloads of `Text::new` and Switch label/description on Windows, so Discord moves those values
+  instead of running the `String` destructor on a shared-string tag and pointer. The checker uses the platform's own
   measured tables when reading PE or ELF images.
 - Windows x86-64 and Linux x86-64 are the release targets. macOS, Android and iOS are set aside for now and aren't built,
   tested or released.

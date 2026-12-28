@@ -185,9 +185,9 @@ those tables; the calling conventions and sizes the page depends on are:
 | Div into element | `out[0x20], &Div` |
 | a Div's style | `(&Div) -> &mut StyleRefinement` (`0x280` bytes) |
 | SharedString | `out[0x18], ptr, len` |
-| Text | `out[0x328], variant u16, &SharedString, &Location`; its own `StyleRefinement` is at `+0x10`, and the semantic colour word at `+0x2d8` (`9` leaves the style's colour) |
+| Text | `out[0x328], variant u16, SharedString, &Location`; its own `StyleRefinement` is at `+0x10`, and the semantic colour word at `+0x2d8` (`9` leaves the style's colour). The third argument is an owned `SharedString` passed indirectly |
 | Text into element | `out, &Text` |
-| Switch | `out[0x260], id ptr, id len, checked`; `label` and `description` move the inner `0x1f0`-byte Field buffer back over the switch, and the change callback is at `+0x248` |
+| Switch | `out[0x260], id ptr, id len, checked`; `label` and `description` take an owned `SharedString` and move the inner `0x1f0`-byte Field buffer back over the switch, and the change callback is at `+0x248` |
 | Switch into element | `out, &Switch` |
 | Card | `out[0x2a0]`; its padded flag is `+0x299` |
 | Card push child | `(&mut Card, &AnyElement)`, children are a `Vec` at `+0x280` |
@@ -202,6 +202,11 @@ those tables; the calling conventions and sizes the page depends on are:
 
 How they were found:
 
+- SharedString overloads. Phoenix 2.0 compiles several overloads of `Text::new`, `Switch::label` and
+  `Switch::description`. One set takes an owned `SharedString`. The others take `String` or a list of rich-text spans.
+  The tables measure the `SharedString` overloads on both Windows and Linux. Passing a `SharedString` to the `String`
+  overload makes Discord run the `String` destructor on the 24-byte value, which frees a tag or pointer as a heap
+  buffer and crashes the UI thread.
 - Into element. Each `mana_html::hosted` component has one "into element" function that loads its type name
   (`mana_html::hosted::Button`, `…::display::Card`, `…::display::Divider`) next to its size. The Switch's is the one
   already in use, which confirms the pattern.

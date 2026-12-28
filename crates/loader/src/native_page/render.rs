@@ -704,7 +704,9 @@ impl Ui<'_> {
 
     /// A mana Text of `variant` in `tone`
     pub(super) unsafe fn text(&self, variant: u16, text: &str, tone: Tone) -> Element {
-        // SAFETY: per [`Ui`]; the Text's style sits at TEXT_STYLE inside its TEXT_SIZE buffer.
+        // SAFETY: per [`Ui`]; the Text's style sits at TEXT_STYLE inside its TEXT_SIZE buffer. `text_new` is the
+        // measured `SharedString` overload, which moves the 24-byte value out of `string`. `string` must not be
+        // passed to the `String` overload, whose drop would free the tag and pointer as a heap buffer.
         unsafe {
             let mut string = self.shared_string(text);
             let mut value = Buf::<TEXT_SIZE>::new();

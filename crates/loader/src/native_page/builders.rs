@@ -8,8 +8,10 @@ pub(super) type Gap = unsafe extern "C" fn(*mut u8, *mut u8, f32) -> *mut u8;
 pub(super) type Push = unsafe extern "C" fn(*mut u8, *mut u8);
 pub(super) type IntoAny = unsafe extern "C" fn(*mut u8, *mut u8, *const Location) -> *mut u8;
 pub(super) type MakeString = unsafe extern "C" fn(*mut u8, *const u8, usize) -> *mut u8;
+/// The third argument points at an owned `SharedString` passed indirectly by value. The builder moves it into the Text.
 pub(super) type TextNew = unsafe extern "C" fn(*mut u8, u16, *mut u8, *const Location) -> *mut u8;
 pub(super) type SwitchNew = unsafe extern "C" fn(*mut u8, *const u8, usize, bool) -> *mut u8;
+/// The third argument points at an owned `SharedString` passed indirectly by value. The builder moves it into the Field.
 pub(super) type WithText = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
 pub(super) type Notify = unsafe extern "C" fn(*mut u8, u32, u32);
 pub(super) type Selected = unsafe extern "C" fn(u32) -> u32;

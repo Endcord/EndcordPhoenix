@@ -37,6 +37,9 @@ pub struct Builder {
     pub find: Find,
 }
 
+// Phoenix 2.0 also has `Text::new`, `Switch::label` and `Switch::description` overloads that take `String` or
+// rich-text lists. The table measures the `SharedString` overloads the page calls. Selecting another overload makes
+// Discord free the 24-byte `SharedString` as a `String` or span list.
 #[rustfmt::skip]
 pub const WINDOWS_BUILDERS: &[Builder] = &[
     Builder { name: "div", rva: 0x0cfd6e10, len: 367, hash: 0x6b1b501ad25cd5c4, deep: 0x0, find: Find::Start("55 56 57 48 81 EC 40 05 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B8 04 00 00 FE FF FF FF 48 89 CE") },
@@ -46,11 +49,11 @@ pub const WINDOWS_BUILDERS: &[Builder] = &[
     Builder { name: "push_child", rva: 0x0cf37880, len: 9, hash: 0x7af47ceaefe3531e, deep: 0x0, find: Find::CallIn("0F 29 4A 10 48 8B 8D 10 01 00 00 E8 ?? ?? ?? ??", 11) },
     Builder { name: "div_into_any", rva: 0x0216479c, len: 449, hash: 0x0408dcd87ed3531a, deep: 0x0, find: Find::CallIn("48 89 F9 E8 ?? ?? ?? ?? C6 85 1F 07 00 00 00 48 89 F1 48 89 FA E8 ?? ?? ?? ??", 21) },
     Builder { name: "shared_string", rva: 0x0dd06383, len: 113, hash: 0xf7c8bdf0ec7569f4, deep: 0x0, find: Find::Start("41 57 41 56 56 57 53 48 83 EC 40 4C 89 C7 48 89 D3 48 89 CE 4C 8D 74 24 28 4C 89 F1 E8 ?? ?? ?? ?? 41 80 3E FF") },
-    Builder { name: "text_new", rva: 0x0a0102de, len: 372, hash: 0x2b843bd61a030894, deep: 0x0, find: Find::CallIn("48 8D 4D A8 66 BA 14 00 49 89 D8 E8 ?? ?? ?? ??", 11) },
+    Builder { name: "text_new", rva: 0x0b0ee790, len: 345, hash: 0xf97711f3069b5035, deep: 0x0, find: Find::Start("55 41 56 56 57 53 48 81 EC F0 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 68 02 00 00 FE FF FF FF 4C 89 CE 4D 89 C6") },
     Builder { name: "text_into_any", rva: 0x0b4b53a0, len: 142, hash: 0xc8c1e0c2f7937c35, deep: 0x0, find: Find::Start("56 48 81 EC B0 06 00 00 48 89 CE 48 8D 4C 24 38") },
     Builder { name: "switch_new", rva: 0x0f53d388, len: 410, hash: 0xe80be3fced70d673, deep: 0x0, find: Find::Start("55 56 57 53 48 81 EC 38 04 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B0 03 00 00 FE FF FF FF 44 88 CB") },
-    Builder { name: "switch_label", rva: 0x0ae09580, len: 248, hash: 0x7031118c6e77640d, deep: 0x0, find: Find::Start("55 56 48 81 EC 88 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF 48 89 55 E8 48 89 CE 49 8B 50 08 4C 89 45 E0 4D 8B 40 10 C6 45 FF 01 48 8D 4D A8") },
-    Builder { name: "switch_description", rva: 0x0ae09ab0, len: 289, hash: 0x20326298836d5ee5, deep: 0x0, find: Find::Start("55 56 48 81 EC 88 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 00 FE FF FF FF 48 89 55 F0 48 89 CE 49 8B 50 08") },
+    Builder { name: "switch_label", rva: 0x0ab42510, len: 186, hash: 0x087f0937760780d1, deep: 0x0, find: Find::Start("55 56 48 83 EC 48 48 8D 6C 24 40 48 C7 45 00 FE FF FF FF 4C 89 45 F8 48 89 CE 48 8D 82 98 00 00 00") },
+    Builder { name: "switch_description", rva: 0x096ba811, len: 176, hash: 0xaecf0fdb1ad3d816, deep: 0x0, find: Find::Start("55 56 48 83 EC 48 48 8D 6C 24 40 48 C7 45 00 FE FF FF FF 4C 89 45 F8 48 89 CE 48 89 55 F0 48 8D 8A B0 00 00 00 48 89 4D E8 E8 ?? ?? ?? ??") },
     Builder { name: "switch_into_any", rva: 0x0aabc580, len: 142, hash: 0xf5bc1a70b03c7868, deep: 0x0, find: Find::Start("56 48 81 EC E0 05 00 00 48 89 CE 48 8D 4C 24 30 41 B8 60 02 00 00 E8 ?? ?? ?? ?? C7 84 24 C0 05 00 00 00 00 00 00 48 C7 84 24 90 02 00 00 02 00 00 00 0F 57 C0 0F 11 84 24 C8 05 00 00 48 C7 44 24 20 00 00 00 00 C6 84 24 D8 05 00 00 00 48 C7 84 24 10 05 00 00 02 00 00 00 48 8D 05 ?? ?? ?? ?? 48 89 84 24 B0 05 00 00 48 C7 84 24 B8 05 00 00 17 00 00 00") },
     Builder { name: "app_notify", rva: 0x0b929330, len: 1577, hash: 0x36e3d046841e7e33, deep: 0x0, find: Find::Start("55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC F8 00 00 00 48 8D AC 24 80 00 00 00 48 C7 45 70 FE FF FF FF 45 89 C6 41 89 D7") },
     Builder { name: "style_of", rva: 0x0cfeb2f0, len: 60, hash: 0x3471f9f256c18709, deep: 0x0, find: Find::Start("48 83 EC 28 48 8B 01 48 85 C0 74 06 80 78 10 00 74 10") },
@@ -171,7 +174,8 @@ fn resolve_relinked(image: &Image<'_>, witness: &Builder, mut table: Vec<Builder
 #[cfg(all(test, target_os = "linux"))]
 mod relink_tests {
     use super::*;
-    use endcord_sigscan::Layout;
+    use endcord_sigscan::{Format, Layout};
+    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
 
     #[test]
     #[ignore = "requires a measured Linux Canary executable"]
@@ -187,6 +191,66 @@ mod relink_tests {
 
         let relocated = resolve_relinked(&image, &witness, table, &[]).unwrap();
         assert_eq!(relocated, resolve_page_builders(&image, &[]).unwrap());
+    }
+
+    fn direct_calls(image: &Image<'_>, rva: u32, len: usize) -> Vec<u32> {
+        let code = image.read(rva, len).expect("readable");
+        let mut decoder = Decoder::with_ip(64, code, image.image_base + u64::from(rva), DecoderOptions::NONE);
+        let mut calls = Vec::new();
+        while decoder.can_decode() {
+            let inst = decoder.decode();
+            if inst.mnemonic() == Mnemonic::Call
+                && inst.op0_kind() == OpKind::NearBranch64
+                && let Some(target) = inst.near_branch64().checked_sub(image.image_base)
+                && let Ok(target) = u32::try_from(target)
+            {
+                calls.push(target);
+            }
+        }
+        calls
+    }
+
+    #[test]
+    #[ignore = "set ENDCORD_PHOENIX_WINDOWS_EXE to a measured Windows Phoenix executable"]
+    fn windows_page_uses_the_shared_string_overloads() {
+        let path = std::env::var_os("ENDCORD_PHOENIX_WINDOWS_EXE").expect("set ENDCORD_PHOENIX_WINDOWS_EXE");
+        let bytes = std::fs::read(path).unwrap();
+        let image = Image::parse(&bytes, Layout::File).unwrap();
+        assert_eq!(image.format(), Format::Pe);
+        let builders = resolve_page_builders(&image, &[]).unwrap();
+        let entry = |name: &str| {
+            let index = WINDOWS_BUILDERS.iter().position(|builder| builder.name == name).unwrap();
+            (&WINDOWS_BUILDERS[index], builders[index])
+        };
+        let (text_builder, text_new) = entry("text_new");
+        let (_, shared_string) = entry("shared_string");
+        assert!(
+            !direct_calls(&image, text_new, text_builder.len).contains(&shared_string),
+            "text_new is the String overload, which frees the SharedString argument"
+        );
+        for (name, slot) in [("switch_label", 0x18u64), ("switch_description", 0x30u64)] {
+            let (builder, rva) = entry(name);
+            let code = image.read(rva, builder.len).unwrap();
+            let mut decoder = Decoder::with_ip(64, code, image.image_base + u64::from(rva), DecoderOptions::NONE);
+            let mut clears_span_slot = false;
+            while decoder.can_decode() {
+                let inst = decoder.decode();
+                if inst.mnemonic() == Mnemonic::Mov
+                    && inst.op0_kind() == OpKind::Memory
+                    && inst.memory_displacement64() == slot
+                    && inst.op_count() > 1
+                    && match inst.op1_kind() {
+                        OpKind::Immediate64 => inst.immediate64() == u64::MAX,
+                        OpKind::Immediate32to64 => inst.immediate32to64() == -1,
+                        OpKind::Immediate32 => inst.immediate32() == u32::MAX,
+                        _ => false,
+                    }
+                {
+                    clears_span_slot = true;
+                }
+            }
+            assert!(clears_span_slot, "{name} is not the SharedString overload");
+        }
     }
 }
 
