@@ -102,9 +102,6 @@ static SECTION_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static SECTION_VIEW_INDIRECT: AtomicBool = AtomicBool::new(false);
 /// The last real section seen selected: what a click on our row puts back. Account until one is seen.
 static LAST_REAL: AtomicU8 = AtomicU8::new(0x01);
-/// The constant word a real label answer carries after its label, copied into ours
-#[cfg(windows)]
-static ANSWER_TAG: AtomicUsize = AtomicUsize::new(0);
 /// Unix milliseconds of the last folder open, for the debounce
 static LAST_OPEN: AtomicU64 = AtomicU64::new(0);
 /// When the group was switched on. Discord restores a selected section of ours at start-up, and that load must not open
@@ -466,39 +463,22 @@ unsafe extern "C-unwind" fn sections_detour(out: usize, id: usize, c: usize, d: 
         return out;
     }
     // SAFETY: SECTIONS_ORIGINAL is the lookup's trampoline, stored by `hook` in init, and it gets its own arguments back.
-    let result = unsafe {
+    unsafe {
         let original: Call = std::mem::transmute(SECTIONS_ORIGINAL.load(Ordering::Relaxed));
         original(out, id, c, d, e, f)
-    };
-    #[cfg(windows)]
-    if out != 0 {
-        // SAFETY: the lookup just wrote its five-word answer into `out`.
-        let words: [usize; 5] = unsafe { std::ptr::read_unaligned(out as *const [usize; 5]) };
-        ANSWER_TAG.store(words[3], Ordering::Relaxed);
     }
-    result
 }
 
-/// Writes the label answer for `label` into `out`: five words on Windows Phoenix 0.1.0, or a 3-word static
-/// `SharedString` (tag 0x18, pointer, length) on Linux Phoenix 2.0.
+/// Writes the label answer for `label` into `out`: a 3-word static `SharedString` (tag 0x18, pointer, length).
+/// Phoenix 2.0 uses this 24-byte return layout on both Windows and Linux.
 ///
 /// # Safety
 /// `out` must be the return slot Discord passed to the section lookup.
 unsafe fn write_answer(out: usize, label: &'static str) {
-    #[cfg(windows)]
-    {
-        let tag = ANSWER_TAG.load(Ordering::Relaxed);
-        let words: [usize; 5] = [0x18, label.as_ptr() as usize, label.len(), tag, 0x18];
-        // SAFETY: the caller passes the lookup's return slot, which is five words long. The label is static, so it outlives it.
-        unsafe { std::ptr::write_unaligned(out as *mut [usize; 5], words) };
-    }
-    #[cfg(not(windows))]
-    {
-        let words: [usize; 3] = [0x18, label.as_ptr() as usize, label.len()];
-        // SAFETY: Phoenix 2.0's section label lookup returns a 24-byte `SharedString` in `out`; writing past 24 bytes
-        // would overwrite saved registers in callers with a 24-byte stack slot.
-        unsafe { std::ptr::write_unaligned(out as *mut [usize; 3], words) };
-    }
+    let words: [usize; 3] = [0x18, label.as_ptr() as usize, label.len()];
+    // SAFETY: Phoenix 2.0's section label lookup returns a 24-byte `SharedString` in `out`; writing past 24 bytes
+    // would overwrite saved registers in callers with a 24-byte stack slot.
+    unsafe { std::ptr::write_unaligned(out as *mut [usize; 3], words) };
 }
 
 /// The selected-section byte in a settings state, when the state pointer is usable
@@ -1413,6 +1393,17 @@ pub(crate) fn log_warn(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_label_answer_stays_within_the_three_word_slot() {
+        let mut slot = [usize::MAX; 5];
+        // SAFETY: the first three words form the 24-byte return slot Discord passes; the rest is a guard.
+        unsafe { write_answer(slot.as_mut_ptr() as usize, "Endcord") };
+        assert_eq!(slot[0], 0x18);
+        assert_eq!(slot[1], "Endcord".as_ptr() as usize);
+        assert_eq!(slot[2], 7);
+        assert_eq!(&slot[3..], &[usize::MAX; 2], "no bytes past the 24-byte SharedString slot");
+    }
 
     #[test]
     fn entries_have_distinct_labels_pages_and_icons_from_real_sections() {
