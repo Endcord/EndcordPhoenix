@@ -419,6 +419,8 @@ fn main() -> ExitCode {
         for hook in status.hooks {
             println!("hook {}: {}", hook.name, if hook.active { "active".to_owned() } else { hook.problem.unwrap_or_default() });
         }
+        let running = status.plugins.iter().filter(|plugin| plugin.running).count();
+        println!("{running} of {} plugins running", status.plugins.len());
         if !status.tripped.is_empty() {
             let names: Vec<&str> = status.tripped.iter().map(|tripped| tripped.name.as_str()).collect();
             println!("turned off after a crash: {} (--reset-guard turns them back on)", names.join(", "));
