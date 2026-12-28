@@ -22,12 +22,11 @@ pub use unix::{HARDENED_RUNTIME, Preload, phoenix_exe, running, spawn, stop, wai
 #[cfg(windows)]
 pub use windows::{install_windows, launch, minimize_when_shown, running, stop};
 
-/// Where the Phoenix installer puts Discord
+/// The newest official versioned Windows Phoenix install, or the older standalone install as a fallback
 #[cfg(windows)]
 pub fn phoenix_exe() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
-    let exe = PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe");
-    exe.is_file().then_some(exe)
+    endcord_common::windows_phoenix_exe(Path::new(&local))
 }
 
 /// The loader (`endcord.dll`, `libendcord.so`, `libendcord.dylib`) next to the running executable

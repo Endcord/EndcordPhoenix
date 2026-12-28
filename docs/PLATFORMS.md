@@ -10,7 +10,10 @@ before Discord's main thread runs. The loader resolves the manifest, hooks what 
 the in-Discord pages, and writes `status.json`. Run `endcord-launch --install` from the release zip to copy it to
 `%LOCALAPPDATA%\Programs\EndcordPhoenix`, add a Start menu shortcut and register it under Apps & Features;
 `endcord-launch --uninstall` removes them. `--restart`, `--plain`, `--no-update`, `--check-update`, `--rollback`,
-`--reset-guard`, `--minimized`, `--exe`, `--dll` and `--home` work as on Linux. Start with Windows uses `endcord-start.exe`
+`--reset-guard`, `--minimized`, `--exe`, `--dll` and `--home` work as on Linux. Without `--exe`, it finds the newest
+official versioned Phoenix install under `%LOCALAPPDATA%\DiscordCanary`, `%LOCALAPPDATA%\DiscordPTB` and
+`%LOCALAPPDATA%\Discord` (Canary, PTB, then Stable) before falling back to the older standalone
+`%LOCALAPPDATA%\DiscordPhoenix\app\Discord.exe`. Start with Windows uses `endcord-start.exe`
 at sign-in (the toggle is kept in `config.json`). Home: `%APPDATA%\EndcordPhoenix`; installed programs:
 `%LOCALAPPDATA%\Programs\EndcordPhoenix`.
 

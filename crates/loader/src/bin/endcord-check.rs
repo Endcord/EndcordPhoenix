@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use endcord_sigscan::{Arch, Format, Image, Layout};
 
-/// The installed Phoenix, where its installer puts it
+/// The installed Phoenix, preferring the current versioned Windows install
 fn installed() -> Option<PathBuf> {
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe"))
+        endcord_common::windows_phoenix_exe(std::path::Path::new(&local))
     } else {
         None
     }

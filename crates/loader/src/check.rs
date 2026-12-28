@@ -168,7 +168,7 @@ mod tests {
     fn everything_checks_out_on_the_installed_build() {
         let path = std::env::var_os("ENDCORD_PHOENIX_EXE")
             .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|local| std::path::PathBuf::from(local).join("DiscordPhoenix").join("app").join("Discord.exe")))
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).and_then(|local| endcord_common::windows_phoenix_exe(&local)))
             .expect("set ENDCORD_PHOENIX_EXE to the Phoenix executable");
         let bytes = std::fs::read(&path).unwrap();
         let image = Image::parse(&bytes, endcord_sigscan::Layout::File).unwrap();

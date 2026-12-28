@@ -177,6 +177,30 @@ pub fn data_folder(os: &str, var: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
     folder.unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The newest official versioned Windows Phoenix executable under `local_appdata`, preferring Canary, then PTB, then
+/// Stable, and falling back to the older standalone `DiscordPhoenix\app\Discord.exe`.
+pub fn windows_phoenix_exe(local_appdata: &Path) -> Option<PathBuf> {
+    for (folder, exe) in [("DiscordCanary", "DiscordCanary.exe"), ("DiscordPTB", "DiscordPTB.exe"), ("Discord", "Discord.exe")] {
+        let Ok(entries) = fs::read_dir(local_appdata.join(folder)) else { continue };
+        let mut versions: Vec<(update::Version, String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let dir = entry.path();
+                let name = dir.file_name()?.to_str()?.to_owned();
+                let version = update::Version::parse(name.strip_prefix("phoenix-")?)?;
+                let candidate = dir.join(exe);
+                candidate.is_file().then_some((version, name, candidate))
+            })
+            .collect();
+        versions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        if let Some((_, _, newest)) = versions.pop() {
+            return Some(newest);
+        }
+    }
+    let legacy = local_appdata.join("DiscordPhoenix").join("app").join("Discord.exe");
+    legacy.is_file().then_some(legacy)
+}
+
 /// Writes through a temporary file and a rename so readers never see half a file. Each write gets its own temporary
 /// file so two threads can't rename each other's half-written one into place.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -937,6 +961,40 @@ mod tests {
         assert_eq!(data_folder("linux", env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")])), PathBuf::from("/data"));
         assert_eq!(data_folder("linux", env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "relative")])), Path::new("/home/a").join(".local").join("share"));
         assert_eq!(data_folder("freebsd", env(&[])), PathBuf::from("."));
+    }
+
+    #[test]
+    fn windows_phoenix_prefers_versioned_channels_over_legacy() {
+        let root = std::env::temp_dir().join(format!("endcord-common-phoenix-{}", std::process::id()));
+        _ = fs::remove_dir_all(&root);
+        let touch = |path: &Path| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"MZ").unwrap();
+        };
+        let legacy = root.join("DiscordPhoenix/app/Discord.exe");
+        let electron = root.join("Discord/app-1.0.9273/Discord.exe");
+        let stable_old = root.join("Discord/phoenix-2.0.9/Discord.exe");
+        let stable_new = root.join("Discord/phoenix-2.0.10/Discord.exe");
+        let ptb = root.join("DiscordPTB/phoenix-2.0.1/DiscordPTB.exe");
+        let canary = root.join("DiscordCanary/phoenix-2.0.0/DiscordCanary.exe");
+        touch(&legacy);
+        touch(&electron);
+        touch(&root.join("Discord/phoenix-nightly/Discord.exe"));
+        assert_eq!(windows_phoenix_exe(&root), Some(legacy.clone()));
+        touch(&stable_old);
+        touch(&stable_new);
+        assert_eq!(windows_phoenix_exe(&root), Some(stable_new.clone()));
+        touch(&ptb);
+        assert_eq!(windows_phoenix_exe(&root), Some(ptb.clone()));
+        touch(&canary);
+        assert_eq!(windows_phoenix_exe(&root), Some(canary.clone()));
+        fs::remove_file(&canary).unwrap();
+        assert_eq!(windows_phoenix_exe(&root), Some(ptb));
+        fs::remove_dir_all(root.join("DiscordPTB")).unwrap();
+        assert_eq!(windows_phoenix_exe(&root), Some(stable_new));
+        fs::remove_dir_all(root.join("Discord")).unwrap();
+        assert_eq!(windows_phoenix_exe(&root), Some(legacy));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

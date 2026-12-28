@@ -110,7 +110,8 @@ fingerprint, Endcord commit, and outcome for every item in the release notes.
 
 ### Start and hooks
 
-- [ ] `endcord-launch` starts the candidate and Discord reaches its normal main window.
+- [ ] `endcord-launch` starts the candidate and Discord reaches its normal main window; without `--exe` on Windows it
+      picks a current versioned Phoenix install rather than the old standalone `DiscordPhoenix` app.
 - [ ] `status.json` reaches `"state": "running"` and lists `client.send_message`, `client.edit_message` and the expected
       platform hooks as active.
 - [ ] The log has no crash-guard entry, no repeated feature failures, and no private message text or toast body.
