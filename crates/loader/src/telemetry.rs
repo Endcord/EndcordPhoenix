@@ -24,7 +24,9 @@ const BLOCKED_URL: &[u8] = b"http://[";
 #[repr(C)]
 struct Pair(usize, usize);
 
-type SendRequest = unsafe extern "C-unwind" fn(usize, usize, *const u8, usize, usize, usize) -> Pair;
+/// The original is a Rust function. On Windows x64, C ABI returns a 16-byte struct through a hidden pointer while
+/// Rust ABI returns it in RAX:RDX, so the detour and its call to the trampoline must keep the Rust ABI.
+type SendRequest = unsafe extern "Rust" fn(usize, usize, *const u8, usize, usize, usize) -> Pair;
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -177,7 +179,7 @@ pub unsafe fn install_at(
     }
 }
 
-unsafe extern "C-unwind" fn send_request_detour(client: usize, method: usize, path_ptr: *const u8, path_len: usize, query: usize, body: usize) -> Pair {
+unsafe extern "Rust" fn send_request_detour(client: usize, method: usize, path_ptr: *const u8, path_len: usize, query: usize, body: usize) -> Pair {
     let _scope = guard::enter(Feature::Telemetry);
     let mut ptr = path_ptr;
     let mut len = path_len;
@@ -205,7 +207,19 @@ unsafe extern "C-unwind" fn send_request_detour(client: usize, method: usize, pa
 
 #[cfg(test)]
 mod tests {
-    use super::is_telemetry_path;
+    use super::{Pair, SendRequest, is_telemetry_path, send_request_detour};
+
+    #[test]
+    fn the_detour_and_the_trampoline_share_the_rust_return_abi() {
+        let _: SendRequest = send_request_detour;
+        unsafe extern "Rust" fn original(a: usize, b: usize, _: *const u8, _: usize, _: usize, _: usize) -> Pair {
+            Pair(a, b)
+        }
+        let call: SendRequest = original;
+        // SAFETY: `original` reads only its scalar arguments and returns them in the Rust ABI's two return words.
+        let pair = unsafe { call(0x1111, 0x2222, std::ptr::null(), 0, 0, 0) };
+        assert_eq!((pair.0, pair.1), (0x1111, 0x2222));
+    }
 
     #[test]
     fn matches_telemetry_routes_only() {
