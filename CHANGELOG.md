@@ -9,7 +9,9 @@
   handles `--install`, `--restart`, updates and rollback. Plugins can hold F1 to F12 back on Linux too.
 - Windows x86-64 gets `endcord-launch --install` and `--uninstall` with a Start menu shortcut and Apps & Features entry.
   Launcher and checker discovery prefer current versioned Phoenix installs (Canary, PTB, Stable) and fall back to the
-  older standalone app. The checker uses the platform's own measured tables when reading PE or ELF images.
+  older standalone app. The launcher verifies injected modules through PSAPI, and the telemetry hook keeps the Rust
+  return ABI on Windows x64 so blocked requests return cleanly. The checker uses the platform's own measured tables
+  when reading PE or ELF images.
 - Windows x86-64 and Linux x86-64 are the release targets. macOS, Android and iOS are set aside for now and aren't built,
   tested or released.
 - Page builders and the serde hooks are measured for Phoenix 2.0: Windows Stable `cd130163-21f0d000-21f0b8cc` and
