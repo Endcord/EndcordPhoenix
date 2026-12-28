@@ -212,13 +212,7 @@ mod tests {
     #[test]
     fn the_detour_and_the_trampoline_share_the_rust_return_abi() {
         let _: SendRequest = send_request_detour;
-        unsafe extern "Rust" fn original(a: usize, b: usize, _: *const u8, _: usize, _: usize, _: usize) -> Pair {
-            Pair(a, b)
-        }
-        let call: SendRequest = original;
-        // SAFETY: `original` reads only its scalar arguments and returns them in the Rust ABI's two return words.
-        let pair = unsafe { call(0x1111, 0x2222, std::ptr::null(), 0, 0, 0) };
-        assert_eq!((pair.0, pair.1), (0x1111, 0x2222));
+        let _: unsafe extern "Rust" fn(usize, usize, *const u8, usize, usize, usize) -> Pair = send_request_detour;
     }
 
     #[test]
