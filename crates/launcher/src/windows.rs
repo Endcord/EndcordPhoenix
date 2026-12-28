@@ -6,14 +6,12 @@ use std::ptr::{null, null_mut};
 use std::time::Duration;
 
 use endcord_common::HOME_VARIABLE;
-use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPMODULE,
-    TH32CS_SNAPPROCESS,
-};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, GetModuleHandleW, GetProcAddress, LoadLibraryExW};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx, VirtualFreeEx};
+use windows_sys::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW};
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, CreateRemoteThread, GetExitCodeThread, OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
@@ -87,7 +85,7 @@ pub fn launch(launch: &Launch<'_>) -> Result<Launched, Error> {
     let thread = Owned(info.hThread);
 
     // SAFETY: `process` is the suspended process just created and only ever runs code there, never in ours.
-    let init = match unsafe { inject(process.0, info.dwProcessId, launch.dll, launch.init_timeout) } {
+    let init = match unsafe { inject(process.0, launch.dll, launch.init_timeout) } {
         Ok(init) => init,
         Err(why) => Init::NotInjected(why),
     };
@@ -137,8 +135,8 @@ const LATE_INIT: Duration = Duration::from_secs(90);
 /// Loads `dll` into the process and runs its `endcord_init` there
 ///
 /// # Safety
-/// `process` must be a handle with full access to process `pid`, one whose main thread hasn't run yet.
-unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Result<Init, String> {
+/// `process` must be a handle with full access to a process whose main thread hasn't run yet.
+unsafe fn inject(process: HANDLE, dll: &Path, timeout: Duration) -> Result<Init, String> {
     let dll = std::path::absolute(dll).map_err(|error| format!("{}: {error}", dll.display()))?;
     if !dll.is_file() {
         return Err(format!("{} doesn't exist", dll.display()));
@@ -173,12 +171,13 @@ unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Re
     let name = dll.file_name().ok_or("the library has no file name")?;
     match loaded? {
         // The exit code is only the low 32 bits of the module's address and can be 0 for a loaded module, so ask the
-        // module list
-        Some(0) if module_base(pid, name).is_none() => return Err("LoadLibraryW failed inside Discord".into()),
+        // module list. PSAPI uses the process handle directly; Toolhelp32 snapshots fail with ERROR_BAD_LENGTH on
+        // suspended Phoenix 2.0 processes.
+        Some(0) if module_base(process, name).is_none() => return Err("LoadLibraryW failed inside Discord".into()),
         None => return Err("LoadLibraryW didn't return in time".into()),
         Some(_) => {}
     }
-    let base = module_base(pid, name).ok_or("the library loaded but isn't in Discord's module list")?;
+    let base = module_base(process, name).ok_or("the library loaded but isn't in Discord's module list")?;
     let offset = export_offset(&dll, c"endcord_init").ok_or("the library has no endcord_init")?;
     // SAFETY: the same library is mapped there at `base`, so this is its `endcord_init`, which takes one pointer it ignores.
     Ok(match unsafe { remote_call(process, base + offset, null(), timeout, LATE_INIT) }? {
@@ -189,26 +188,42 @@ unsafe fn inject(process: HANDLE, pid: u32, dll: &Path, timeout: Duration) -> Re
     })
 }
 
-/// Where `name` is loaded in process `pid`
-fn module_base(pid: u32, name: &OsStr) -> Option<usize> {
-    // SAFETY: takes no pointers. The snapshot is closed when `snapshot` drops.
-    let snapshot = Owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid) });
-    if snapshot.0 == INVALID_HANDLE_VALUE {
+/// Where `name` is loaded in process `process`
+fn module_base(process: HANDLE, name: &OsStr) -> Option<usize> {
+    let wanted = name.to_string_lossy().to_lowercase();
+    // 2048 entries leave room for a normal process; the loop grows it if a build loads more modules.
+    let mut modules = vec![null_mut::<c_void>(); 2048];
+    loop {
+        let bytes = modules.len().checked_mul(size_of::<HMODULE>()).and_then(|bytes| u32::try_from(bytes).ok())?;
+        let mut needed = 0u32;
+        // SAFETY: `modules` is writable for `bytes`, and `needed` is the sole output written besides the array.
+        let ok = unsafe { EnumProcessModules(process, modules.as_mut_ptr(), bytes, &mut needed) };
+        let needed = usize::try_from(needed).ok()?;
+        if ok == 0 || needed > modules.len() * size_of::<HMODULE>() {
+            let count = needed / size_of::<HMODULE>();
+            if count <= modules.len() || count > 16_384 {
+                return None;
+            }
+            modules.resize(count, null_mut());
+            continue;
+        }
+        let count = (needed / size_of::<HMODULE>()).min(modules.len());
+        let mut buffer = vec![0u16; 1024];
+        for &module in &modules[..count] {
+            if module.is_null() {
+                continue;
+            }
+            // SAFETY: `process` is open, `module` came from its module list, and `buffer` has `buffer.len()` units.
+            let length = unsafe { GetModuleBaseNameW(process, module, buffer.as_mut_ptr(), buffer.len() as u32) };
+            if length == 0 || length as usize > buffer.len() {
+                continue;
+            }
+            if OsString::from_wide(&buffer[..length as usize]).to_string_lossy().to_lowercase() == wanted {
+                return Some(module as usize);
+            }
+        }
         return None;
     }
-    let mut entry = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
-    let wanted = name.to_string_lossy().to_lowercase();
-    // SAFETY: the snapshot is open, and `entry` carries its own size, so the call writes only that much.
-    let mut more = unsafe { Module32FirstW(snapshot.0, &mut entry) } != 0;
-    while more {
-        let length = entry.szModule.iter().position(|&c| c == 0).unwrap_or(entry.szModule.len());
-        if OsString::from_wide(&entry.szModule[..length]).to_string_lossy().to_lowercase() == wanted {
-            return Some(entry.modBaseAddr as usize);
-        }
-        // SAFETY: as above.
-        more = unsafe { Module32NextW(snapshot.0, &mut entry) } != 0;
-    }
-    None
 }
 
 /// An export's offset in its library, found by mapping the library here without running it
@@ -497,4 +512,21 @@ pub fn install_windows(paths: &endcord_common::Paths, install: bool) -> Result<S
     powershell(&script).map_err(|error| format!("couldn't create the Start menu shortcut: {error}"))?;
     write_uninstall_entries(&folder, &folder.join("endcord-launch.exe"))?;
     Ok(format!("installed Endcord to {} and wrote {}", folder.display(), shortcut.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_main_module_through_the_process_handle() {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap();
+        // SAFETY: GetCurrentProcess returns a pseudo handle to this process, valid for its lifetime.
+        let process = unsafe { GetCurrentProcess() };
+        assert!(module_base(process, name).is_some());
+        assert!(module_base(process, OsStr::new("no-such-endcord-module.dll")).is_none());
+    }
 }
