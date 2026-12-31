@@ -28,6 +28,19 @@ cargo test --locked --release -p endcord-common --test packaged_update -- --igno
 
 This runs against a temporary install and a disposable signing key. The rollback comparison checks the prior files byte for byte.
 
+## Standalone setup
+
+The release workflow also builds `endcord-phoenix-setup-windows-x64.exe` and
+`endcord-phoenix-setup-linux-x64.run`. Setup downloads the latest stable release from
+the official repository, verifies its signed version, checksums and executable formats,
+then runs the verified launcher with `--install` in a temporary folder. It refuses to
+replace an existing install; use the built-in updater instead. No elevation is needed.
+
+On Linux, setup needs curl and the same system libraries as the release. Run
+`chmod +x endcord-phoenix-setup-linux-x64.run` before opening it.
+`endcord-setup --verify` downloads and verifies the published files without installing
+anything. Test Windows setup in a clean user session before publishing it.
+
 ## Signed updates
 
 `SHA256SUMS` comes through the same channel as the files it lists, so on its own it only catches a broken download.

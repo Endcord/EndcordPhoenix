@@ -48,6 +48,7 @@ jobs:
           Copy-Item README.md, LICENSE $out
           Compress-Archive -Path "$out/*" -DestinationPath "$out.zip"
           Copy-Item "$out/endcord.dll", "$out/endcord-launch.exe", "$out/endcord-start.exe", "$out/endcord-check.exe" .
+          Copy-Item target/release/endcord-setup.exe endcord-phoenix-setup-windows-x64.exe
       - name: Smoke-test Windows archive and signed update
         shell: pwsh
         run: |
@@ -75,6 +76,7 @@ jobs:
           name: windows-x64
           path: |
             endcord-phoenix-windows-x64.zip
+            endcord-phoenix-setup-windows-x64.exe
             endcord.dll
             endcord-launch.exe
             endcord-start.exe
@@ -99,6 +101,7 @@ jobs:
           cp target/release/libendcord.so target/release/endcord-launch target/release/endcord-check README.md LICENSE "$out"
           tar -czf "$out.tar.gz" "$out"
           cp "$out/libendcord.so" "$out/endcord-launch" "$out/endcord-check" .
+          cp target/release/endcord-setup endcord-phoenix-setup-linux-x64.run
       - name: Smoke-test Linux archive and signed update
         run: |
           mkdir package-smoke
@@ -120,6 +123,7 @@ jobs:
           name: linux-x64
           path: |
             endcord-phoenix-linux-x64.tar.gz
+            endcord-phoenix-setup-linux-x64.run
             libendcord.so
             endcord-launch
             endcord-check
@@ -145,7 +149,8 @@ jobs:
         run: |
           cd release-files
           sha256sum endcord.dll endcord-launch.exe endcord-start.exe endcord-check.exe endcord-phoenix-windows-x64.zip \
-            libendcord.so endcord-launch endcord-check endcord-phoenix-linux-x64.tar.gz > SHA256SUMS
+            libendcord.so endcord-launch endcord-check endcord-phoenix-linux-x64.tar.gz \
+            endcord-phoenix-setup-windows-x64.exe endcord-phoenix-setup-linux-x64.run > SHA256SUMS
           # Signed with the hashes, so an old signed release can't be published again under a newer tag
           echo "version $RELEASE_TAG" >> SHA256SUMS
       - name: Create release draft
