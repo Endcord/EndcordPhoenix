@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use endcord_common::{Paths, Status};
 use endcord_launcher::{Init, Launch, launch, running};
 
-/// The workspace's debug output, with `endcord.dll` and the examples
+/// The workspace's build output, with `endcord.dll` and the examples
 fn build_dir() -> PathBuf {
     let target = option_env!("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-    target.join("debug")
+    target.join(if cfg!(debug_assertions) { "debug" } else { "release" })
 }
 
 #[test]

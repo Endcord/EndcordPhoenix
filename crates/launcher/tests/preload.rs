@@ -8,10 +8,10 @@ use std::time::Duration;
 use endcord_common::{LOADER_FILE, Paths, REPORT_ONLY};
 use endcord_launcher::{Preload, spawn, wait_for_status};
 
-/// The workspace's debug output, with the loader and the examples
+/// The workspace's build output, with the loader and the examples
 fn build_dir() -> PathBuf {
     let target = option_env!("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-    target.join("debug")
+    target.join(if cfg!(debug_assertions) { "debug" } else { "release" })
 }
 
 #[test]

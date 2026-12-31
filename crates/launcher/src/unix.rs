@@ -253,12 +253,17 @@ mod install_tests {
     #[test]
     fn running_matches_only_the_target_install_including_retired_builds() {
         let root = std::env::temp_dir().join(format!("endcord-launcher-channels-{}", std::process::id()));
+        let fifo = root.join("wait");
+        fs::create_dir_all(&root).unwrap();
+        assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let shell = if Path::new("/bin/bash").is_file() { "/bin/bash" } else { "/usr/bin/bash" };
         let executable = |channel: &str, version: &str| root.join(channel).join(format!("phoenix-{version}/bin/discord-phoenix"));
         let start = |exe: &Path| {
             fs::create_dir_all(exe.parent().unwrap()).unwrap();
-            // Copy out of process so a concurrent test cannot inherit the writable executable descriptor.
-            assert!(Command::new("cp").arg("/bin/sleep").arg(exe).status().unwrap().success());
-            Command::new(exe).arg("30").spawn().unwrap()
+            // A copied shell blocks on a FIFO read, so its /proc/PID/exe names this path. Coreutils binaries
+            // reject an unknown argv[0], so they cannot stand in for discord-phoenix here.
+            fs::copy(shell, exe).unwrap();
+            Command::new(exe).arg("-c").arg("read -r _ < \"$1\"").arg("bash").arg(&fifo).spawn().unwrap()
         };
         let old_path = executable("discordcanary", "2.0.1");
         let target = executable("discordcanary", "2.0.2");
