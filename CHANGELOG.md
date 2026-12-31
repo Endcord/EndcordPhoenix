@@ -81,8 +81,9 @@
   Reload keeps existing settings when a settings file cannot be read.
 - Bounds-check the existing read-only theme icon color access. Verify local signed plugin catalog indexes and source
   hashes for confirmed disabled install, update and rollback. Network fetching and freshness enforcement are not shipped.
-- Validated with synthetic tests and Linux/Windows builds; live Windows Stable/PTB validation is still required before
-  publishing. GET message history and arbitrary HTTP routes are not intercepted.
+- Validated with synthetic tests and Linux/Windows builds. Live Windows settings-page checks passed on Development
+  2.0.102043. Stable and PTB live UI checks remain blocked by account access. GET message history and arbitrary HTTP
+  routes are not intercepted.
 
 ### Plugins and settings
 

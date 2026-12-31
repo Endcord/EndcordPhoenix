@@ -102,6 +102,26 @@ exited successfully, the client terminated cleanly and the temporary profile was
 There were no crash/fault markers or gateway events. Virtual display capture was unavailable.
 Signed-in interactions, visual settings and live Windows runs remain unverified.
 
+## Windows live report (0.1.0, 2027-01-01)
+
+A live Windows check was reported on Discord Development Phoenix 2.0.102043 with commit `ae7b267` and package
+SHA-256 `c7cd9f149f8b762728d45c14d6fcf7f5c41a5b4809ec5da051f0ad968ffb13c6`. It used a separate `dev-home` and left
+the real `%APPDATA%\EndcordPhoenix` settings untouched.
+
+- Stable 2.0.102170 `endcord-check --full` passed 17/17.
+- Development 2.0.102043 `endcord-check --full` passed 15/17. `client.edit_message` and
+  `message_logger.menu` are unavailable there and the Endcord page showed them as warnings.
+- Endcord, Plugins and Updater pages opened and stayed open. Plugins showed 123 total, search, tags and cards.
+- The Silent Typing settings panel opened. Hide typing was toggled on and off, and
+  `dev-home\settings\silent-typing.json` updated each time.
+- Start minimized was toggled on the Endcord page. The page redrew at once and `config.json` recorded
+  `start_minimized: true`.
+- After restart with the same `dev-home`, all three pages opened and both settings were preserved.
+- No crash, blank page, hang, silent exit or lost setting was observed.
+
+Stable and PTB live UI checks remain open because the test account had no access on Stable and PTB was
+blocked by the account gate.
+
 ## Live release checklist
 
 Use a clean unpacked candidate archive and a separate `ENDCORD_HOME` for each Phoenix channel. Start with Stable and PTB
