@@ -109,23 +109,28 @@ unsafe extern "win64" fn call_detour(value: u64) -> u64 {
 
 #[cfg(target_arch = "x86_64")]
 fn call_caller(indirect: bool) -> &'static [u8] {
-    // mov ecx,21; call ...; ret; padding; lea eax,[rcx+1]; ret; ... pointer slot at +24 for the indirect call
-    let mut code = vec![0x90u8; 32];
-    code[0..5].copy_from_slice(&[0xB9, 21, 0, 0, 0]);
-    if indirect {
-        code[5..7].copy_from_slice(&[0xFF, 0x15]);
-        code[7..11].copy_from_slice(&(13i32).to_le_bytes());
-        code[11] = 0xC3;
+    // sub rsp,28h shadow space; mov ecx,21; call ...; add rsp,28h; ret; padding;
+    // lea eax,[rcx+1]; ret; padding; pointer slot at +32 for the indirect call
+    let mut code = vec![0x90u8; 40];
+    code[0..4].copy_from_slice(&[0x48, 0x83, 0xEC, 0x28]);
+    code[4..9].copy_from_slice(&[0xB9, 21, 0, 0, 0]);
+    let call_len = if indirect {
+        code[9..11].copy_from_slice(&[0xFF, 0x15]);
+        code[11..15].copy_from_slice(&17i32.to_le_bytes());
+        6
     } else {
-        code[5] = 0xE8;
-        code[6..10].copy_from_slice(&6i32.to_le_bytes());
-        code[10] = 0xC3;
-    }
-    code[16..20].copy_from_slice(&[0x8D, 0x41, 0x01, 0xC3]);
+        code[9] = 0xE8;
+        code[10..14].copy_from_slice(&10i32.to_le_bytes());
+        5
+    };
+    let after = 9 + call_len;
+    code[after..after + 4].copy_from_slice(&[0x48, 0x83, 0xC4, 0x28]);
+    code[after + 4] = 0xC3;
+    code[24..28].copy_from_slice(&[0x8D, 0x41, 0x01, 0xC3]);
     let page = executable(&code);
     if indirect {
-        // SAFETY: `page` is a fresh read-write-execute mapping 32 bytes long and the pointer slot is at +24.
-        unsafe { *(page.as_ptr().add(24) as *mut u64) = page.as_ptr().add(16) as u64 };
+        // SAFETY: `page` is a fresh read-write-execute mapping of 40 bytes and the pointer slot is at +32.
+        unsafe { *(page.as_ptr().add(32) as *mut u64) = page.as_ptr().add(24) as u64 };
     }
     page
 }
@@ -134,8 +139,8 @@ fn call_caller(indirect: bool) -> &'static [u8] {
 fn check_call_hook(indirect: bool) {
     let page = call_caller(indirect);
     let call_len = if indirect { 6 } else { 5 };
-    let site = &page[5..5 + call_len];
-    let target = page.as_ptr() as usize + 16;
+    let site = &page[9..9 + call_len];
+    let target = page.as_ptr() as usize + 24;
     // SAFETY: the hand-assembled caller takes no arguments, returns u64 and is not running.
     let run = || unsafe { std::mem::transmute::<usize, unsafe extern "win64" fn() -> u64>(page.as_ptr() as usize)() };
     assert_eq!(run(), 22, "before the call is patched");
