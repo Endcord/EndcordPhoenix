@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1 - 2027-01-01
+
+### Fixes
+
+- The launcher and checker prefer Stable, then Canary, PTB and Development Phoenix installs on Windows and Linux when
+  `--exe` is not given. The Windows Start menu shortcut resolves the current install on each start instead of pinning
+  one channel executable. This fixes installs that opened an unsupported Canary build instead of Stable.
+- The Windows and Linux release assets now include the signed standalone setup programs.
+
 ## 0.1.0 - 2027-01-01
 
 ### Platforms
