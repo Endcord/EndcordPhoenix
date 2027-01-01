@@ -105,14 +105,6 @@ mod setup {
         }
     }
 
-    fn absent(path: &Path) -> Result<(), String> {
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Ok(_) => Err("Endcord Phoenix is already installed. Use its updater instead.".into()),
-            Err(error) => Err(format!("couldn't check the install folder: {error}")),
-        }
-    }
-
     fn installation_home() -> Result<PathBuf, String> {
         let folder = endcord_common::data_folder(std::env::consts::OS, |name| std::env::var_os(name).map(PathBuf::from));
         if !folder.is_absolute() {
@@ -122,16 +114,6 @@ mod setup {
         if !home.is_absolute() {
             return Err("Endcord's home must be an absolute path".into());
         }
-        #[cfg(windows)]
-        {
-            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|path| path.is_absolute()).ok_or("couldn't find LOCALAPPDATA")?;
-            absent(&local.join("Programs/EndcordPhoenix"))?;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            absent(&home.join("bin"))?;
-            absent(&folder.join("EndcordNative/bin"))?;
-        }
         Ok(home)
     }
 
@@ -139,7 +121,7 @@ mod setup {
         let scratch = Scratch::new()?;
         scratch.write(payload)?;
         let launcher = if cfg!(windows) { "endcord-launch.exe" } else { "endcord-launch" };
-        // Check again after downloading. Do not use setup to replace an existing installation.
+        // Check again after downloading.
         if installation_home()? != home {
             return Err("the install folder changed".into());
         }
@@ -172,11 +154,45 @@ mod setup {
     }
 
     #[cfg(target_os = "linux")]
+    fn dialog(program: &str, args: &[&str]) -> Option<bool> {
+        match std::process::Command::new(program).args(args).status() {
+            Ok(status) => Some(status.success()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(false),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn confirm() -> bool {
-        print!("Install Endcord Phoenix for this user? [y/N] ");
-        _ = std::io::stdout().flush();
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
+        use std::io::{IsTerminal, Write};
+        let prompt = "Install or update Endcord Phoenix for this user? Close Discord Phoenix first. The latest signed release will be downloaded from GitHub.";
+        if std::io::stdin().is_terminal() {
+            print!("{prompt} [y/N] ");
+            _ = std::io::stdout().flush();
+            let mut line = String::new();
+            return std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes" | "Yes");
+        }
+        dialog("kdialog", &["--title", "Endcord Phoenix Setup", "--yesno", prompt])
+            .or_else(|| dialog("zenity", &["--question", "--title", "Endcord Phoenix Setup", "--text", prompt]))
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn show_message(text: &str, error: bool) {
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() {
+            if error {
+                eprintln!("{text}");
+            } else {
+                println!("{text}");
+            }
+            return;
+        }
+        let kind = if error { "--error" } else { "--msgbox" };
+        if dialog("kdialog", &["--title", "Endcord Phoenix Setup", kind, text]).is_none() {
+            let kind = if error { "--error" } else { "--info" };
+            _ = dialog("zenity", &["--title", "Endcord Phoenix Setup", kind, "--text", text]);
+        }
     }
 
     pub fn run() -> Result<(), String> {
@@ -199,11 +215,11 @@ mod setup {
         let payload = download(|url, limit| endcord_launcher::http::get(url, None, limit, Duration::from_secs(120)))?;
         if let Some(home) = home {
             install(&payload, &home)?;
-            let message = format!("Endcord Phoenix {} installed. Open it from your application menu.", payload.tag);
+            let done = format!("Endcord Phoenix {} installed. Open it from your application menu.", payload.tag);
             #[cfg(windows)]
-            dialog(&message, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION);
+            dialog(&done, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION);
             #[cfg(target_os = "linux")]
-            println!("{message}");
+            show_message(&done, false);
         } else {
             println!("Verified {} ({} files)", payload.tag, payload.files.len());
         }
@@ -283,7 +299,9 @@ fn main() -> std::process::ExitCode {
             {
                 setup::dialog(&error, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR);
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            setup::show_message(&error, true);
+            #[cfg(not(any(windows, target_os = "linux")))]
             eprintln!("{error}");
             std::process::ExitCode::FAILURE
         }
