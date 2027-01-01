@@ -28,6 +28,7 @@ pub mod activity;
 pub mod backup;
 pub mod boot;
 pub mod guard;
+pub mod i18n;
 pub mod p256;
 pub mod page;
 pub mod pe;
@@ -401,6 +402,7 @@ pub fn valid_plugin_id(id: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub language: i18n::Language,
     /// Plugin id to on/off. A plugin not listed is off.
     pub plugins: BTreeMap<String, bool>,
     /// The Discord.exe to start, if not the usual Phoenix install
@@ -451,6 +453,7 @@ impl Default for Config {
             prerelease_updates: false,
             auto_update: false,
             start_on_login: false,
+            language: i18n::Language::default(),
             start_minimized: false,
             settings_location: SettingsLocation::default(),
             debug_log: false,

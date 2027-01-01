@@ -72,7 +72,9 @@ impl Drop for ApiPermit {
 
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
-        let session_storage = Config::load(&paths).session_only_storage.then(RwLock::default);
+        let config = Config::load(&paths);
+        config.language.activate();
+        let session_storage = config.session_only_storage.then(RwLock::default);
         Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default(), session_storage }
     }
 
@@ -196,7 +198,7 @@ impl Host for PhoenixHost {
     }
 
     fn language(&self) -> String {
-        "en".into()
+        endcord_common::i18n::Language::active().code().into()
     }
 
     fn pet(&self, plugin: &str, spec: &str) -> u32 {
