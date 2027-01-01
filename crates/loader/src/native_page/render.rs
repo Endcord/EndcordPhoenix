@@ -146,7 +146,7 @@ impl Ui<'_> {
         unsafe {
             let mut column = self.column(SECTION_GAP);
             if !title.is_empty() {
-                let language = endcord_common::i18n::Language::active();
+                let language = self.language;
                 let icon = match title {
                     value if value == language.text("General") => Some("Settings"),
                     value if value == language.text("Privacy") => Some("Shield"),
@@ -264,7 +264,7 @@ impl Ui<'_> {
                     let title = self.finish(&mut title);
                     self.push(&mut top, title);
                     if settings.is_some()
-                        && let Some(gear) = self.icon_button(ICON_SETTINGS, endcord_common::i18n::Language::active().text("Settings"))
+                        && let Some(gear) = self.icon_button(ICON_SETTINGS, self.language.text("Settings"))
                     {
                         self.push(&mut top, gear);
                     }
@@ -364,7 +364,7 @@ impl Ui<'_> {
                     let field = self.fixed(COLOR_FIELD_WIDTH, field);
                     self.push(&mut top, field);
                     if clear.is_some()
-                        && let Some(cross) = self.icon_button(ICON_CLOSE, endcord_common::i18n::Language::active().text("Clear"))
+                        && let Some(cross) = self.icon_button(ICON_CLOSE, self.language.text("Clear"))
                     {
                         self.push(&mut top, cross);
                     }
@@ -961,20 +961,18 @@ impl Ui<'_> {
             {
                 let dropper = self.icon(ICON_EYEDROPPER);
                 let dropping = picker.dropping;
-                if let Some(button) =
-                    self.clickable_with(endcord_common::i18n::Language::active().text("Pick a colour from the screen"), vec![dropper], false, |style| {
-                        pad(style, 4.0);
-                        for corner in 0..4 {
-                            set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
-                        }
-                        if dropping {
-                            let [h, s, l] = BRAND;
-                            set(style, style::BACKGROUND, 0u64);
-                            set(style, style::BACKGROUND + 8, [h, s, l, 0.3f32]);
-                            std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
-                        }
-                    })
-                {
+                if let Some(button) = self.clickable_with(self.language.text("Pick a colour from the screen"), vec![dropper], false, |style| {
+                    pad(style, 4.0);
+                    for corner in 0..4 {
+                        set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
+                    }
+                    if dropping {
+                        let [h, s, l] = BRAND;
+                        set(style, style::BACKGROUND, 0u64);
+                        set(style, style::BACKGROUND + 8, [h, s, l, 0.3f32]);
+                        std::ptr::write_bytes(style.add(style::BACKGROUND + 0x18), 0, 0x30);
+                    }
+                }) {
                     self.push(&mut middle, button);
                 }
             }
@@ -997,7 +995,7 @@ impl Ui<'_> {
             for (index, hue) in picker.hues.iter().enumerate() {
                 let end = picker.hues.get(index + 1).map_or(picker.hues[0].rgb, |next| next.rgb);
                 let (first, last, picked) = (index == 0, index + 1 == count, hue.picked);
-                let name = endcord_common::i18n::Language::active().render("Hue {0}", &[&(index * 360 / count.max(1)).to_string()]);
+                let name = self.language.render("Hue {0}", &[&(index * 360 / count.max(1)).to_string()]);
                 if let Some(cell) = self.clickable_with(&name, Vec::new(), false, |style| {
                     set(style, style::SIZE, pixels(slice));
                     set(style, style::SIZE + 8, pixels(14.0));
@@ -1051,7 +1049,7 @@ impl Ui<'_> {
                 let cell = self.finish(&mut cell);
                 self.push(&mut numbers, cell);
             }
-            if let Some(mode) = self.icon_button(ICON_ARROWS_UP_DOWN, endcord_common::i18n::Language::active().text("Switch between RGB, HSL and hex")) {
+            if let Some(mode) = self.icon_button(ICON_ARROWS_UP_DOWN, self.language.text("Switch between RGB, HSL and hex")) {
                 self.push(&mut numbers, mode);
             }
             let numbers = self.finish(&mut numbers);
@@ -1059,11 +1057,7 @@ impl Ui<'_> {
             if picker.dropping {
                 self.push(
                     &mut panel,
-                    self.text(
-                        TEXT_SMALL,
-                        endcord_common::i18n::Language::active().text("Click anywhere in Discord to take its colour. Esc puts the eyedropper away."),
-                        Tone::Brand,
-                    ),
+                    self.text(TEXT_SMALL, self.language.text("Click anywhere in Discord to take its colour. Esc puts the eyedropper away."), Tone::Brand),
                 );
             }
 
@@ -1158,7 +1152,7 @@ impl Ui<'_> {
                 self.push(&mut field, clickable);
             }
             if search.clear
-                && let Some(clear) = self.icon_button(ICON_CLOSE, endcord_common::i18n::Language::active().text("Clear search"))
+                && let Some(clear) = self.icon_button(ICON_CLOSE, self.language.text("Clear search"))
             {
                 self.push(&mut field, clear);
             }

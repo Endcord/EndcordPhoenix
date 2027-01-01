@@ -174,7 +174,7 @@
   "Settings": "Настройки",
   "Update automatically": "Обновлять автоматически",
   "Include pre-releases": "Включать предварительные версии",
-  "If this version broke something. Discord restarts on it.": "Если эта версия что-то сломала, на ней снова разгорается разлад.",
+  "If this version broke something. Discord restarts on it.": "Если текущая версия работает неправильно, верните предыдущую. Discord перезапустится с ней.",
   "Go back": "Вернуться к предыдущей версии",
   "Safety": "Безопасность",
   "Signature: waiting. No release key is set up yet, so updates are checked against the release's SHA256SUMS only": "Ожидание проверки подписи. Ключ выпуска ещё не настроен, поэтому обновления проверяются только по файлу SHA256SUMS.",
@@ -854,5 +854,15 @@
   "{0} and {1}": "{0} и {1}",
   "Turned on since Discord last stayed up: {0}.": "Плагины, включённые после последнего стабильного запуска Discord: {0}.",
   "Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.": "При перезапуске сохранённые данные плагина {0} будут удалены безвозвратно. Остальные плагины и все настройки сохранятся.",
-  "{0} is ready to install": "Версия {0} готова к установке"
+  "{0} is ready to install": "Версия {0} готова к установке",
+  "{0} crashed Discord on this build": "Сбой Discord в этой сборке вызвали: {0}",
+  "{0} didn't start ({1})": "Не удалось запустить {0} ({1})",
+  "{0} logged {1} errors": "Плагин {0}. Ошибок в журнале: {1}",
+  "{0} plugins have trouble": "Плагины с ошибками: {0}",
+  "v{0} installs when Discord restarts": "Версия {0} установится при перезапуске Discord",
+  "v{0} is skipped since you went back from it. Newer releases install as usual once updates are on.": "Версия {0} пропущена после отката. Если обновления включены, более новые версии установятся как обычно.",
+  "Go back to v{0}": "Вернуться к версии {0}",
+  "Installed files: checked, they match the v{0} release ({1})": "Установленные файлы проверены и соответствуют версии {0} ({1})",
+  "Installed files: failed. {0} changed after the update put it in. Reinstall Endcord": "Проверка файлов не пройдена. После обновления изменился файл {0}. Переустановите Endcord.",
+  "Going back: v{0} is kept for the button above, and comes back on its own if an update keeps closing early": "Версия {0} сохранена для отката. Она восстановится автоматически, если после обновления Discord несколько раз подряд завершится вскоре после запуска."
 }

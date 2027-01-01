@@ -3,7 +3,7 @@ use endcord_common::{Config, i18n::Language};
 use endcord_runtime::{Engine, Options, StandIn};
 #[test]
 fn builtin_settings_render_in_every_language() {
-    use endcord_common::page::{self, Block, Card, Catalog, PluginMeta, View};
+    use endcord_common::page::{self, Block, Card, Catalog, Item, PluginMeta, View};
     use endcord_common::{Paths, tab};
 
     let root = std::env::temp_dir().join(format!("endcord-lang-audit-{}", std::process::id()));
@@ -56,14 +56,28 @@ fn builtin_settings_render_in_every_language() {
                 continue;
             }
             assert!(description.contains(lang.text(&meta.description)), "{id} {lang:?}: {description}");
+            if let Some(warning) = &meta.warning {
+                assert_eq!(popup.warning.as_deref(), Some(lang.text(warning)), "{id} {lang:?}");
+            }
             let mut screens = std::collections::BTreeMap::new();
-            screens.insert(String::new(), format!("{popup:?}"));
+            screens.insert(String::new(), (popup.items.clone(), Vec::<String>::new()));
             for field in meta.settings.as_object().into_iter().flatten().map(|(_, f)| f).chain(meta.actions.as_object().into_iter().flatten().map(|(_, f)| f)) {
                 let route = if field["opens"].is_string() { "" } else { field["page"].as_str().unwrap_or_default() };
                 let screen = screens.entry(route.to_string()).or_insert_with(|| {
                     let profile = id == page::PROFILE_PLUGIN && route == "profile";
                     let state = View { plugin_page: (!profile).then(|| (id.clone(), route.into())), ..View::default() };
-                    format!("{:?}", page::build(&paths, if profile { "profile" } else { "plugins" }, &catalog, "0.1.0", &state))
+                    let page = page::build(&paths, if profile { "profile" } else { "plugins" }, &catalog, "0.1.0", &state);
+                    let buttons = page.header.buttons.into_iter().map(|button| button.label).collect();
+                    let items = page
+                        .blocks
+                        .into_iter()
+                        .filter_map(|block| match block {
+                            Block::Section(section) => Some(section.items),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                    (items, buttons)
                 });
                 let key = if field["type"].is_string() { "description" } else { "label" };
                 if let Some(label) = field[key].as_str() {
@@ -89,7 +103,28 @@ fn builtin_settings_render_in_every_language() {
                     {
                         missing.insert(format!("untranslated {id} {lang:?} {label}"));
                     }
-                    if !screen.contains(&format!("{localized:?}")) {
+                    let (items, header_buttons) = screen;
+                    let present = if key == "description" {
+                        items.iter().any(|item| match item {
+                            Item::Switch { label, description, .. } | Item::Choices { label, description, .. } | Item::Dropdown { label, description, .. } => {
+                                label == localized && field["note"].as_str().is_none_or(|note| description == lang.text(note))
+                            }
+                            Item::Text { label, description, text, placeholder, .. } | Item::Color { label, description, text, placeholder, .. } => {
+                                label == localized
+                                    && field["note"].as_str().is_none_or(|note| description == lang.text(note))
+                                    && (!*placeholder || field["placeholder"].as_str().is_none_or(|source| text == lang.text(source)))
+                            }
+                            _ => false,
+                        })
+                    } else {
+                        header_buttons.iter().any(|label| label == localized)
+                            || items.iter().any(|item| match item {
+                                Item::Button { button, .. } => button.label == localized,
+                                Item::Choices { choices, .. } => choices.iter().any(|button| button.label == localized),
+                                _ => false,
+                            })
+                    };
+                    if !present {
                         missing.insert(format!("{id} {lang:?} {label}"));
                     }
                 }

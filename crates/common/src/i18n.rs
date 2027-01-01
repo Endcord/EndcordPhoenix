@@ -1,7 +1,7 @@
 use crate::page::{Block, Button, Card, Dropdown, Item, Page};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock};
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -14,7 +14,6 @@ pub enum Language {
     Fr,
 }
 
-static ACTIVE: RwLock<Language> = RwLock::new(Language::En);
 type Dictionary = HashMap<String, String>;
 
 macro_rules! dictionary {
@@ -46,14 +45,6 @@ impl Language {
             Self::Es => "es",
             Self::Fr => "fr",
         }
-    }
-
-    pub fn activate(self) {
-        *ACTIVE.write().unwrap_or_else(|error| error.into_inner()) = self;
-    }
-
-    pub fn active() -> Self {
-        *ACTIVE.read().unwrap_or_else(|error| error.into_inner())
     }
 
     fn dictionary(self) -> Option<&'static Dictionary> {

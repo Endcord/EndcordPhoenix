@@ -47,7 +47,7 @@ fn heading() -> &'static str {
 }
 
 pub(crate) fn label(index: usize) -> &'static str {
-    endcord_common::i18n::Language::active().sidebar(ENTRIES[index].label)
+    PATHS.get().map(|paths| Config::load(paths).language).unwrap_or_default().sidebar(ENTRIES[index].label)
 }
 
 /// One sidebar row. `label` is also the page's title in the header bar, and `page` names a `common::page::build` page.

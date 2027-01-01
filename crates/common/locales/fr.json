@@ -174,7 +174,7 @@
   "Settings": "Paramètres",
   "Update automatically": "Mettre à jour automatiquement",
   "Include pre-releases": "Inclure les préversions",
-  "If this version broke something. Discord restarts on it.": "Si cette version a cassé quelque chose. Discord redémarre dessus.",
+  "If this version broke something. Discord restarts on it.": "Si la version actuelle pose problème, revenez à la précédente. Discord redémarrera avec cette version.",
   "Go back": "Revenir à la version précédente",
   "Safety": "Sécurité",
   "Signature: waiting. No release key is set up yet, so updates are checked against the release's SHA256SUMS only": "Signature : en attente. Aucune clé de sortie n'est encore configurée, de sorte que les mises à jour sont vérifiées contre les SHA256SUMS de la version seulement",
@@ -854,5 +854,15 @@
   "{0} and {1}": "{0} et {1}",
   "Turned on since Discord last stayed up: {0}.": "Extensions activées depuis le dernier démarrage stable de Discord : {0}.",
   "Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.": "Les données enregistrées de {0} seront définitivement supprimées au redémarrage. Les autres extensions et tous les paramètres seront conservés.",
-  "{0} is ready to install": "La version {0} est prête à être installée"
+  "{0} is ready to install": "La version {0} est prête à être installée",
+  "{0} crashed Discord on this build": "Ces composants ont fait planter Discord dans cette version : {0}",
+  "{0} didn't start ({1})": "Impossible de démarrer {0} ({1})",
+  "{0} logged {1} errors": "{0} a enregistré {1} erreurs",
+  "{0} plugins have trouble": "Extensions en difficulté : {0}",
+  "v{0} installs when Discord restarts": "La version {0} sera installée au redémarrage de Discord",
+  "v{0} is skipped since you went back from it. Newer releases install as usual once updates are on.": "La version {0} a été ignorée après le retour à la version précédente. Les versions plus récentes seront installées normalement si les mises à jour sont activées.",
+  "Go back to v{0}": "Revenir à la version {0}",
+  "Installed files: checked, they match the v{0} release ({1})": "Les fichiers installés correspondent à la version {0} ({1})",
+  "Installed files: failed. {0} changed after the update put it in. Reinstall Endcord": "Échec de la vérification des fichiers. {0} a changé après la mise à jour. Réinstallez Endcord.",
+  "Going back: v{0} is kept for the button above, and comes back on its own if an update keeps closing early": "La version {0} est conservée pour permettre un retour. Elle sera restaurée automatiquement si Discord continue de se fermer peu après son démarrage à la suite d’une mise à jour."
 }

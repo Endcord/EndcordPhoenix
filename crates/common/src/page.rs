@@ -1686,13 +1686,13 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str, languag
     if !open {
         return Dropdown { id, text, placeholder: false, open, options: Vec::new(), searchable: true, search: None, more: 0 };
     }
-    let query = view.find.to_lowercase();
+    let query = searchable(&view.find, language);
     let words: Vec<&str> = query.split_whitespace().collect();
     let mut found: Vec<Button> = options
         .into_iter()
         .filter(|option| {
-            let label = searchable(&option.label);
-            let localized = searchable(language.text(&option.label));
+            let label = searchable(&option.label, language);
+            let localized = searchable(language.text(&option.label), language);
             words.iter().all(|word| label.contains(word) || localized.contains(word))
         })
         .collect();
@@ -1703,11 +1703,11 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str, languag
 }
 
 /// "A", "A and B", "A, B and C"
-fn listed(names: &[&str]) -> String {
+fn listed(names: &[&str], lang: crate::i18n::Language) -> String {
     match names {
         [] => String::new(),
         [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [rest @ .., last] => lang.render("{0} and {1}", &[&rest.join(", "), last]),
     }
 }
 
@@ -1718,10 +1718,7 @@ fn held_block(status: Option<&Status>, lang: crate::i18n::Language) -> Option<Bl
     if !held.suspects.is_empty() {
         let names: Vec<&str> = held.suspects.iter().map(String::as_str).collect();
         text.push(' ');
-        let list = match names.split_last() {
-            Some((last, rest)) if !rest.is_empty() => lang.render("{0} and {1}", &[&rest.join(", "), last]),
-            _ => names.join(", "),
-        };
+        let list = listed(&names, lang);
         text.push_str(&lang.render("Turned on since Discord last stayed up: {0}.", &[&list]));
     }
     let mut section = Section::new("");
@@ -1735,7 +1732,7 @@ fn held_block(status: Option<&Status>, lang: crate::i18n::Language) -> Option<Bl
 
 /// The crash guard's card: what it keeps off on this build, what comes back after a relaunch, or a crash in Endcord's
 /// own code
-fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
+fn guard_block(paths: &Paths, status: Option<&Status>, lang: crate::i18n::Language) -> Option<Block> {
     let status = status?;
     let fingerprint = &status.discord.fingerprint;
     let saved = guard::Guard::load(paths);
@@ -1744,7 +1741,7 @@ fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
             let names: Vec<&str> = status.tripped.iter().map(|tripped| tripped.name.as_str()).collect();
             Item::Warning {
                 title: "Turned off after a crash".into(),
-                text: format!("{} crashed Discord on this build", listed(&names)),
+                text: lang.render("{0} crashed Discord on this build", &[&listed(&names, lang)]),
                 button: Button { label: "Turn back on".into(), action: Action::TurnBackOn, primary: true },
             }
         } else {
@@ -1772,13 +1769,13 @@ fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
 const TROUBLE_ERRORS: u32 = 5;
 
 /// Plugins that didn't load or start, or keep failing, and what went wrong
-fn health_block(status: Option<&Status>) -> Option<Block> {
+fn health_block(status: Option<&Status>, lang: crate::i18n::Language) -> Option<Block> {
     let troubled: Vec<String> = status?
         .plugins
         .iter()
         .filter_map(|plugin| match &plugin.error {
-            Some(error) => Some(format!("{} didn't start ({})", plugin.name, error.trim_start_matches(&format!("{}: ", plugin.id)))),
-            None if plugin.errors >= TROUBLE_ERRORS => Some(format!("{} logged {} errors", plugin.name, plugin.errors)),
+            Some(error) => Some(lang.render("{0} didn't start ({1})", &[&plugin.name, error.trim_start_matches(&format!("{}: ", plugin.id))])),
+            None if plugin.errors >= TROUBLE_ERRORS => Some(lang.render("{0} logged {1} errors", &[&plugin.name, &plugin.errors.to_string()])),
             None => None,
         })
         .collect();
@@ -1787,15 +1784,14 @@ fn health_block(status: Option<&Status>) -> Option<Block> {
     }
     let mut section = Section::new("");
     section.items.push(Item::Warning {
-        title: if troubled.len() == 1 { "A plugin has trouble".into() } else { format!("{} plugins have trouble", troubled.len()) },
+        title: if troubled.len() == 1 { "A plugin has trouble".into() } else { lang.render("{0} plugins have trouble", &[&troubled.len().to_string()]) },
         text: troubled.join(". "),
         button: button("Open log", Action::Open(Place::Log)),
     });
     Some(Block::Section(section))
 }
 
-fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
-    let config = Config::load(paths);
+fn endcord(paths: &Paths, version: &str, view: &View, config: &Config) -> Page {
     let lang = config.language;
     let status = Status::load(paths);
     let header = Header {
@@ -2028,8 +2024,8 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     }
 
     let mut blocks: Vec<Block> = held_block(status.as_ref(), lang).into_iter().collect();
-    blocks.extend(guard_block(paths, status.as_ref()));
-    blocks.extend(health_block(status.as_ref()));
+    blocks.extend(guard_block(paths, status.as_ref(), lang));
+    blocks.extend(health_block(status.as_ref(), lang));
     blocks.extend([
         Block::Section(general),
         Block::Section(privacy),
@@ -2049,7 +2045,7 @@ fn initials(name: &str) -> String {
 /// Whether every word of the query is found in a plugin's name, initials, id, description or tags, or, from three
 /// letters on, its settings' descriptions. Ignores case.
 fn matches_localized(language: crate::i18n::Language, query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool {
-    let query = query.trim().to_lowercase();
+    let query = searchable(query.trim(), language);
     if query.is_empty() {
         return true;
     }
@@ -2057,25 +2053,25 @@ fn matches_localized(language: crate::i18n::Language, query: &str, id: &str, nam
     if query == id.replace('-', "") {
         return true;
     }
-    let mut text = format!("{} {} {}", name.to_lowercase(), id, initials(name));
+    let mut text = format!("{} {} {}", searchable(name, language), id, initials(name));
     if let Some(meta) = meta {
         text.push(' ');
-        text.push_str(&searchable(&meta.description));
+        text.push_str(&searchable(&meta.description, language));
         text.push(' ');
-        text.push_str(&searchable(language.text(&meta.description)));
+        text.push_str(&searchable(language.text(&meta.description), language));
         for tag in &meta.tags {
             text.push(' ');
-            text.push_str(&searchable(tag));
+            text.push_str(&searchable(tag, language));
             text.push(' ');
-            text.push_str(&searchable(language.text(tag)));
+            text.push_str(&searchable(language.text(tag), language));
         }
         if query.chars().count() >= 3 {
             for setting in meta.settings.as_object().into_iter().flat_map(|settings| settings.values()) {
                 if let Some(description) = setting.get("description").and_then(Value::as_str) {
                     text.push(' ');
-                    text.push_str(&searchable(description));
+                    text.push_str(&searchable(description, language));
                     text.push(' ');
-                    text.push_str(&searchable(language.text(description)));
+                    text.push_str(&searchable(language.text(description), language));
                 }
             }
         }
@@ -2087,9 +2083,8 @@ fn matches_localized(language: crate::i18n::Language, query: &str, id: &str, nam
 const MARKS: [&str; 2] = ["popular", "new"];
 
 /// Plugin cards two to a row, popular first, then by name, so toggling a plugin doesn't move it
-fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
-    let rows = tab::plugin_rows(paths);
-    let config = Config::load(paths);
+fn plugins(paths: &Paths, catalog: &Catalog, view: &View, config: &Config) -> Page {
+    let rows = tab::plugin_rows_with_config(paths, config);
     let has_tag = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
     let name_of =
         |row: &tab::PluginRow| catalog.get(&row.id).map(|meta| meta.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| prettify(&row.id));
@@ -2307,9 +2302,10 @@ pub const PROFILE_PLUGIN: &str = "custom-profile";
 /// CustomProfile's `page: "profile"` settings, grouped by section in declared order, with its page buttons in the
 /// header. Changes are held unsaved until Save, like Endcord's Custom Profile window, and apply without a restart. A
 /// Save card at the bottom saves too, and Reset loads the defaults to be saved the same way.
-fn profile(paths: &Paths, catalog: &Catalog, view: &View, language: crate::i18n::Language) -> Page {
+fn profile(paths: &Paths, catalog: &Catalog, view: &View, config: &Config) -> Page {
+    let language = config.language;
     let meta = catalog.get(PROFILE_PLUGIN);
-    let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
+    let enabled = tab::plugin_rows_with_config(paths, config).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
     let unsaved = view.has_unsaved(PROFILE_PLUGIN);
     let status = if unsaved {
         Some(line("Unsaved changes", Tone::Warning))
@@ -2457,12 +2453,12 @@ impl LayoutRender<'_> {
                 Node::List { items, ordered } => {
                     for (index, text) in items.iter().enumerate() {
                         let marker = if *ordered { format!("{}.", index + 1) } else { "•".to_owned() };
-                        section.items.push(Item::Static { line: line(format!("{marker} {text}"), Tone::Plain), strong: false });
+                        section.items.push(Item::Static { line: line(format!("{marker} {}", self.language.text(text)), Tone::Plain), strong: false });
                     }
                     continue;
                 }
                 Node::KeyValue { rows } => {
-                    section.items.extend(rows.iter().map(|row| Item::KeyValue { key: row.key.clone(), value: row.value.clone() }));
+                    section.items.extend(rows.iter().map(|row| Item::KeyValue { key: row.key.clone(), value: self.language.text(&row.value).to_owned() }));
                     continue;
                 }
                 Node::Card { title, nodes } => {
@@ -2512,7 +2508,8 @@ impl LayoutRender<'_> {
     }
 }
 
-fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &str, language: crate::i18n::Language) -> Page {
+fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &str, config: &Config) -> Page {
+    let language = config.language;
     let unsaved = view.has_unsaved(id) || view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.draft && editing.from != view.draft);
     let mut header = Header {
         title: prettify(id),
@@ -2542,7 +2539,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     if let Some(custom) = custom {
         header.subtitle = custom.title.clone();
     }
-    let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == id && row.enabled);
+    let enabled = tab::plugin_rows_with_config(paths, config).iter().any(|row| row.id == id && row.enabled);
     header.status = if unsaved {
         Some(line("Unsaved changes", Tone::Warning))
     } else if !enabled {
@@ -2623,8 +2620,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     Page { header, blocks }
 }
 
-fn updater(paths: &Paths, version: &str) -> Page {
-    let config = Config::load(paths);
+fn updater(paths: &Paths, version: &str, config: &Config) -> Page {
     let check = update::load_check(paths);
     let status = match &check {
         // A check from before this version was installed may still say available, so compare versions
@@ -2653,24 +2649,28 @@ fn updater(paths: &Paths, version: &str) -> Page {
         updates.note(problem);
     }
     if let Some(staged) = update::staged(paths).filter(|staged| update::is_newer(&staged.version, version)) {
-        updates.note(format!("v{} installs when Discord restarts", staged.version));
+        updates.note(config.language.render("v{0} installs when Discord restarts", &[&staged.version]));
     }
     if let Some(skipped) = &config.skip_version {
-        updates
-            .note(format!("v{} is skipped since you went back from it. Newer releases install as usual once updates are on.", skipped.trim_start_matches('v')));
+        updates.note(
+            config.language.render(
+                "v{0} is skipped since you went back from it. Newer releases install as usual once updates are on.",
+                &[skipped.trim_start_matches('v')],
+            ),
+        );
     }
     if let Some(previous) = update::previous(paths) {
         updates.button(
-            format!("Go back to v{}", previous.version),
+            config.language.render("Go back to v{0}", &[&previous.version]),
             "If this version broke something. Discord restarts on it.",
             button("Go back", Action::RollBack),
         );
     }
-    Page { header, blocks: vec![Block::Section(updates), Block::Section(safety(paths, version))] }
+    Page { header, blocks: vec![Block::Section(updates), Block::Section(safety(paths, version, config.language))] }
 }
 
 /// What protects updates, each from a check that ran. None reads as passed before it has (Electron Endcord's ADR 0005).
-fn safety(paths: &Paths, version: &str) -> Section {
+fn safety(paths: &Paths, version: &str, lang: crate::i18n::Language) -> Section {
     let mut section = Section::new("Safety");
     section.note(if update::SIGNING_KEYS.is_empty() {
         "Signature: waiting. No release key is set up yet, so updates are checked against the release's SHA256SUMS only".to_owned()
@@ -2679,22 +2679,18 @@ fn safety(paths: &Paths, version: &str) -> Section {
     });
     section.note(match update::integrity(paths).filter(|integrity| integrity.version.trim_start_matches('v') == version.trim_start_matches('v')) {
         Some(integrity) => match integrity.changed {
-            None => format!(
-                "Installed files: checked, they match the v{} release ({})",
-                version.trim_start_matches('v'),
-                ago(integrity.checked_at, Config::load(paths).language)
-            ),
-            Some(file) => format!("Installed files: failed. {file} changed after the update put it in. Reinstall Endcord"),
+            None => {
+                lang.render("Installed files: checked, they match the v{0} release ({1})", &[version.trim_start_matches('v'), &ago(integrity.checked_at, lang)])
+            }
+            Some(file) => lang.render("Installed files: failed. {0} changed after the update put it in. Reinstall Endcord", &[&file]),
         },
         None => "Installed files: waiting. They're checked from the first update on".to_owned(),
     });
     section.note(match update::previous(paths) {
-        Some(previous) => {
-            format!(
-                "Going back: v{} is kept for the button above, and comes back on its own if an update keeps closing early",
-                previous.version.trim_start_matches('v')
-            )
-        }
+        Some(previous) => lang.render(
+            "Going back: v{0} is kept for the button above, and comes back on its own if an update keeps closing early",
+            &[previous.version.trim_start_matches('v')],
+        ),
         None => "Going back: waiting. The first update keeps the version it replaces".to_owned(),
     });
     section
@@ -2702,21 +2698,28 @@ fn safety(paths: &Paths, version: &str) -> Section {
 
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
-    let language = Config::load(paths).language;
+    build_with_config(paths, page, catalog, version, view, &Config::load(paths))
+}
+
+pub fn build_with_config(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View, config: &Config) -> Page {
+    let language = config.language;
     let mut result = match page {
         "plugins" => match view.plugin_page.as_ref() {
-            Some((id, page)) => plugin_page(paths, catalog, view, id, page, language),
-            None => plugins(paths, catalog, view),
+            Some((id, page)) => plugin_page(paths, catalog, view, id, page, config),
+            None => plugins(paths, catalog, view, config),
         },
-        "updates" => updater(paths, version),
-        "profile" => profile(paths, catalog, view, language),
-        _ => endcord(paths, version, view),
+        "updates" => updater(paths, version, config),
+        "profile" => profile(paths, catalog, view, config),
+        _ => endcord(paths, version, view, config),
     };
     language.translate(&mut result);
     result
 }
 
-fn searchable(text: &str) -> String {
+fn searchable(text: &str, language: crate::i18n::Language) -> String {
+    if language == crate::i18n::Language::Tr {
+        return text.to_lowercase().replace('\u{307}', "").replace('ı', "i");
+    }
     text.to_lowercase()
 }
 
@@ -2902,7 +2905,6 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::Language(language) => {
             if on {
                 config_change(&|config| config.language = *language)?;
-                language.activate();
             }
             Ok(None)
         }
@@ -3862,8 +3864,8 @@ mod tests {
         meta.settings = json!({"limit":{"type":"number","description":"Limit","default":1.5,"min":0,"max":4,"page":"home"}});
         meta.actions = json!({"apply":{"label":"Apply","page":"home","saves":true},"peek":{"label":"Peek","page":"home"}});
         meta.ui = json!({"pages":[{"id":"home","title":"Home","nodes":[
-            {"type":"list","items":["First","Second"],"ordered":true},
-            {"type":"key-value","rows":[{"key":"Scope","value":"Local"}]},
+            {"type":"list","items":["First","Second","Profile"],"ordered":true},
+            {"type":"key-value","rows":[{"key":"Scope","value":"Profile"}]},
             {"type":"notice","text":"Ready","style":"success"},
             {"type":"card","title":"Tools","nodes":[
                 {"type":"stepper","key":"limit","step":2},
@@ -3877,8 +3879,12 @@ mod tests {
         let items: Vec<_> = current.items().collect();
         assert!(matches!(items[0], Item::Static { line, .. } if line.text == "1. First"));
         assert!(matches!(items[1], Item::Static { line, .. } if line.text == "2. Second"));
-        assert!(matches!(items[2], Item::KeyValue { key, value } if key == "Scope" && value == "Local"));
-        assert!(matches!(items[3], Item::Static { line, .. } if line.text == "Ready" && line.tone == Tone::Good));
+        assert!(matches!(items[3], Item::KeyValue { key, value } if key == "Scope" && value == "Profile"));
+        let localized = build_with_config(&paths, "plugins", &catalog, "0.1.0", &view, &Config { language: crate::i18n::Language::Ru, ..Config::default() });
+        let translated: Vec<_> = localized.items().collect();
+        assert!(matches!(translated[2], Item::Static { line, .. } if line.text == "3. Профиль"));
+        assert!(matches!(translated[3], Item::KeyValue { value, .. } if value == "Профиль"));
+        assert!(matches!(items[4], Item::Static { line, .. } if line.text == "Ready" && line.tone == Tone::Good));
         assert_eq!(current.buttons().iter().filter(|button| button.label == "Apply").count(), 1);
         let click = |page: &Page, label: &str| page.buttons().into_iter().find(|button| button.label == label).unwrap().action.clone();
         let plus = click(&current, "+2");
@@ -4154,6 +4160,10 @@ mod tests {
         assert_eq!(header, None, "the card explains the hooks it held back");
         assert_eq!(title, "Turned off after a crash");
         assert_eq!(text, "Settings page and Message hooks crashed Discord on this build");
+        let localized = guard_block(&paths, Some(&status), crate::i18n::Language::Ru).unwrap();
+        assert!(
+            matches!(localized, Block::Section(section) if matches!(&section.items[0], Item::Warning { text, .. } if text == "Сбой Discord в этой сборке вызвали: Settings page и Message hooks"))
+        );
         assert_eq!((button.label.as_str(), button.action), ("Turn back on", Action::TurnBackOn));
 
         assert_eq!(act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap(), None);
@@ -4283,6 +4293,28 @@ mod tests {
         let popup = grid.popup.as_ref().expect("its settings are open");
         assert_eq!(popup.warning, Some(warning));
         assert!(matches!(&grid.cards[popup.card], Card::Plugin { settings: Some(_), .. }));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn localized_update_details_preserve_versions_and_paths() {
+        let paths = scratch("localized-update-details");
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join(crate::LOADER_FILE), b"old").unwrap();
+        let mut config = Config::load(&paths);
+        config.language = crate::i18n::Language::Ru;
+        let files = [(crate::LOADER_FILE.into(), b"new".to_vec())];
+        update::stage(&paths, &files, "0.2.0", 1).unwrap();
+        let build_at = |version| build_with_config(&paths, "updates", &Catalog::new(), version, &View::default(), &config);
+        assert!(build_at("0.1.0").notes().any(|note| note == "Версия 0.2.0 установится при перезапуске Discord"));
+        update::apply_staged(&paths, &install, "0.1.0").unwrap();
+        let page = build_at("0.2.0");
+        assert!(page.notes().any(|note| note.starts_with("Версия 0.1.0 сохранена для отката.")));
+        assert!(
+            page.items()
+                .any(|item| matches!(item, Item::Button { label, button, .. } if label == "Вернуться к версии 0.1.0" && button.action == Action::RollBack))
+        );
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -4966,18 +4998,29 @@ mod tests {
         Status { held: Some(Held { failed: 3, suspects: vec!["Alpha".into(), "Beta".into()] }), ..Status::default() }.save(&paths).unwrap();
         let view = View { privacy_confirmation: Some(crate::privacy_data::Purge::PluginStorage("alpha".into())), ..View::default() };
         let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
-        let debug = format!("{page:?}");
-        assert!(debug.contains("Discord закрывался 3"), "{debug}");
-        assert!(debug.contains("Alpha и Beta"), "{debug}");
+        assert!(
+            page.items().any(|item| matches!(item, Item::Warning { text, .. } if text.starts_with("Discord закрывался 3") && text.contains("Alpha и Beta")))
+        );
         assert!(page.notes().any(|note| note.contains("данные плагина alpha")));
         _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn turkish_search_matches_dotted_and_dotless_i() {
+        let lang = crate::i18n::Language::Tr;
+        let meta = PluginMeta { settings: json!({"plate":{"description":"Nameplate"}}), ..PluginMeta::default() };
+        assert!(matches_localized(lang, "isim", "example", "Example", Some(&meta)));
+        let id = DropdownId::Setting(0);
+        let view = View { dropdown: Some(id), find: "ISIM".into(), ..View::default() };
+        let menu = browse(id, &view, vec![button("Nameplate", Action::CheckUpdates)], "choices", lang);
+        assert_eq!(menu.options.len(), 1);
     }
 
     #[test]
     fn ids_read_well() {
         assert_eq!(prettify("message-logger"), "Message Logger");
         assert_eq!(prettify("show_all"), "Show All");
-        assert_eq!(listed(&["Pets"]), "Pets");
-        assert_eq!(listed(&["Pets", "Pictures", "Typing indicator"]), "Pets, Pictures and Typing indicator");
+        assert_eq!(listed(&["Pets"], crate::i18n::Language::En), "Pets");
+        assert_eq!(listed(&["Pets", "Pictures", "Typing indicator"], crate::i18n::Language::En), "Pets, Pictures and Typing indicator");
     }
 }

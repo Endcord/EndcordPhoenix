@@ -73,7 +73,6 @@ impl Drop for ApiPermit {
 impl PhoenixHost {
     pub fn new(paths: Paths, log: Arc<Log>) -> Self {
         let config = Config::load(&paths);
-        config.language.activate();
         let session_storage = config.session_only_storage.then(RwLock::default);
         Self { paths, log, me: RwLock::default(), names: RwLock::default(), errors: RwLock::default(), session_storage }
     }
@@ -198,7 +197,7 @@ impl Host for PhoenixHost {
     }
 
     fn language(&self) -> String {
-        endcord_common::i18n::Language::active().code().into()
+        Config::load(&self.paths).language.code().into()
     }
 
     fn pet(&self, plugin: &str, spec: &str) -> u32 {
@@ -501,6 +500,25 @@ pub(crate) fn copy_to_clipboard(text: &str) -> bool {
 #[cfg(test)]
 mod privacy_tests {
     use super::*;
+
+    #[test]
+    fn plugin_language_follows_saved_config_without_recreating_host() {
+        use endcord_common::i18n::Language;
+
+        let folder = std::env::temp_dir().join(format!("endcord-host-language-{}", std::process::id()));
+        let paths = Paths::at(&folder);
+        let log = Arc::new(Log::open(&paths.log()));
+        let host = PhoenixHost::new(paths.clone(), log);
+        assert_eq!(host.language(), "en");
+        let mut config = Config::load(&paths);
+        for language in Language::ALL {
+            config.language = language;
+            config.save(&paths).unwrap();
+            assert_eq!(host.language(), language.code());
+        }
+        drop(host);
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn session_only_storage_keeps_saved_files_untouched_until_next_session() {

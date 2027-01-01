@@ -174,7 +174,7 @@
   "Settings": "Ayarlar",
   "Update automatically": "Otomatik güncelle",
   "Include pre-releases": "Ön sürümleri dahil et",
-  "If this version broke something. Discord restarts on it.": "Bu sürüm bir şey kırdıysa. Discord yeniden başlar.",
+  "If this version broke something. Discord restarts on it.": "Geçerli sürümde sorun varsa önceki sürüme dönün. Discord önceki sürümle yeniden başlatılır.",
   "Go back": "Önceki sürüme dön",
   "Safety": "Güvenlik",
   "Signature: waiting. No release key is set up yet, so updates are checked against the release's SHA256SUMS only": "İmza bekleniyor. Henüz sürüm anahtarı ayarlanmadığı için güncellemeler yalnızca sürümün SHA256SUMS dosyasına göre denetleniyor.",
@@ -854,5 +854,15 @@
   "{0} and {1}": "{0} ve {1}",
   "Turned on since Discord last stayed up: {0}.": "Discord son kez açık kaldığından beri etkinleştirilen eklentiler: {0}.",
   "Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.": "{0} eklentisinin kayıtlı verileri yeniden başlatıldığında kalıcı olarak silinecek. Diğer eklentiler ve tüm ayarlar korunacak.",
-  "{0} is ready to install": "{0} kuruluma hazır"
+  "{0} is ready to install": "{0} kuruluma hazır",
+  "{0} crashed Discord on this build": "Bu derlemede Discord’un çökmesine neden olanlar: {0}",
+  "{0} didn't start ({1})": "{0} başlatılamadı ({1})",
+  "{0} logged {1} errors": "{0}, {1} hata kaydetti",
+  "{0} plugins have trouble": "Sorunlu eklenti sayısı: {0}",
+  "v{0} installs when Discord restarts": "Discord yeniden başlatıldığında v{0} yüklenir",
+  "v{0} is skipped since you went back from it. Newer releases install as usual once updates are on.": "Geri dönüldüğü için v{0} atlandı. Güncellemeler açıkken yeni sürümler normal şekilde yüklenir.",
+  "Go back to v{0}": "v{0} sürümüne dön",
+  "Installed files: checked, they match the v{0} release ({1})": "Yüklü dosyalar v{0} sürümüyle eşleşiyor ({1})",
+  "Installed files: failed. {0} changed after the update put it in. Reinstall Endcord": "Dosya denetimi başarısız. Güncellemeden sonra {0} değişti. Endcord’u yeniden yükleyin.",
+  "Going back: v{0} is kept for the button above, and comes back on its own if an update keeps closing early": "Geri dönmek için v{0} saklanır. Güncellemeden sonra Discord açılır açılmaz kapanmaya devam ederse bu sürüm otomatik olarak geri yüklenir."
 }
