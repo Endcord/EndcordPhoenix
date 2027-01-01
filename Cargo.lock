@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "endcord-common"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chacha20poly1305",
  "getrandom",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "endcord-hook"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "iced-x86",
  "windows-sys",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "endcord-launcher"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "endcord-common",
  "endcord-loader",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "endcord-loader"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "endcord-common",
  "endcord-hook",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "endcord-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "endcord-common",
  "font8x8",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "endcord-sigscan"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "iced-x86",
  "serde",

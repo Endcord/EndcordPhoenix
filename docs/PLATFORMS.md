@@ -19,10 +19,10 @@ at sign-in (the toggle is kept in `config.json`). Home: `%APPDATA%\EndcordPhoeni
 
 ## Linux
 
-Full on x86-64. `endcord-launch` finds Discord Phoenix in common install paths (including official
-Stable/Canary/PTB/Development `~/.config/discord*/phoenix-*/bin/discord-phoenix` in that order and
-`~/.local/opt/discord-phoenix/bin/discord-phoenix`) or takes `--exe <path>`, adds `libendcord.so` to the end of
-`LD_PRELOAD` and passes `ENDCORD_HOME`. `--install`, `--uninstall`,
+Full on x86-64. `endcord-launch` finds Discord Phoenix in common install paths. A Stable install, including
+`~/.local/opt/discord-phoenix/bin/discord-phoenix` and versioned Stable under `~/.config/discord`, is preferred over
+Canary, PTB and Development `~/.config/discord*/phoenix-*/bin/discord-phoenix` in that order. It also takes
+`--exe <path>`, adds `libendcord.so` to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`. `--install`, `--uninstall`,
 `--restart`, `--plain`, `--reset-guard`, `--no-update`, `--check-update` and `--rollback` work as on Windows. Set
 `ENDCORD_REPORT_ONLY=1` to keep hooks off, or `ENDCORD_NATIVE_PAGE=0` to open Endcord's folder from the sidebar instead
 of drawing the in-Discord pages. For official versioned installs, `--restart` only stops processes under the same

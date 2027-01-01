@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 - 2027-01-02
+
+### Fixes
+
+- The Linux launcher now prefers a standalone Stable Phoenix install under `~/.local/opt/discord-phoenix` over
+  versioned Canary, PTB and Development installs under `~/.config/discord-*`. This keeps Stable selected when Canary
+  is also installed, so builds that don't support Endcord's settings rows are not opened by the menu shortcut.
+
 ## 0.1.1 - 2027-01-01
 
 ### Fixes
