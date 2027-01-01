@@ -102,6 +102,31 @@ pub fn wait_for_status(paths: &Paths, child: &mut Child, timeout: Duration) -> O
     None
 }
 
+/// The newest versioned Phoenix executable in a Linux config root, preferring Stable, then Canary, then PTB, then
+/// Development.
+#[cfg(not(target_vendor = "apple"))]
+fn versioned_linux_phoenix(config_root: &Path) -> Option<PathBuf> {
+    for channel in ["discord", "discordcanary", "discordptb", "discorddevelopment"] {
+        if let Ok(entries) = std::fs::read_dir(config_root.join(channel)) {
+            let mut versions: Vec<(Option<endcord_common::update::Version>, String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let dir = entry.path();
+                    let name = dir.file_name()?.to_str()?.to_owned();
+                    let parsed = endcord_common::update::Version::parse(name.strip_prefix("phoenix-")?);
+                    let exe = dir.join("bin/discord-phoenix");
+                    exe.is_file().then_some((parsed, name, exe))
+                })
+                .collect();
+            versions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            if let Some((_, _, newest)) = versions.pop() {
+                return Some(newest);
+            }
+        }
+    }
+    None
+}
+
 /// Common install paths for Discord Phoenix on Linux and macOS
 pub fn phoenix_exe() -> Option<PathBuf> {
     #[cfg(target_vendor = "apple")]
@@ -123,24 +148,8 @@ pub fn phoenix_exe() -> Option<PathBuf> {
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
             let config_root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|path| path.is_absolute()).unwrap_or_else(|| home.join(".config"));
-            // Official Discord Canary / PTB / Stable Phoenix installs under $XDG_CONFIG_HOME/<channel>/phoenix-<ver>/bin/discord-phoenix
-            for channel in ["discordcanary", "discordptb", "discord"] {
-                if let Ok(entries) = std::fs::read_dir(config_root.join(channel)) {
-                    let mut versions: Vec<(Option<endcord_common::update::Version>, String, PathBuf)> = entries
-                        .flatten()
-                        .filter_map(|entry| {
-                            let dir = entry.path();
-                            let name = dir.file_name()?.to_str()?.to_owned();
-                            let parsed = endcord_common::update::Version::parse(name.strip_prefix("phoenix-")?);
-                            let exe = dir.join("bin/discord-phoenix");
-                            exe.is_file().then_some((parsed, name, exe))
-                        })
-                        .collect();
-                    versions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                    if let Some((_, _, newest)) = versions.pop() {
-                        return Some(newest);
-                    }
-                }
+            if let Some(found) = versioned_linux_phoenix(&config_root) {
+                return Some(found);
             }
             paths.push(home.join(".local/opt/discord-phoenix/bin/discord-phoenix"));
             paths.push(home.join(".local/share/discord-phoenix/Discord"));
@@ -242,6 +251,33 @@ mod tests {
         let left = super::stop(&[pid], Duration::from_secs(2));
         _ = child.wait();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn versioned_linux_phoenix_prefers_stable_then_canary_ptb_development() {
+        let root = std::env::temp_dir().join(format!("endcord-linux-phoenix-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        let touch = |channel: &str, version: &str| {
+            let exe = root.join(channel).join(format!("phoenix-{version}/bin/discord-phoenix"));
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, b"x").unwrap();
+            exe
+        };
+        let development = touch("discorddevelopment", "2.0.1");
+        let ptb = touch("discordptb", "2.0.1");
+        let canary = touch("discordcanary", "2.0.1");
+        _ = touch("discord", "2.0.0");
+        let stable = touch("discord", "2.0.1");
+        assert_eq!(super::versioned_linux_phoenix(&root), Some(stable));
+        std::fs::remove_dir_all(root.join("discord")).unwrap();
+        assert_eq!(super::versioned_linux_phoenix(&root), Some(canary));
+        std::fs::remove_dir_all(root.join("discordcanary")).unwrap();
+        assert_eq!(super::versioned_linux_phoenix(&root), Some(ptb));
+        std::fs::remove_dir_all(root.join("discordptb")).unwrap();
+        assert_eq!(super::versioned_linux_phoenix(&root), Some(development));
+        std::fs::remove_dir_all(root.join("discorddevelopment")).unwrap();
+        assert_eq!(super::versioned_linux_phoenix(&root), None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

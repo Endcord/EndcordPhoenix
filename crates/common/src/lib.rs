@@ -177,10 +177,12 @@ pub fn data_folder(os: &str, var: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
     folder.unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The newest official versioned Windows Phoenix executable under `local_appdata`, preferring Canary, then PTB, then
-/// Stable, and falling back to the older standalone `DiscordPhoenix\app\Discord.exe`.
+/// The newest official versioned Windows Phoenix executable under `local_appdata`, preferring Stable, then Canary,
+/// then PTB, then Development, and falling back to the older standalone `DiscordPhoenix\app\Discord.exe`.
 pub fn windows_phoenix_exe(local_appdata: &Path) -> Option<PathBuf> {
-    for (folder, exe) in [("DiscordCanary", "DiscordCanary.exe"), ("DiscordPTB", "DiscordPTB.exe"), ("Discord", "Discord.exe")] {
+    for (folder, exe) in
+        [("Discord", "Discord.exe"), ("DiscordCanary", "DiscordCanary.exe"), ("DiscordPTB", "DiscordPTB.exe"), ("DiscordDevelopment", "DiscordDevelopment.exe")]
+    {
         let Ok(entries) = fs::read_dir(local_appdata.join(folder)) else { continue };
         let mut versions: Vec<(update::Version, String, PathBuf)> = entries
             .flatten()
@@ -975,24 +977,26 @@ mod tests {
         let electron = root.join("Discord/app-1.0.9273/Discord.exe");
         let stable_old = root.join("Discord/phoenix-2.0.9/Discord.exe");
         let stable_new = root.join("Discord/phoenix-2.0.10/Discord.exe");
-        let ptb = root.join("DiscordPTB/phoenix-2.0.1/DiscordPTB.exe");
         let canary = root.join("DiscordCanary/phoenix-2.0.0/DiscordCanary.exe");
+        let ptb = root.join("DiscordPTB/phoenix-2.0.1/DiscordPTB.exe");
+        let development = root.join("DiscordDevelopment/phoenix-2.0.2/DiscordDevelopment.exe");
         touch(&legacy);
         touch(&electron);
         touch(&root.join("Discord/phoenix-nightly/Discord.exe"));
         assert_eq!(windows_phoenix_exe(&root), Some(legacy.clone()));
         touch(&stable_old);
         touch(&stable_new);
-        assert_eq!(windows_phoenix_exe(&root), Some(stable_new.clone()));
-        touch(&ptb);
-        assert_eq!(windows_phoenix_exe(&root), Some(ptb.clone()));
         touch(&canary);
-        assert_eq!(windows_phoenix_exe(&root), Some(canary.clone()));
-        fs::remove_file(&canary).unwrap();
-        assert_eq!(windows_phoenix_exe(&root), Some(ptb));
-        fs::remove_dir_all(root.join("DiscordPTB")).unwrap();
-        assert_eq!(windows_phoenix_exe(&root), Some(stable_new));
+        touch(&ptb);
+        touch(&development);
+        assert_eq!(windows_phoenix_exe(&root), Some(stable_new.clone()));
         fs::remove_dir_all(root.join("Discord")).unwrap();
+        assert_eq!(windows_phoenix_exe(&root), Some(canary.clone()));
+        fs::remove_dir_all(root.join("DiscordCanary")).unwrap();
+        assert_eq!(windows_phoenix_exe(&root), Some(ptb.clone()));
+        fs::remove_dir_all(root.join("DiscordPTB")).unwrap();
+        assert_eq!(windows_phoenix_exe(&root), Some(development));
+        fs::remove_dir_all(root.join("DiscordDevelopment")).unwrap();
         assert_eq!(windows_phoenix_exe(&root), Some(legacy));
         fs::remove_dir_all(root).unwrap();
     }

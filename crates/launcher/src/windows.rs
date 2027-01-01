@@ -444,6 +444,12 @@ fn remove_uninstall_entries() {
     unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run.as_ptr(), value.as_ptr()) };
 }
 
+/// The Start menu shortcut starts the launcher without pinning one Discord channel. The launcher picks the current
+/// Stable, Canary, PTB or Development executable on every start.
+fn shortcut_arguments(home: &Path) -> String {
+    format!("--restart --home \"{}\"", home.display())
+}
+
 /// `endcord-launch --install` and `--uninstall` on Windows. Installs next to the user's other programs and adds a Start
 /// menu shortcut and Apps & Features entry. `endcord-launch --uninstall` removes them again.
 pub fn install_windows(paths: &endcord_common::Paths, install: bool) -> Result<String, String> {
@@ -496,10 +502,7 @@ pub fn install_windows(paths: &endcord_common::Paths, install: bool) -> Result<S
     }
     let starter = folder.join("endcord-start.exe");
     let _ = std::fs::create_dir_all(shortcut.parent().unwrap_or(&folder));
-    let mut arguments = format!("--restart --home \"{}\"", paths.root.display());
-    if let Some(discord) = crate::phoenix_exe() {
-        arguments.push_str(&format!(" --exe \"{}\"", discord.display()));
-    }
+    let arguments = shortcut_arguments(&paths.root);
     let icon = crate::phoenix_exe().unwrap_or_else(|| starter.clone());
     let script = format!(
         "$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut({}); $s.TargetPath = {}; $s.Arguments = {}; $s.WorkingDirectory = {}; $s.IconLocation = {}; $s.Description = 'Discord Phoenix with Endcord'; $s.Save()",
@@ -528,5 +531,12 @@ mod tests {
         let process = unsafe { GetCurrentProcess() };
         assert!(module_base(process, name).is_some());
         assert!(module_base(process, OsStr::new("no-such-endcord-module.dll")).is_none());
+    }
+
+    #[test]
+    fn shortcut_arguments_do_not_pin_a_discord_executable() {
+        let args = shortcut_arguments(Path::new(r"C:\Users\a\AppData\Roaming\EndcordPhoenix"));
+        assert_eq!(args, r#"--restart --home "C:\Users\a\AppData\Roaming\EndcordPhoenix""#);
+        assert!(!args.contains("--exe"));
     }
 }

@@ -11,17 +11,18 @@ the in-Discord pages, and writes `status.json`. Run `endcord-launch --install` f
 `%LOCALAPPDATA%\Programs\EndcordPhoenix`, add a Start menu shortcut and register it under Apps & Features;
 `endcord-launch --uninstall` removes them. `--restart`, `--plain`, `--no-update`, `--check-update`, `--rollback`,
 `--reset-guard`, `--minimized`, `--exe`, `--dll` and `--home` work as on Linux. Without `--exe`, it finds the newest
-official versioned Phoenix install under `%LOCALAPPDATA%\DiscordCanary`, `%LOCALAPPDATA%\DiscordPTB` and
-`%LOCALAPPDATA%\Discord` (Canary, PTB, then Stable) before falling back to the older standalone
-`%LOCALAPPDATA%\DiscordPhoenix\app\Discord.exe`. Start with Windows uses `endcord-start.exe`
+official versioned Phoenix install under `%LOCALAPPDATA%\Discord`, `%LOCALAPPDATA%\DiscordCanary`,
+`%LOCALAPPDATA%\DiscordPTB` and `%LOCALAPPDATA%\DiscordDevelopment` (Stable, Canary, PTB, then Development) before
+falling back to the older standalone `%LOCALAPPDATA%\DiscordPhoenix\app\Discord.exe`. Start with Windows uses `endcord-start.exe`
 at sign-in (the toggle is kept in `config.json`). Home: `%APPDATA%\EndcordPhoenix`; installed programs:
 `%LOCALAPPDATA%\Programs\EndcordPhoenix`.
 
 ## Linux
 
-Full on x86-64. `endcord-launch` finds Discord Phoenix in common install paths (including official Canary/PTB/Stable
-`~/.config/discord*/phoenix-*/bin/discord-phoenix` and `~/.local/opt/discord-phoenix/bin/discord-phoenix`) or takes
-`--exe <path>`, adds `libendcord.so` to the end of `LD_PRELOAD` and passes `ENDCORD_HOME`. `--install`, `--uninstall`,
+Full on x86-64. `endcord-launch` finds Discord Phoenix in common install paths (including official
+Stable/Canary/PTB/Development `~/.config/discord*/phoenix-*/bin/discord-phoenix` in that order and
+`~/.local/opt/discord-phoenix/bin/discord-phoenix`) or takes `--exe <path>`, adds `libendcord.so` to the end of
+`LD_PRELOAD` and passes `ENDCORD_HOME`. `--install`, `--uninstall`,
 `--restart`, `--plain`, `--reset-guard`, `--no-update`, `--check-update` and `--rollback` work as on Windows. Set
 `ENDCORD_REPORT_ONLY=1` to keep hooks off, or `ENDCORD_NATIVE_PAGE=0` to open Endcord's folder from the sidebar instead
 of drawing the in-Discord pages. For official versioned installs, `--restart` only stops processes under the same
