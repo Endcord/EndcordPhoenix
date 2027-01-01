@@ -243,7 +243,7 @@
   "Hex or r,g,b": "Hex ou r,g,b",
   "Generate a local PNG strip of up to eight opaque color swatches": "Crée localement une bande PNG de huit échantillons de couleurs opaques au maximum.",
   "Space-separated hex colors (1-8)": "Couleurs de hexagone séparées par l'espace (1-8)",
-  "Send your message in color: /color <color> [background] [bold|underline] <message>": "Envoyer votre message en couleur: /color <color> [background] [bold=\"underline] <message>",
+  "Send your message in color: /color <color> [background] [bold|underline] <message>": "Envoyer un message en couleur : /color <color> [background] [bold|underline] <message>",
   "Color, then optional background and style, then the message": "Couleur, puis arrière-plan et style en option, puis le message",
   "Adds Copy Message ID and Copy Channel ID to the message menu": "Ajoute au menu du message des options pour copier les identifiants du message et du salon.",
   "Copy a canonical Discord message link from its native message menu": "Copie le lien standard d’un message depuis son menu Discord.",
@@ -553,7 +553,7 @@
   "Text before the signature": "Texte avant la signature",
   "Add the signature": "Ajouter la signature",
   "Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched.": "Coupe le son des mentions de certaines personnes et les exclut du compteur du serveur. Les messages ordinaires et privés restent inchangés.",
-  "Send a message quietly: /silent words": "Envoyer un message tranquillement: /mots silencieux",
+  "Send a message quietly: /silent words": "Envoyer un message sans notification sonore : /silent words",
   "What to send": "Qu'envoyer",
   "Hide that you are typing": "Masque votre indicateur de saisie.",
   "Hide typing": "Masquer l’indicateur de saisie",
@@ -590,7 +590,7 @@
   "Inspect Unicode code points in pasted text": "Examiner les points de code Unicode du texte collé",
   "Text to inspect": "Texte à inspecter",
   "Trims leading indentation from code blocks": "Retire l’indentation initiale des blocs de code.",
-  "Convert units: /convert 10 km to mi": "Convertir des unités: /convertir 10 km en mi",
+  "Convert units: /convert 10 km to mi": "Convertir des unités : /convert 10 km to mi",
   "Amount and units": "Montant et unités",
   "Converts seconds or milliseconds since the Unix epoch to UTC and back": "Convertit les secondes ou millisecondes écoulées depuis l’époque Unix en date et heure UTC, et inversement.",
   "Copy UTC from epoch seconds or milliseconds": "Copier UTC à partir de secondes ou de millisecondes d'époque",
@@ -849,5 +849,10 @@
   "Notice": "À savoir",
   "Restart Discord to apply changes to {0}": "Redémarrez Discord pour appliquer les modifications à {0}",
   "Doesn't combine with {0}. Turning it on turns that off.": "Incompatible avec {0}. Activer ce plugin désactivera les plugins incompatibles.",
-  "Can connect to {0}": "Peut se connecter à {0}"
+  "Can connect to {0}": "Peut se connecter à {0}",
+  "Discord closed early {0} times in a row, so plugins that are on stay off until a relaunch.": "Discord s’est fermé peu après son démarrage {0} fois de suite. Les extensions activées resteront désactivées jusqu’au redémarrage.",
+  "{0} and {1}": "{0} et {1}",
+  "Turned on since Discord last stayed up: {0}.": "Extensions activées depuis le dernier démarrage stable de Discord : {0}.",
+  "Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.": "Les données enregistrées de {0} seront définitivement supprimées au redémarrage. Les autres extensions et tous les paramètres seront conservés.",
+  "{0} is ready to install": "La version {0} est prête à être installée"
 }

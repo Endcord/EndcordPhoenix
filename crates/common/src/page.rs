@@ -1408,7 +1408,7 @@ fn page_of(entry: &Value) -> Option<&str> {
 
 /// One setting as an item. A select with more than four choices becomes a drop-down when `index` is given, searchable
 /// past [`SEARCH_FROM`]. With `draft`, changes are held unsaved.
-fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, index: Option<u16>, draft: bool) -> Item {
+fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, dropdown: Option<(u16, crate::i18n::Language)>, draft: bool) -> Item {
     let wrap = |action: Action| if draft { Action::Draft(Box::new(action)) } else { action };
     let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
     let note = setting.get("note").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1430,12 +1430,12 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
                     action: wrap(Action::Choice { plugin: id.into(), key: key.into(), value: choice }),
                 })
                 .collect();
-            match index {
-                Some(index) if buttons.len() > SEARCH_FROM => {
+            match dropdown {
+                Some((index, language)) if buttons.len() > SEARCH_FROM => {
                     let what = setting.get("noun").and_then(Value::as_str).unwrap_or("choices");
-                    Item::Dropdown { label: title, description: note, dropdown: browse(DropdownId::Setting(index), view, buttons, what) }
+                    Item::Dropdown { label: title, description: note, dropdown: browse(DropdownId::Setting(index), view, buttons, what, language) }
                 }
-                Some(index) if buttons.len() > 4 => {
+                Some((index, _)) if buttons.len() > 4 => {
                     let dropdown = pick_one(DropdownId::Setting(index), view, buttons);
                     Item::Dropdown { label: title, description: note, dropdown }
                 }
@@ -1679,7 +1679,7 @@ fn pick_one(id: DropdownId, view: &View, options: Vec<Button>) -> Dropdown {
 
 /// A pick-one drop-down with a search. Closed, it carries only the picked label. Open, it lists the first [`MAX_FOUND`]
 /// choices whose label holds every typed word, ignoring case. `what` names the choices in the placeholder.
-fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Dropdown {
+fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str, language: crate::i18n::Language) -> Dropdown {
     let open = view.dropdown == Some(id);
     let total = options.len();
     let text = options.iter().find(|option| option.primary).map(|option| option.label.clone()).unwrap_or_default();
@@ -1692,7 +1692,8 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Drop
         .into_iter()
         .filter(|option| {
             let label = searchable(&option.label);
-            words.iter().all(|word| label.contains(word))
+            let localized = searchable(language.text(&option.label));
+            words.iter().all(|word| label.contains(word) || localized.contains(word))
         })
         .collect();
     let more = found.len().saturating_sub(MAX_FOUND);
@@ -1711,12 +1712,17 @@ fn listed(names: &[&str]) -> String {
 }
 
 /// The card for a start that runs with plugins off, after starts that ended early
-fn held_block(status: Option<&Status>) -> Option<Block> {
+fn held_block(status: Option<&Status>, lang: crate::i18n::Language) -> Option<Block> {
     let held = status?.held.as_ref()?;
-    let mut text = format!("Discord closed early {} times in a row, so plugins that are on stay off until a relaunch.", held.failed);
+    let mut text = lang.render("Discord closed early {0} times in a row, so plugins that are on stay off until a relaunch.", &[&held.failed.to_string()]);
     if !held.suspects.is_empty() {
         let names: Vec<&str> = held.suspects.iter().map(String::as_str).collect();
-        text.push_str(&format!(" Turned on since Discord last stayed up: {}.", listed(&names)));
+        text.push(' ');
+        let list = match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => lang.render("{0} and {1}", &[&rest.join(", "), last]),
+            _ => names.join(", "),
+        };
+        text.push_str(&lang.render("Turned on since Discord last stayed up: {0}.", &[&list]));
     }
     let mut section = Section::new("");
     section.items.push(Item::Warning {
@@ -1905,7 +1911,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     if let Some(purge) = &view.privacy_confirmation {
         privacy.note(match purge {
             Purge::Storage => "Permanently remove every plugin's local storage on restart, including cached profiles and logged messages. Settings remain.".into(),
-            Purge::PluginStorage(id) => format!("Permanently remove saved storage for {id} on restart. Other plugins and all settings remain."),
+            Purge::PluginStorage(id) => lang.render("Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.", &[id]),
             Purge::Logs => "Permanently remove Endcord's current and rotated logs on restart. New logs will be created during the next session.".into(),
             Purge::LegacyBackups => "Permanently remove old installer backup folders on restart. The current installation and update rollback are kept.".into(),
             Purge::All => "Permanently remove Endcord settings, plugins, storage, snapshots, logs, caches and old backups on restart. Discord and Endcord binaries stay installed.".into(),
@@ -2021,7 +2027,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         }
     }
 
-    let mut blocks: Vec<Block> = held_block(status.as_ref()).into_iter().collect();
+    let mut blocks: Vec<Block> = held_block(status.as_ref(), lang).into_iter().collect();
     blocks.extend(guard_block(paths, status.as_ref()));
     blocks.extend(health_block(status.as_ref()));
     blocks.extend([
@@ -2371,7 +2377,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View, language: crate::i18n:
             sections.push(Section::new(title));
         }
         let value = values.get(key).cloned().unwrap_or(Value::Null);
-        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok(), true);
+        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok().map(|index| (index, language)), true);
         if let Some(section) = sections.last_mut() {
             section.items.push(item);
         }
@@ -2388,6 +2394,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View, language: crate::i18n:
 /// Declarative plugin pages use the same verified native section, input, button and dropdown builders as Custom Profile.
 /// The plugin's own page names are never routes into Discord's sidebar or another plugin.
 struct LayoutRender<'a> {
+    language: crate::i18n::Language,
     id: &'a str,
     meta: &'a PluginMeta,
     view: &'a View,
@@ -2470,7 +2477,7 @@ impl LayoutRender<'_> {
                         continue;
                     };
                     let value = self.value(key, setting);
-                    setting_item(self.id, key, setting, &value, self.view, u16::try_from(index).ok(), true)
+                    setting_item(self.id, key, setting, &value, self.view, u16::try_from(index).ok().map(|index| (index, self.language)), true)
                 }
                 Node::Stepper { key, step } => {
                     let Some(setting) = self.meta.settings.get(key) else { continue };
@@ -2583,7 +2590,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     let values = setting_values(paths, id, &meta.settings);
     let mut sections: Vec<Section> = Vec::new();
     if let Some(custom) = custom {
-        let mut renderer = LayoutRender { id, meta, view, values: &values, pages: &pages, page, enabled, unsaved, sections: Vec::new() };
+        let mut renderer = LayoutRender { language, id, meta, view, values: &values, pages: &pages, page, enabled, unsaved, sections: Vec::new() };
         let mut section = Section::new("");
         renderer.nodes(&custom.nodes, &mut section);
         renderer.flush(&mut section);
@@ -2603,7 +2610,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
                 Some(value) => value.clone(),
                 None => values.get(key).cloned().unwrap_or(Value::Null),
             };
-            sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok(), true));
+            sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok().map(|index| (index, language)), true));
         }
     }
     let mut blocks: Vec<Block> = restart_block(catalog, view, language).into_iter().collect();
@@ -2622,7 +2629,7 @@ fn updater(paths: &Paths, version: &str) -> Page {
     let status = match &check {
         // A check from before this version was installed may still say available, so compare versions
         Some(check) if check.available && check.latest.as_deref().is_some_and(|latest| update::is_newer(latest, version)) => {
-            line(format!("{} is ready to install", check.latest.clone().unwrap_or_default()), Tone::Brand)
+            line(config.language.render("{0} is ready to install", &[check.latest.as_deref().unwrap_or_default()]), Tone::Brand)
         }
         Some(check) if check.problem.is_some() => line(config.language.render("Failed {0}", &[&ago(check.checked_at, config.language)]), Tone::Bad),
         Some(check) => line(config.language.render("Up to date · checked {0}", &[&ago(check.checked_at, config.language)]), Tone::Good),
@@ -4917,6 +4924,10 @@ mod tests {
         let status = |version: &str| build(&paths, "updates", &Catalog::new(), version, &View::default()).header.status.unwrap();
         assert_eq!(status("0.1.0").text, "0.2.0 is ready to install");
         assert!(status("0.2.0").text.starts_with("Up to date"), "installed since the check: {:?}", status("0.2.0"));
+        let mut config = Config::load(&paths);
+        config.language = crate::i18n::Language::Ru;
+        config.save(&paths).unwrap();
+        assert_eq!(status("0.1.0").text, "Версия 0.2.0 готова к установке");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -4931,6 +4942,34 @@ mod tests {
         let mut kept = paths.settings("silent-typing").into_os_string();
         kept.push(".unreadable");
         assert_eq!(fs::read(kept).unwrap(), b"{\"delay\": 7,}", "the broken file is kept");
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn dropdown_search_matches_source_and_translation() {
+        let id = DropdownId::Setting(0);
+        let options = vec![button("None", Action::CheckUpdates), button("Other", Action::CheckUpdates)];
+        for query in ["нет", "NONE", "нет none"] {
+            let view = View { dropdown: Some(id), find: query.into(), ..View::default() };
+            let menu = browse(id, &view, options.clone(), "choices", crate::i18n::Language::Ru);
+            assert_eq!(menu.options.len(), 1, "{query}");
+            assert_eq!(menu.options[0].label, "None");
+        }
+    }
+
+    #[test]
+    fn localized_dynamic_messages() {
+        let paths = scratch("localized-messages");
+        let mut config = Config::load(&paths);
+        config.language = crate::i18n::Language::Ru;
+        config.save(&paths).unwrap();
+        Status { held: Some(Held { failed: 3, suspects: vec!["Alpha".into(), "Beta".into()] }), ..Status::default() }.save(&paths).unwrap();
+        let view = View { privacy_confirmation: Some(crate::privacy_data::Purge::PluginStorage("alpha".into())), ..View::default() };
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        let debug = format!("{page:?}");
+        assert!(debug.contains("Discord закрывался 3"), "{debug}");
+        assert!(debug.contains("Alpha и Beta"), "{debug}");
+        assert!(page.notes().any(|note| note.contains("данные плагина alpha")));
         _ = fs::remove_dir_all(&paths.root);
     }
 

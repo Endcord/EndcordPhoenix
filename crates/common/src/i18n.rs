@@ -240,6 +240,24 @@ impl Language {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn translated_command_examples_keep_their_syntax() {
+        for language in super::Language::ALL {
+            for (source, example) in [
+                (
+                    "Send your message in color: /color <color> [background] [bold|underline] <message>",
+                    "/color <color> [background] [bold|underline] <message>",
+                ),
+                ("Send a time everyone sees in their own time zone: /timestamp 2026-12-24 18:00 R", "/timestamp 2026-12-24 18:00 R"),
+                ("Send a message quietly: /silent words", "/silent words"),
+                ("Convert units: /convert 10 km to mi", "/convert 10 km to mi"),
+                ("Check two colors, e.g. /contrast #fff #222", "/contrast #fff #222"),
+            ] {
+                assert!(language.text(source).contains(example), "{language:?}: {source}");
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn user_input_is_preserved() {

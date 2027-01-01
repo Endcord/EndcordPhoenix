@@ -243,7 +243,7 @@
   "Hex or r,g,b": "Hex или r,g,b",
   "Generate a local PNG strip of up to eight opaque color swatches": "Создаёт локальное PNG-изображение с образцами непрозрачных цветов, до восьми штук.",
   "Space-separated hex colors (1-8)": "Космически разделенные шестицветные цвета (1-8)",
-  "Send your message in color: /color <color> [background] [bold|underline] <message>": "Отправьте сообщение в цвете: /color <color> [фон] [bold |underline] <message>",
+  "Send your message in color: /color <color> [background] [bold|underline] <message>": "Отправить сообщение цветом: /color <color> [background] [bold|underline] <message>",
   "Color, then optional background and style, then the message": "Цвет, затем дополнительный фон и стиль, затем сообщение",
   "Adds Copy Message ID and Copy Channel ID to the message menu": "Добавляет в меню сообщения команды «Копировать ID сообщения» и «Копировать ID канала».",
   "Copy a canonical Discord message link from its native message menu": "Копирует прямую ссылку на сообщение Discord через его контекстное меню.",
@@ -553,7 +553,7 @@
   "Text before the signature": "Текст перед подписью",
   "Add the signature": "Добавлять подпись",
   "Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched.": "Отключает звук упоминаний и счётчики на значках серверов для выбранных пользователей. Обычные и личные сообщения не затрагиваются.",
-  "Send a message quietly: /silent words": "Отправьте сообщение тихо: /молчаливые слова",
+  "Send a message quietly: /silent words": "Отправить сообщение без звука: /silent words",
   "What to send": "Что отправить",
   "Hide that you are typing": "Скрывает от других пользователей, что вы печатаете.",
   "Hide typing": "Скрывать индикатор набора текста",
@@ -590,7 +590,7 @@
   "Inspect Unicode code points in pasted text": "Показать кодовые точки Unicode во вставленном тексте",
   "Text to inspect": "Текст для проверки",
   "Trims leading indentation from code blocks": "Удаляет начальные отступы в блоках кода.",
-  "Convert units: /convert 10 km to mi": "Преобразовать единицы: /преобразовать 10 км в ми",
+  "Convert units: /convert 10 km to mi": "Преобразовать единицы: /convert 10 km to mi",
   "Amount and units": "Количество и единицы",
   "Converts seconds or milliseconds since the Unix epoch to UTC and back": "Преобразует секунды или миллисекунды с начала эпохи Unix во время UTC и обратно.",
   "Copy UTC from epoch seconds or milliseconds": "Копирование UTC с секунд эпохи или миллисекунд",
@@ -849,5 +849,10 @@
   "Notice": "Примечание",
   "Restart Discord to apply changes to {0}": "Перезапустите Discord, чтобы применить изменения в {0}",
   "Doesn't combine with {0}. Turning it on turns that off.": "Несовместимо с {0}. При включении этого плагина конфликтующие плагины отключатся.",
-  "Can connect to {0}": "Может подключаться к {0}"
+  "Can connect to {0}": "Может подключаться к {0}",
+  "Discord closed early {0} times in a row, so plugins that are on stay off until a relaunch.": "Discord закрывался {0} раз подряд вскоре после запуска. Включённые плагины останутся отключёнными до перезапуска.",
+  "{0} and {1}": "{0} и {1}",
+  "Turned on since Discord last stayed up: {0}.": "Плагины, включённые после последнего стабильного запуска Discord: {0}.",
+  "Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.": "При перезапуске сохранённые данные плагина {0} будут удалены безвозвратно. Остальные плагины и все настройки сохранятся.",
+  "{0} is ready to install": "Версия {0} готова к установке"
 }
