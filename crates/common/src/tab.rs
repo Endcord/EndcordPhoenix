@@ -54,7 +54,10 @@ pub struct PluginRow {
 
 /// Every plugin the loader knows, sorted by id, with its switch state from the config
 pub fn plugin_rows(paths: &Paths) -> Vec<PluginRow> {
-    let config = Config::load(paths);
+    plugin_rows_with_config(paths, &Config::load(paths))
+}
+
+pub(crate) fn plugin_rows_with_config(paths: &Paths, config: &Config) -> Vec<PluginRow> {
     plugin_sources(paths)
         .into_iter()
         .map(|(id, source, builtin)| {

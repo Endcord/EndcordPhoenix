@@ -170,7 +170,7 @@ Besides `name`, `description`, `authors` and `permissions`, a plugin may declare
 - `networkHosts: ["api.example.com"]`: exact external HTTPS hosts to review with the `net` permission.
 
 At runtime `ctx.platform` is `windows`, `linux`, `macos`, `android` or `ios`, `ctx.endcordVersion` is the running
-Endcord's version, and `ctx.language` is the language Endcord's pages are in (`en` for now).
+Endcord's version, and `ctx.language` is the language Endcord's pages are in (`en`, `tr`, `ru`, `es` or `fr`).
 
 ## Permissions
 

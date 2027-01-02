@@ -46,7 +46,7 @@ impl Ui<'_> {
             }
             let titles = self.finish(&mut titles);
             self.push(&mut head, titles);
-            if let Some(close) = self.icon_button(ICON_CLOSE, "Close") {
+            if let Some(close) = self.icon_button(ICON_CLOSE, self.language.text("Close")) {
                 self.push(&mut head, close);
             }
             let mut children = vec![self.finish(&mut head)];
@@ -66,7 +66,7 @@ impl Ui<'_> {
                 if let Some(id) = icon_named("Shield") {
                     self.push(&mut label, self.icon(id));
                 }
-                self.push(&mut label, self.text(TEXT_SECTION, "Permissions", Tone::Plain));
+                self.push(&mut label, self.text(TEXT_SECTION, self.language.text("Permissions"), Tone::Plain));
                 let label = self.finish(&mut label);
                 self.push(&mut access, label);
                 for permission in &popup.permissions {
@@ -199,7 +199,7 @@ impl Ui<'_> {
                     self.push(&mut list, field);
                 }
                 if dropdown.options.is_empty() {
-                    self.push(&mut list, self.text(TEXT_SMALL, "Nothing matches what is typed.", Tone::Muted));
+                    self.push(&mut list, self.text(TEXT_SMALL, self.language.text("Nothing matches what is typed."), Tone::Muted));
                 }
             }
             for option in &dropdown.options {
@@ -215,7 +215,7 @@ impl Ui<'_> {
                 }
             }
             if dropdown.more > 0 {
-                let more = format!("{} more. Type to narrow them down.", dropdown.more);
+                let more = self.language.render("{0} more. Type to narrow them down.", &[&dropdown.more.to_string()]);
                 self.push(&mut list, self.text(TEXT_SMALL, &more, Tone::Muted));
             }
             self.finish(&mut list)

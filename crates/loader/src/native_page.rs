@@ -172,6 +172,7 @@ struct Cached {
     /// Built before the last change: drawn again from the files, but its controls still map clicks on what is on screen
     stale: bool,
     page: Page,
+    language: endcord_common::i18n::Language,
     catalog: Catalog,
 }
 
@@ -617,7 +618,7 @@ unsafe fn draw_page(out: usize, cx: usize) -> Option<usize> {
         }
         if cx != 0 && crate::settings::readable(cx, 8) { std::ptr::read_unaligned(cx as *const usize) } else { 0 }
     };
-    let page = current_page(index)?;
+    let (page, language) = current_page(index)?;
     if app != 0 {
         APP.store(app, Ordering::Relaxed);
         // Drawing happens with the App borrowed: a RefCell's flag, just before the App, reads -1 now.
@@ -629,14 +630,14 @@ unsafe fn draw_page(out: usize, cx: usize) -> Option<usize> {
             }
         }
     }
-    let ui = Ui { b: builders, next: 0, app, modal: None };
+    let ui = Ui { b: builders, next: 0, app, modal: None, language };
     // SAFETY: on the UI thread in a render, as the caller promised, and `out` is the view's element slot.
     unsafe { ui.page(&page, out as *mut u8) };
     Some(out)
 }
 
 /// The page for entry `index`, from the cache when it is fresh. None when the cache is busy.
-fn current_page(index: usize) -> Option<Page> {
+fn current_page(index: usize) -> Option<(Page, endcord_common::i18n::Language)> {
     let mut cache = take(&CACHE)?;
     let fresh = cache.as_ref().is_some_and(|cached| cached.entry == index && !cached.stale && cached.built.elapsed() < REFRESH);
     if !fresh {
@@ -644,11 +645,13 @@ fn current_page(index: usize) -> Option<Page> {
         // While the plugins are being synced their catalog is busy: the last one stands in
         let catalog = crate::running::plugin_catalog().or_else(|| cache.as_ref().map(|cached| cached.catalog.clone())).unwrap_or_default();
         let view = take(&VIEW)?.clone();
-        let mut page = page::build(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"), &view);
+        let config = endcord_common::Config::load(paths);
+        let mut page = page::build_with_config(paths, ENTRIES[index].page, &catalog, env!("CARGO_PKG_VERSION"), &view, &config);
         page.truncate_controls(MAX_CONTROLS);
-        *cache = Some(Cached { entry: index, built: Instant::now(), stale: false, page, catalog });
+        *cache = Some(Cached { entry: index, built: Instant::now(), stale: false, page, language: config.language, catalog });
     }
-    Some(cache.as_ref()?.page.clone())
+    let cached = cache.as_ref()?;
+    Some((cached.page.clone(), cached.language))
 }
 
 struct Ui<'b> {
@@ -658,6 +661,7 @@ struct Ui<'b> {
     app: usize,
     /// Open plugin-settings modal window (built in grid control order, mounted over the whole page)
     modal: Option<(Element, f32)>,
+    language: endcord_common::i18n::Language,
 }
 
 /// The action of control `control` on the open page, from the cache the page was drawn from

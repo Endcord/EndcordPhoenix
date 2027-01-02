@@ -146,18 +146,19 @@ impl Ui<'_> {
         unsafe {
             let mut column = self.column(SECTION_GAP);
             if !title.is_empty() {
+                let language = self.language;
                 let icon = match title {
-                    "General" => Some("Settings"),
-                    "Privacy" => Some("Shield"),
-                    "Files and plugins" => Some("PuzzlePiece"),
-                    "Developer" => Some("AngleBrackets"),
-                    "Troubleshooting" => Some("Bug"),
-                    "About" => Some("CircleInformation"),
-                    "Profile" => Some("Badge"),
-                    "Profile colors" => Some("PaintPalette"),
-                    "About me" => Some("Pencil"),
-                    "Decorations and effects" => Some("Sparkles"),
-                    "Popular" => Some("Star"),
+                    value if value == language.text("General") => Some("Settings"),
+                    value if value == language.text("Privacy") => Some("Shield"),
+                    value if value == language.text("Files and plugins") => Some("PuzzlePiece"),
+                    value if value == language.text("Developer") => Some("AngleBrackets"),
+                    value if value == language.text("Troubleshooting") => Some("Bug"),
+                    value if value == language.text("About") => Some("CircleInformation"),
+                    value if value == language.text("Profile") => Some("Badge"),
+                    value if value == language.text("Profile colors") => Some("PaintPalette"),
+                    value if value == language.text("About me") => Some("Pencil"),
+                    value if value == language.text("Decorations and effects") => Some("Sparkles"),
+                    value if value == language.text("Popular") => Some("Star"),
                     _ => None,
                 };
                 let mut label = self.row(8.0, true);
@@ -263,7 +264,7 @@ impl Ui<'_> {
                     let title = self.finish(&mut title);
                     self.push(&mut top, title);
                     if settings.is_some()
-                        && let Some(gear) = self.icon_button(ICON_SETTINGS, "Settings")
+                        && let Some(gear) = self.icon_button(ICON_SETTINGS, self.language.text("Settings"))
                     {
                         self.push(&mut top, gear);
                     }
@@ -363,7 +364,7 @@ impl Ui<'_> {
                     let field = self.fixed(COLOR_FIELD_WIDTH, field);
                     self.push(&mut top, field);
                     if clear.is_some()
-                        && let Some(cross) = self.icon_button(ICON_CLOSE, "Clear")
+                        && let Some(cross) = self.icon_button(ICON_CLOSE, self.language.text("Clear"))
                     {
                         self.push(&mut top, cross);
                     }
@@ -960,7 +961,7 @@ impl Ui<'_> {
             {
                 let dropper = self.icon(ICON_EYEDROPPER);
                 let dropping = picker.dropping;
-                if let Some(button) = self.clickable_with("Pick a colour from the screen", vec![dropper], false, |style| {
+                if let Some(button) = self.clickable_with(self.language.text("Pick a colour from the screen"), vec![dropper], false, |style| {
                     pad(style, 4.0);
                     for corner in 0..4 {
                         set(style, style::CORNER_RADII + corner * 8, pixels(6.0));
@@ -994,7 +995,7 @@ impl Ui<'_> {
             for (index, hue) in picker.hues.iter().enumerate() {
                 let end = picker.hues.get(index + 1).map_or(picker.hues[0].rgb, |next| next.rgb);
                 let (first, last, picked) = (index == 0, index + 1 == count, hue.picked);
-                let name = format!("Hue {}", index * 360 / count.max(1));
+                let name = self.language.render("Hue {0}", &[&(index * 360 / count.max(1)).to_string()]);
                 if let Some(cell) = self.clickable_with(&name, Vec::new(), false, |style| {
                     set(style, style::SIZE, pixels(slice));
                     set(style, style::SIZE + 8, pixels(14.0));
@@ -1048,13 +1049,16 @@ impl Ui<'_> {
                 let cell = self.finish(&mut cell);
                 self.push(&mut numbers, cell);
             }
-            if let Some(mode) = self.icon_button(ICON_ARROWS_UP_DOWN, "Switch between RGB, HSL and hex") {
+            if let Some(mode) = self.icon_button(ICON_ARROWS_UP_DOWN, self.language.text("Switch between RGB, HSL and hex")) {
                 self.push(&mut numbers, mode);
             }
             let numbers = self.finish(&mut numbers);
             self.push(&mut panel, numbers);
             if picker.dropping {
-                self.push(&mut panel, self.text(TEXT_SMALL, "Click anywhere in Discord to take its colour. Esc puts the eyedropper away.", Tone::Brand));
+                self.push(
+                    &mut panel,
+                    self.text(TEXT_SMALL, self.language.text("Click anywhere in Discord to take its colour. Esc puts the eyedropper away."), Tone::Brand),
+                );
             }
 
             let mut presets = self.row(6.0, false);
@@ -1148,7 +1152,7 @@ impl Ui<'_> {
                 self.push(&mut field, clickable);
             }
             if search.clear
-                && let Some(clear) = self.icon_button(ICON_CLOSE, "Clear search")
+                && let Some(clear) = self.icon_button(ICON_CLOSE, self.language.text("Clear search"))
             {
                 self.push(&mut field, clear);
             }

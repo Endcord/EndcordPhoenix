@@ -160,7 +160,7 @@ export interface PluginContext<S extends SettingsSchema = {}> {
     readonly platform: "windows" | "linux" | "macos" | "android" | "ios";
     /** This Endcord's version, like "0.1.0" */
     readonly endcordVersion: string;
-    /** The language Endcord's pages are in ("en" for now), read each time so a change shows at once */
+    /** The language Endcord's pages are in ("en", "tr", "ru", "es" or "fr"), read each time so a change shows at once */
     readonly language: string;
     readonly settings: SettingValues<S>;
     onSettingsChange(listener: (...change: SettingChange<S>) => void): Dispose;

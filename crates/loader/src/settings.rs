@@ -40,14 +40,14 @@ pub const NATIVE_VARIABLE: &str = "ENDCORD_NATIVE_PAGE";
 #[cfg(windows)]
 pub const CRASH_VARIABLE: &str = "ENDCORD_CRASH_PROBE";
 
-const HEADING: &str = "Endcord Settings";
+const HEADING: &str = "Endcord Phoenix";
 
 fn heading() -> &'static str {
     HEADING
 }
 
 pub(crate) fn label(index: usize) -> &'static str {
-    ENTRIES[index].label
+    PATHS.get().map(|paths| Config::load(paths).language).unwrap_or_default().sidebar(ENTRIES[index].label)
 }
 
 /// One sidebar row. `label` is also the page's title in the header bar, and `page` names a `common::page::build` page.

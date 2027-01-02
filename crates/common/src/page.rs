@@ -81,6 +81,7 @@ impl Filter {
 /// The page's drop-downs, so the view can say which one is open
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropdownId {
+    Language,
     /// Where the Endcord Settings group sits (Endcord page)
     Location,
     LogRetention,
@@ -262,6 +263,7 @@ pub enum Action {
     StartOnLogin,
     /// Start minimized when started with Windows
     StartMinimized,
+    Language(crate::i18n::Language),
     /// Where the Endcord Settings group sits in the sidebar
     Location(SettingsLocation),
     /// Open a drop-down, or close it
@@ -1125,10 +1127,17 @@ pub fn diagnostics(paths: &Paths) -> String {
 }
 
 /// What this start cost: finding Discord's code, and the plugins that are on
-fn start_cost(status: &Status) -> String {
+fn start_cost(status: &Status, lang: crate::i18n::Language) -> String {
     let scan = if status.from_cache { format!("{} ms, from the cache", status.scan_ms) } else { format!("{} ms", status.scan_ms) };
     let running: Vec<&PluginStatus> = status.plugins.iter().filter(|plugin| plugin.running).collect();
     let millis: u32 = running.iter().map(|plugin| plugin.millis).sum();
+    if lang != crate::i18n::Language::En {
+        let cache = if status.from_cache { lang.text(" (cached)") } else { "" };
+        return lang.render(
+            "Scan: {0} ms{1}. Plugins started: {2} in {3} ms.",
+            &[&status.scan_ms.to_string(), cache, &running.len().to_string(), &millis.to_string()],
+        );
+    }
     format!("This start: Discord's code found in {scan}; {} started in {millis} ms", plural(running.len(), "plugin", "plugins"))
 }
 
@@ -1138,13 +1147,13 @@ const SLOW_START_MS: u32 = 50;
 /// Snapshots listed on the Endcord page, newest first
 const SNAPSHOTS_SHOWN: usize = 5;
 
-fn ago(millis: u64) -> String {
+fn ago(millis: u64, lang: crate::i18n::Language) -> String {
     let minutes = now_millis().saturating_sub(millis) / 60_000;
     match minutes {
-        0 => "just now".into(),
-        1..=59 => format!("{minutes} min ago"),
-        60..=1439 => format!("{} h ago", minutes / 60),
-        _ => format!("{} days ago", minutes / 1440),
+        0 => lang.text("just now").into(),
+        1..=59 => lang.render("{0} min ago", &[&minutes.to_string()]),
+        60..=1439 => lang.render("{0} h ago", &[&(minutes / 60).to_string()]),
+        _ => lang.render("{0} days ago", &[&(minutes / 1440).to_string()]),
     }
 }
 
@@ -1399,7 +1408,7 @@ fn page_of(entry: &Value) -> Option<&str> {
 
 /// One setting as an item. A select with more than four choices becomes a drop-down when `index` is given, searchable
 /// past [`SEARCH_FROM`]. With `draft`, changes are held unsaved.
-fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, index: Option<u16>, draft: bool) -> Item {
+fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View, dropdown: Option<(u16, crate::i18n::Language)>, draft: bool) -> Item {
     let wrap = |action: Action| if draft { Action::Draft(Box::new(action)) } else { action };
     let title = setting.get("description").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned).unwrap_or_else(|| prettify(key));
     let note = setting.get("note").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1421,12 +1430,12 @@ fn setting_item(id: &str, key: &str, setting: &Value, value: &Value, view: &View
                     action: wrap(Action::Choice { plugin: id.into(), key: key.into(), value: choice }),
                 })
                 .collect();
-            match index {
-                Some(index) if buttons.len() > SEARCH_FROM => {
+            match dropdown {
+                Some((index, language)) if buttons.len() > SEARCH_FROM => {
                     let what = setting.get("noun").and_then(Value::as_str).unwrap_or("choices");
-                    Item::Dropdown { label: title, description: note, dropdown: browse(DropdownId::Setting(index), view, buttons, what) }
+                    Item::Dropdown { label: title, description: note, dropdown: browse(DropdownId::Setting(index), view, buttons, what, language) }
                 }
-                Some(index) if buttons.len() > 4 => {
+                Some((index, _)) if buttons.len() > 4 => {
                     let dropdown = pick_one(DropdownId::Setting(index), view, buttons);
                     Item::Dropdown { label: title, description: note, dropdown }
                 }
@@ -1593,7 +1602,7 @@ fn restart_names(catalog: &Catalog, view: &View) -> Vec<String> {
 }
 
 /// The Restart required card from Endcord's plugin page
-fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
+fn restart_block(catalog: &Catalog, view: &View, language: crate::i18n::Language) -> Option<Block> {
     let names = restart_names(catalog, view);
     if names.is_empty() {
         return None;
@@ -1601,7 +1610,7 @@ fn restart_block(catalog: &Catalog, view: &View) -> Option<Block> {
     let mut section = Section::new("");
     section.items.push(Item::Warning {
         title: "Restart required".into(),
-        text: format!("Restart Discord to apply changes to {}", names.join(", ")),
+        text: language.render("Restart Discord to apply changes to {0}", &[&names.join(", ")]),
         button: Button { label: "Restart".into(), action: Action::Relaunch { plain: false }, primary: true },
     });
     Some(Block::Section(section))
@@ -1670,20 +1679,21 @@ fn pick_one(id: DropdownId, view: &View, options: Vec<Button>) -> Dropdown {
 
 /// A pick-one drop-down with a search. Closed, it carries only the picked label. Open, it lists the first [`MAX_FOUND`]
 /// choices whose label holds every typed word, ignoring case. `what` names the choices in the placeholder.
-fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Dropdown {
+fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str, language: crate::i18n::Language) -> Dropdown {
     let open = view.dropdown == Some(id);
     let total = options.len();
     let text = options.iter().find(|option| option.primary).map(|option| option.label.clone()).unwrap_or_default();
     if !open {
         return Dropdown { id, text, placeholder: false, open, options: Vec::new(), searchable: true, search: None, more: 0 };
     }
-    let query = view.find.to_lowercase();
+    let query = searchable(&view.find, language);
     let words: Vec<&str> = query.split_whitespace().collect();
     let mut found: Vec<Button> = options
         .into_iter()
         .filter(|option| {
-            let label = searchable(&option.label);
-            words.iter().all(|word| label.contains(word))
+            let label = searchable(&option.label, language);
+            let localized = searchable(language.text(&option.label), language);
+            words.iter().all(|word| label.contains(word) || localized.contains(word))
         })
         .collect();
     let more = found.len().saturating_sub(MAX_FOUND);
@@ -1693,21 +1703,23 @@ fn browse(id: DropdownId, view: &View, options: Vec<Button>, what: &str) -> Drop
 }
 
 /// "A", "A and B", "A, B and C"
-fn listed(names: &[&str]) -> String {
+fn listed(names: &[&str], lang: crate::i18n::Language) -> String {
     match names {
         [] => String::new(),
         [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [rest @ .., last] => lang.render("{0} and {1}", &[&rest.join(", "), last]),
     }
 }
 
 /// The card for a start that runs with plugins off, after starts that ended early
-fn held_block(status: Option<&Status>) -> Option<Block> {
+fn held_block(status: Option<&Status>, lang: crate::i18n::Language) -> Option<Block> {
     let held = status?.held.as_ref()?;
-    let mut text = format!("Discord closed early {} times in a row, so plugins that are on stay off until a relaunch.", held.failed);
+    let mut text = lang.render("Discord closed early {0} times in a row, so plugins that are on stay off until a relaunch.", &[&held.failed.to_string()]);
     if !held.suspects.is_empty() {
         let names: Vec<&str> = held.suspects.iter().map(String::as_str).collect();
-        text.push_str(&format!(" Turned on since Discord last stayed up: {}.", listed(&names)));
+        text.push(' ');
+        let list = listed(&names, lang);
+        text.push_str(&lang.render("Turned on since Discord last stayed up: {0}.", &[&list]));
     }
     let mut section = Section::new("");
     section.items.push(Item::Warning {
@@ -1720,7 +1732,7 @@ fn held_block(status: Option<&Status>) -> Option<Block> {
 
 /// The crash guard's card: what it keeps off on this build, what comes back after a relaunch, or a crash in Endcord's
 /// own code
-fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
+fn guard_block(paths: &Paths, status: Option<&Status>, lang: crate::i18n::Language) -> Option<Block> {
     let status = status?;
     let fingerprint = &status.discord.fingerprint;
     let saved = guard::Guard::load(paths);
@@ -1729,7 +1741,7 @@ fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
             let names: Vec<&str> = status.tripped.iter().map(|tripped| tripped.name.as_str()).collect();
             Item::Warning {
                 title: "Turned off after a crash".into(),
-                text: format!("{} crashed Discord on this build", listed(&names)),
+                text: lang.render("{0} crashed Discord on this build", &[&listed(&names, lang)]),
                 button: Button { label: "Turn back on".into(), action: Action::TurnBackOn, primary: true },
             }
         } else {
@@ -1757,13 +1769,13 @@ fn guard_block(paths: &Paths, status: Option<&Status>) -> Option<Block> {
 const TROUBLE_ERRORS: u32 = 5;
 
 /// Plugins that didn't load or start, or keep failing, and what went wrong
-fn health_block(status: Option<&Status>) -> Option<Block> {
+fn health_block(status: Option<&Status>, lang: crate::i18n::Language) -> Option<Block> {
     let troubled: Vec<String> = status?
         .plugins
         .iter()
         .filter_map(|plugin| match &plugin.error {
-            Some(error) => Some(format!("{} didn't start ({})", plugin.name, error.trim_start_matches(&format!("{}: ", plugin.id)))),
-            None if plugin.errors >= TROUBLE_ERRORS => Some(format!("{} logged {} errors", plugin.name, plugin.errors)),
+            Some(error) => Some(lang.render("{0} didn't start ({1})", &[&plugin.name, error.trim_start_matches(&format!("{}: ", plugin.id))])),
+            None if plugin.errors >= TROUBLE_ERRORS => Some(lang.render("{0} logged {1} errors", &[&plugin.name, &plugin.errors.to_string()])),
             None => None,
         })
         .collect();
@@ -1772,15 +1784,15 @@ fn health_block(status: Option<&Status>) -> Option<Block> {
     }
     let mut section = Section::new("");
     section.items.push(Item::Warning {
-        title: if troubled.len() == 1 { "A plugin has trouble".into() } else { format!("{} plugins have trouble", troubled.len()) },
+        title: if troubled.len() == 1 { "A plugin has trouble".into() } else { lang.render("{0} plugins have trouble", &[&troubled.len().to_string()]) },
         text: troubled.join(". "),
         button: button("Open log", Action::Open(Place::Log)),
     });
     Some(Block::Section(section))
 }
 
-fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
-    let config = Config::load(paths);
+fn endcord(paths: &Paths, version: &str, view: &View, config: &Config) -> Page {
+    let lang = config.language;
     let status = Status::load(paths);
     let header = Header {
         title: NAME.into(),
@@ -1798,11 +1810,16 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     }
     #[cfg(not(windows))]
     general.switch(Action::StartOnLogin, "Start on login", "Opens Discord with Endcord when you sign in", config.start_on_login);
+    let languages = crate::i18n::Language::ALL
+        .into_iter()
+        .map(|language| Button { label: language.label().into(), action: Action::Language(language), primary: language == config.language })
+        .collect();
     let locations = SettingsLocation::ALL
         .iter()
         .map(|&location| Button { label: location.label().into(), action: Action::Location(location), primary: location == config.settings_location })
         .collect();
     general.dropdown("Position in the settings sidebar", "", pick_one(DropdownId::Location, view, locations));
+    general.dropdown("Language", "", pick_one(DropdownId::Language, view, languages));
     let mut files = Section::new("Files and plugins");
     files.button("Endcord folder", "Plugins, settings and logs", button("Open", Action::Open(Place::Home)));
     files.button("Plugins folder", "Add your own .js plugins here", button("Open", Action::Open(Place::Plugins)));
@@ -1860,26 +1877,29 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         let bytes: u64 = activity.iter().map(|entry| entry.bytes).sum();
         let plugins: std::collections::BTreeSet<&str> = activity.iter().map(|entry| entry.plugin.as_str()).collect();
         let hosts: std::collections::BTreeSet<&str> = activity.iter().map(|entry| entry.host.as_str()).collect();
-        privacy.note(format!(
-            "This session: {allowed} allowed, {blocked} blocked across {} and {} ({}). Only hosts and counts stay in memory, never URLs or content.",
-            plural(hosts.len(), "host", "hosts"),
-            plural(plugins.len(), "plugin", "plugins"),
-            crate::activity::format_bytes(bytes)
-        ));
+        if lang != crate::i18n::Language::En {
+            privacy.note(lang.render(
+                "Session: {0} allowed, {1} blocked. Hosts: {2}. Plugins: {3} ({4}). Only hosts and counts stay in memory, never URLs or content.",
+                &[&allowed.to_string(), &blocked.to_string(), &hosts.len().to_string(), &plugins.len().to_string(), &crate::activity::format_bytes(bytes)],
+            ));
+        } else {
+            privacy.note(format!(
+                "This session: {allowed} allowed, {blocked} blocked across {} and {} ({}). Only hosts and counts stay in memory, never URLs or content.",
+                plural(hosts.len(), "host", "hosts"),
+                plural(plugins.len(), "plugin", "plugins"),
+                crate::activity::format_bytes(bytes)
+            ));
+        }
         let mut shown = activity;
         shown.sort_by(|a, b| (b.allowed + b.blocked).cmp(&(a.allowed + a.blocked)).then_with(|| a.plugin.cmp(&b.plugin)).then_with(|| a.host.cmp(&b.host)));
         for entry in shown.iter().take(8) {
-            privacy.note(format!(
-                "{} -> {}: {} allowed, {} blocked, {}",
-                entry.plugin,
-                entry.host,
-                entry.allowed,
-                entry.blocked,
-                crate::activity::format_bytes(entry.bytes)
+            privacy.note(lang.render(
+                "{0} -> {1}: {2} allowed, {3} blocked, {4}",
+                &[&entry.plugin, &entry.host, &entry.allowed.to_string(), &entry.blocked.to_string(), &crate::activity::format_bytes(entry.bytes)],
             ));
         }
         if shown.len() > 8 {
-            privacy.note(format!("and {} more plugin-host pairs.", shown.len() - 8));
+            privacy.note(lang.render("and {0} more plugin-host pairs.", &[&(shown.len() - 8).to_string()]));
         }
         privacy.button("Clear network activity", "Forget these hosts and counts until Discord restarts.", button("Clear", Action::ClearNetworkActivity));
     }
@@ -1887,7 +1907,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     if let Some(purge) = &view.privacy_confirmation {
         privacy.note(match purge {
             Purge::Storage => "Permanently remove every plugin's local storage on restart, including cached profiles and logged messages. Settings remain.".into(),
-            Purge::PluginStorage(id) => format!("Permanently remove saved storage for {id} on restart. Other plugins and all settings remain."),
+            Purge::PluginStorage(id) => lang.render("Permanently remove saved storage for {0} on restart. Other plugins and all settings remain.", &[id]),
             Purge::Logs => "Permanently remove Endcord's current and rotated logs on restart. New logs will be created during the next session.".into(),
             Purge::LegacyBackups => "Permanently remove old installer backup folders on restart. The current installation and update rollback are kept.".into(),
             Purge::All => "Permanently remove Endcord settings, plugins, storage, snapshots, logs, caches and old backups on restart. Discord and Endcord binaries stay installed.".into(),
@@ -1905,10 +1925,10 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
                 privacy.note("Saved plugin storage (file size and last write, not contents). Enabled plugins may create new storage after restart.");
                 for plugin in plugins {
                     let bytes = crate::activity::format_bytes(plugin.bytes);
-                    let modified = plugin.modified_at.map(ago).unwrap_or_else(|| "unknown".into());
+                    let modified = plugin.modified_at.map(|at| ago(at, lang)).unwrap_or_else(|| lang.text("unknown").into());
                     privacy.button(
                         plugin.id.clone(),
-                        format!("{bytes}, last written {modified}"),
+                        lang.render("{0}, last written {1}", &[&bytes, &modified]),
                         button("Clear", Action::PrivacyRequest(Purge::PluginStorage(plugin.id))),
                     );
                 }
@@ -1947,7 +1967,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
             if let Ok(meta) = fs::symlink_metadata(path)
                 && meta.is_file()
             {
-                developer.note(format!("{label}: {}", crate::activity::format_bytes(meta.len())));
+                developer.note(format!("{}: {}", lang.text(label), crate::activity::format_bytes(meta.len())));
             }
         }
     }
@@ -1967,7 +1987,7 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         );
     }
     if let Some(status) = status.as_ref().filter(|status| status.state == "running") {
-        developer.note(start_cost(status));
+        developer.note(start_cost(status, lang));
     }
 
     let mut trouble = Section::new("Troubleshooting");
@@ -1982,8 +2002,12 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
         };
         let on = plural(snapshot.plugins_on(), "plugin", "plugins");
         trouble.button(
-            format!("{kind}, {}", ago(snapshot.at)),
-            format!("{on} on (settings unchanged)"),
+            format!("{}, {}", lang.text(kind), ago(snapshot.at, lang)),
+            if lang == crate::i18n::Language::En {
+                format!("{on} on (settings unchanged)")
+            } else {
+                lang.render("Enabled plugins: {0} (settings unchanged)", &[&snapshot.plugins_on().to_string()])
+            },
             button("Restore", Action::RestoreSnapshot(snapshot.at)),
         );
     }
@@ -1993,15 +2017,15 @@ fn endcord(paths: &Paths, version: &str, view: &View) -> Page {
     about.button("Source code", "", button("GitHub", Action::Open(Place::Source)));
     if let Some(fingerprint) = status.as_ref().map(|status| status.discord.fingerprint.as_str()).filter(|fingerprint| !fingerprint.is_empty()) {
         if crate::TESTED_BUILDS.contains(&fingerprint) {
-            about.note(format!("Discord build {fingerprint}, tested with this Endcord"));
+            about.note(lang.render("Discord build {0}, tested with this Endcord", &[fingerprint]));
         } else {
             about.note(format!("Discord build {fingerprint} is newer than this Endcord was tested on. endcord-check lists what works on it."));
         }
     }
 
-    let mut blocks: Vec<Block> = held_block(status.as_ref()).into_iter().collect();
-    blocks.extend(guard_block(paths, status.as_ref()));
-    blocks.extend(health_block(status.as_ref()));
+    let mut blocks: Vec<Block> = held_block(status.as_ref(), lang).into_iter().collect();
+    blocks.extend(guard_block(paths, status.as_ref(), lang));
+    blocks.extend(health_block(status.as_ref(), lang));
     blocks.extend([
         Block::Section(general),
         Block::Section(privacy),
@@ -2020,8 +2044,8 @@ fn initials(name: &str) -> String {
 
 /// Whether every word of the query is found in a plugin's name, initials, id, description or tags, or, from three
 /// letters on, its settings' descriptions. Ignores case.
-fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool {
-    let query = query.trim().to_lowercase();
+fn matches_localized(language: crate::i18n::Language, query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool {
+    let query = searchable(query.trim(), language);
     if query.is_empty() {
         return true;
     }
@@ -2029,19 +2053,25 @@ fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool
     if query == id.replace('-', "") {
         return true;
     }
-    let mut text = format!("{} {} {}", name.to_lowercase(), id, initials(name));
+    let mut text = format!("{} {} {}", searchable(name, language), id, initials(name));
     if let Some(meta) = meta {
         text.push(' ');
-        text.push_str(&searchable(&meta.description));
+        text.push_str(&searchable(&meta.description, language));
+        text.push(' ');
+        text.push_str(&searchable(language.text(&meta.description), language));
         for tag in &meta.tags {
             text.push(' ');
-            text.push_str(&searchable(tag));
+            text.push_str(&searchable(tag, language));
+            text.push(' ');
+            text.push_str(&searchable(language.text(tag), language));
         }
         if query.chars().count() >= 3 {
             for setting in meta.settings.as_object().into_iter().flat_map(|settings| settings.values()) {
                 if let Some(description) = setting.get("description").and_then(Value::as_str) {
                     text.push(' ');
-                    text.push_str(&searchable(description));
+                    text.push_str(&searchable(description, language));
+                    text.push(' ');
+                    text.push_str(&searchable(language.text(description), language));
                 }
             }
         }
@@ -2053,9 +2083,8 @@ fn matches(query: &str, id: &str, name: &str, meta: Option<&PluginMeta>) -> bool
 const MARKS: [&str; 2] = ["popular", "new"];
 
 /// Plugin cards two to a row, popular first, then by name, so toggling a plugin doesn't move it
-fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
-    let rows = tab::plugin_rows(paths);
-    let config = Config::load(paths);
+fn plugins(paths: &Paths, catalog: &Catalog, view: &View, config: &Config) -> Page {
+    let rows = tab::plugin_rows_with_config(paths, config);
     let has_tag = |id: &str, tag: &str| catalog.get(id).is_some_and(|meta| meta.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
     let name_of =
         |row: &tab::PluginRow| catalog.get(&row.id).map(|meta| meta.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| prettify(&row.id));
@@ -2097,7 +2126,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
     tags.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let tag_filter = Dropdown {
         id: DropdownId::Tags,
-        text: if view.tags.is_empty() { "Filter by tags".into() } else { view.tags.join(", ") },
+        text: if view.tags.is_empty() { "Filter by tags".into() } else { view.tags.iter().map(|tag| config.language.text(tag)).collect::<Vec<_>>().join(", ") },
         placeholder: view.tags.is_empty(),
         open: view.dropdown == Some(DropdownId::Tags),
         options: tags
@@ -2126,7 +2155,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         })
         .filter(|row| view.tags.iter().all(|tag| has_tag(&row.id, tag)))
         .map(|row| (has_tag(&row.id, "popular"), name_of(row), row))
-        .filter(|(_, name, row)| matches(&view.query, &row.id, name, catalog.get(&row.id)))
+        .filter(|(_, name, row)| matches_localized(config.language, &view.query, &row.id, name, catalog.get(&row.id)))
         .collect();
     listed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
 
@@ -2154,7 +2183,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             _ => None,
         });
         if warning.is_some() {
-            tags.push(line("Account risk", Tone::Warning));
+            tags.push(line(if matches!(row.id.as_str(), "fake-mute" | "fake-nitro") { "Account risk" } else { "Notice" }, Tone::Warning));
         }
         if popular {
             tags.push(line("Popular", Tone::Muted));
@@ -2191,7 +2220,7 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             let conflicts: Vec<String> =
                 conflicts_of(catalog, &row.id).iter().map(|other| catalog.get(other).map_or_else(|| prettify(other), |meta| meta.name.clone())).collect();
             if !conflicts.is_empty() {
-                options.note(format!("Doesn't combine with {}. Turning it on turns that off.", conflicts.join(", ")));
+                options.note(config.language.render("Doesn't combine with {0}. Turning it on turns that off.", &[&conflicts.join(", ")]));
             }
             popup = Some(Box::new(Popup {
                 card: index,
@@ -2214,20 +2243,21 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
                 items: options.items,
             }));
         }
-        let mut description = meta.map(|meta| meta.description.clone()).unwrap_or_default();
+        let mut description = meta.map(|meta| config.language.text(&meta.description).to_owned()).unwrap_or_default();
         if let Some(hash) = row.approval_hash.as_ref()
             && !row.enabled
         {
-            description = format!("Review the plugin file and its permissions before enabling. Turning it on approves this SHA-256: {hash}");
+            description =
+                format!("{} {hash}", config.language.text("Review the plugin file and its permissions before enabling. Turning it on approves this SHA-256:"));
         }
         if permission_pending {
-            description = format!("Not running until you review permissions in its settings. {description}");
+            description = format!("{} {description}", config.language.text("Not running until you review permissions in its settings."));
         }
         if let Some(reason) = platform_reason {
             description = reason.to_owned();
         }
         if let Some(warning) = warning {
-            description = format!("{warning} {description}");
+            description = format!("{} {description}", config.language.text(warning));
         }
         cards.push(Card::Plugin {
             action: row
@@ -2249,18 +2279,18 @@ fn plugins(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         empty.note(if query.is_empty() {
             "No plugins match these filters. Try removing a tag or selecting Show all.".to_owned()
         } else {
-            format!("No plugins match \"{query}\". Try another name or change the filters.")
+            config.language.text("No plugins match \"{query}\". Try another name or change the filters.").replace("{query}", query)
         });
         Block::Section(empty)
     } else {
         let title = if !view.query.trim().is_empty() || view.filter != Filter::All || !view.tags.is_empty() {
-            plural(cards.len(), "result", "results")
+            config.language.results(cards.len())
         } else {
             String::new()
         };
         Block::Grid(Grid { title, columns: 2, cards, popup })
     };
-    let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
+    let mut blocks: Vec<Block> = restart_block(catalog, view, config.language).into_iter().collect();
     blocks.push(search);
     blocks.push(block);
     Page { header, blocks }
@@ -2272,9 +2302,10 @@ pub const PROFILE_PLUGIN: &str = "custom-profile";
 /// CustomProfile's `page: "profile"` settings, grouped by section in declared order, with its page buttons in the
 /// header. Changes are held unsaved until Save, like Endcord's Custom Profile window, and apply without a restart. A
 /// Save card at the bottom saves too, and Reset loads the defaults to be saved the same way.
-fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
+fn profile(paths: &Paths, catalog: &Catalog, view: &View, config: &Config) -> Page {
+    let language = config.language;
     let meta = catalog.get(PROFILE_PLUGIN);
-    let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
+    let enabled = tab::plugin_rows_with_config(paths, config).iter().any(|row| row.id == PROFILE_PLUGIN && row.enabled);
     let unsaved = view.has_unsaved(PROFILE_PLUGIN);
     let status = if unsaved {
         Some(line("Unsaved changes", Tone::Warning))
@@ -2317,7 +2348,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
         meta.settings.as_object().into_iter().flatten().filter(|(_, setting)| page_of(setting) == Some("profile")).map(|(key, _)| key.clone()).collect();
     header.buttons.push(button("Reset", Action::Draft(Box::new(Action::Reset { plugin: PROFILE_PLUGIN.into(), keys }))));
 
-    let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
+    let mut blocks: Vec<Block> = restart_block(catalog, view, language).into_iter().collect();
     if !enabled {
         let mut off = Section::new("");
         off.switch(Action::Plugin(PROFILE_PLUGIN.into()), "CustomProfile", "Turn on to show this profile", false);
@@ -2342,7 +2373,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
             sections.push(Section::new(title));
         }
         let value = values.get(key).cloned().unwrap_or(Value::Null);
-        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok(), true);
+        let item = setting_item(PROFILE_PLUGIN, key, setting, &value, view, u16::try_from(index).ok().map(|index| (index, language)), true);
         if let Some(section) = sections.last_mut() {
             section.items.push(item);
         }
@@ -2359,6 +2390,7 @@ fn profile(paths: &Paths, catalog: &Catalog, view: &View) -> Page {
 /// Declarative plugin pages use the same verified native section, input, button and dropdown builders as Custom Profile.
 /// The plugin's own page names are never routes into Discord's sidebar or another plugin.
 struct LayoutRender<'a> {
+    language: crate::i18n::Language,
     id: &'a str,
     meta: &'a PluginMeta,
     view: &'a View,
@@ -2421,12 +2453,12 @@ impl LayoutRender<'_> {
                 Node::List { items, ordered } => {
                     for (index, text) in items.iter().enumerate() {
                         let marker = if *ordered { format!("{}.", index + 1) } else { "•".to_owned() };
-                        section.items.push(Item::Static { line: line(format!("{marker} {text}"), Tone::Plain), strong: false });
+                        section.items.push(Item::Static { line: line(format!("{marker} {}", self.language.text(text)), Tone::Plain), strong: false });
                     }
                     continue;
                 }
                 Node::KeyValue { rows } => {
-                    section.items.extend(rows.iter().map(|row| Item::KeyValue { key: row.key.clone(), value: row.value.clone() }));
+                    section.items.extend(rows.iter().map(|row| Item::KeyValue { key: row.key.clone(), value: self.language.text(&row.value).to_owned() }));
                     continue;
                 }
                 Node::Card { title, nodes } => {
@@ -2441,7 +2473,7 @@ impl LayoutRender<'_> {
                         continue;
                     };
                     let value = self.value(key, setting);
-                    setting_item(self.id, key, setting, &value, self.view, u16::try_from(index).ok(), true)
+                    setting_item(self.id, key, setting, &value, self.view, u16::try_from(index).ok().map(|index| (index, self.language)), true)
                 }
                 Node::Stepper { key, step } => {
                     let Some(setting) = self.meta.settings.get(key) else { continue };
@@ -2476,7 +2508,8 @@ impl LayoutRender<'_> {
     }
 }
 
-fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &str) -> Page {
+fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &str, config: &Config) -> Page {
+    let language = config.language;
     let unsaved = view.has_unsaved(id) || view.editing.as_ref().is_some_and(|editing| editing.plugin == id && editing.draft && editing.from != view.draft);
     let mut header = Header {
         title: prettify(id),
@@ -2506,7 +2539,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     if let Some(custom) = custom {
         header.subtitle = custom.title.clone();
     }
-    let enabled = tab::plugin_rows(paths).iter().any(|row| row.id == id && row.enabled);
+    let enabled = tab::plugin_rows_with_config(paths, config).iter().any(|row| row.id == id && row.enabled);
     header.status = if unsaved {
         Some(line("Unsaved changes", Tone::Warning))
     } else if !enabled {
@@ -2554,7 +2587,7 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     let values = setting_values(paths, id, &meta.settings);
     let mut sections: Vec<Section> = Vec::new();
     if let Some(custom) = custom {
-        let mut renderer = LayoutRender { id, meta, view, values: &values, pages: &pages, page, enabled, unsaved, sections: Vec::new() };
+        let mut renderer = LayoutRender { language, id, meta, view, values: &values, pages: &pages, page, enabled, unsaved, sections: Vec::new() };
         let mut section = Section::new("");
         renderer.nodes(&custom.nodes, &mut section);
         renderer.flush(&mut section);
@@ -2574,10 +2607,10 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
                 Some(value) => value.clone(),
                 None => values.get(key).cloned().unwrap_or(Value::Null),
             };
-            sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok(), true));
+            sections[group].items.push(setting_item(id, key, setting, &value, view, u16::try_from(index).ok().map(|index| (index, language)), true));
         }
     }
-    let mut blocks: Vec<Block> = restart_block(catalog, view).into_iter().collect();
+    let mut blocks: Vec<Block> = restart_block(catalog, view, language).into_iter().collect();
     blocks.extend(sections.into_iter().map(Block::Section));
     if unsaved {
         let mut section = Section::new("");
@@ -2587,16 +2620,15 @@ fn plugin_page(paths: &Paths, catalog: &Catalog, view: &View, id: &str, page: &s
     Page { header, blocks }
 }
 
-fn updater(paths: &Paths, version: &str) -> Page {
-    let config = Config::load(paths);
+fn updater(paths: &Paths, version: &str, config: &Config) -> Page {
     let check = update::load_check(paths);
     let status = match &check {
         // A check from before this version was installed may still say available, so compare versions
         Some(check) if check.available && check.latest.as_deref().is_some_and(|latest| update::is_newer(latest, version)) => {
-            line(format!("{} is ready to install", check.latest.clone().unwrap_or_default()), Tone::Brand)
+            line(config.language.render("{0} is ready to install", &[check.latest.as_deref().unwrap_or_default()]), Tone::Brand)
         }
-        Some(check) if check.problem.is_some() => line(format!("Failed {}", ago(check.checked_at)), Tone::Bad),
-        Some(check) => line(format!("Up to date · checked {}", ago(check.checked_at)), Tone::Good),
+        Some(check) if check.problem.is_some() => line(config.language.render("Failed {0}", &[&ago(check.checked_at, config.language)]), Tone::Bad),
+        Some(check) => line(config.language.render("Up to date · checked {0}", &[&ago(check.checked_at, config.language)]), Tone::Good),
         None => line("Not checked yet", Tone::Muted),
     };
     let header = Header {
@@ -2617,24 +2649,28 @@ fn updater(paths: &Paths, version: &str) -> Page {
         updates.note(problem);
     }
     if let Some(staged) = update::staged(paths).filter(|staged| update::is_newer(&staged.version, version)) {
-        updates.note(format!("v{} installs when Discord restarts", staged.version));
+        updates.note(config.language.render("v{0} installs when Discord restarts", &[&staged.version]));
     }
     if let Some(skipped) = &config.skip_version {
-        updates
-            .note(format!("v{} is skipped since you went back from it. Newer releases install as usual once updates are on.", skipped.trim_start_matches('v')));
+        updates.note(
+            config.language.render(
+                "v{0} is skipped since you went back from it. Newer releases install as usual once updates are on.",
+                &[skipped.trim_start_matches('v')],
+            ),
+        );
     }
     if let Some(previous) = update::previous(paths) {
         updates.button(
-            format!("Go back to v{}", previous.version),
+            config.language.render("Go back to v{0}", &[&previous.version]),
             "If this version broke something. Discord restarts on it.",
             button("Go back", Action::RollBack),
         );
     }
-    Page { header, blocks: vec![Block::Section(updates), Block::Section(safety(paths, version))] }
+    Page { header, blocks: vec![Block::Section(updates), Block::Section(safety(paths, version, config.language))] }
 }
 
 /// What protects updates, each from a check that ran. None reads as passed before it has (Electron Endcord's ADR 0005).
-fn safety(paths: &Paths, version: &str) -> Section {
+fn safety(paths: &Paths, version: &str, lang: crate::i18n::Language) -> Section {
     let mut section = Section::new("Safety");
     section.note(if update::SIGNING_KEYS.is_empty() {
         "Signature: waiting. No release key is set up yet, so updates are checked against the release's SHA256SUMS only".to_owned()
@@ -2643,18 +2679,18 @@ fn safety(paths: &Paths, version: &str) -> Section {
     });
     section.note(match update::integrity(paths).filter(|integrity| integrity.version.trim_start_matches('v') == version.trim_start_matches('v')) {
         Some(integrity) => match integrity.changed {
-            None => format!("Installed files: checked, they match the v{} release ({})", version.trim_start_matches('v'), ago(integrity.checked_at)),
-            Some(file) => format!("Installed files: failed. {file} changed after the update put it in. Reinstall Endcord"),
+            None => {
+                lang.render("Installed files: checked, they match the v{0} release ({1})", &[version.trim_start_matches('v'), &ago(integrity.checked_at, lang)])
+            }
+            Some(file) => lang.render("Installed files: failed. {0} changed after the update put it in. Reinstall Endcord", &[&file]),
         },
         None => "Installed files: waiting. They're checked from the first update on".to_owned(),
     });
     section.note(match update::previous(paths) {
-        Some(previous) => {
-            format!(
-                "Going back: v{} is kept for the button above, and comes back on its own if an update keeps closing early",
-                previous.version.trim_start_matches('v')
-            )
-        }
+        Some(previous) => lang.render(
+            "Going back: v{0} is kept for the button above, and comes back on its own if an update keeps closing early",
+            &[previous.version.trim_start_matches('v')],
+        ),
         None => "Going back: waiting. The first update keeps the version it replaces".to_owned(),
     });
     section
@@ -2662,18 +2698,28 @@ fn safety(paths: &Paths, version: &str) -> Section {
 
 /// The page for `page`: `overview`, `plugins`, `profile` or `updates`
 pub fn build(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View) -> Page {
-    match page {
-        "plugins" => match view.plugin_page.as_ref() {
-            Some((id, page)) => plugin_page(paths, catalog, view, id, page),
-            None => plugins(paths, catalog, view),
-        },
-        "updates" => updater(paths, version),
-        "profile" => profile(paths, catalog, view),
-        _ => endcord(paths, version, view),
-    }
+    build_with_config(paths, page, catalog, version, view, &Config::load(paths))
 }
 
-fn searchable(text: &str) -> String {
+pub fn build_with_config(paths: &Paths, page: &str, catalog: &Catalog, version: &str, view: &View, config: &Config) -> Page {
+    let language = config.language;
+    let mut result = match page {
+        "plugins" => match view.plugin_page.as_ref() {
+            Some((id, page)) => plugin_page(paths, catalog, view, id, page, config),
+            None => plugins(paths, catalog, view, config),
+        },
+        "updates" => updater(paths, version, config),
+        "profile" => profile(paths, catalog, view, config),
+        _ => endcord(paths, version, view, config),
+    };
+    language.translate(&mut result);
+    result
+}
+
+fn searchable(text: &str, language: crate::i18n::Language) -> String {
+    if language == crate::i18n::Language::Tr {
+        return text.to_lowercase().replace('\u{307}', "").replace('ı', "i");
+    }
     text.to_lowercase()
 }
 
@@ -2856,6 +2902,12 @@ fn act_inner(paths: &Paths, action: &Action, on: bool, view: &mut View) -> io::R
         Action::AutoUpdate => config_change(&|config| config.auto_update = on).map(|()| None),
         Action::Prereleases => config_change(&|config| config.prerelease_updates = on).map(|()| None),
         Action::StartOnLogin => config_change(&|config| config.start_on_login = on).map(|()| Some(Effect::Login)),
+        Action::Language(language) => {
+            if on {
+                config_change(&|config| config.language = *language)?;
+            }
+            Ok(None)
+        }
         Action::StartMinimized => config_change(&|config| config.start_minimized = on).map(|()| Some(Effect::Login)),
         Action::DebugLog => config_change(&|config| config.debug_log = on).map(|()| None),
         Action::LogRetention(retention) if on => config_change(&|config| config.log_retention = *retention).map(|()| None),
@@ -3340,6 +3392,33 @@ mod tests {
         Paths::at(root)
     }
 
+    #[test]
+    fn language_selector_roundtrip() {
+        let paths = scratch("language");
+        let mut view = View::default();
+        for (index, label) in ["English (English)", "Türkçe (Turkish)", "Русский (Russian)", "Español (Spanish)", "Français (French)"].iter().enumerate()
+        {
+            let current = build(&paths, "endcord", &Catalog::new(), "1", &view);
+            let selector = current.dropdowns().into_iter().find(|d| d.options.iter().any(|b| b.label == *label)).expect("language selector");
+            act(&paths, &selector.options[index].action, true, &mut view).unwrap();
+            let changed = build(&paths, "endcord", &Catalog::new(), "1", &View::default());
+            assert_eq!(changed.dropdown(selector.id).unwrap().text, *label);
+            let Block::Section(section) = &changed.blocks[0] else { panic!() };
+            assert_eq!(section.title, ["General", "Genel", "Основные", "General", "Général"][index]);
+        }
+        fs::remove_dir_all(paths.root).unwrap();
+    }
+
+    #[test]
+    fn localized_search_keeps_the_english_description() {
+        let catalog = silent_typing();
+        let mut meta = catalog.get("silent-typing").unwrap().clone();
+        meta.description = "Hide that you are typing".into();
+        for query in ["печатаете", "typing"] {
+            assert!(matches_localized(crate::i18n::Language::Ru, query, "example", "Example", Some(&meta)));
+        }
+    }
+
     fn silent_typing() -> Catalog {
         let mut catalog = Catalog::new();
         catalog.insert(
@@ -3785,8 +3864,8 @@ mod tests {
         meta.settings = json!({"limit":{"type":"number","description":"Limit","default":1.5,"min":0,"max":4,"page":"home"}});
         meta.actions = json!({"apply":{"label":"Apply","page":"home","saves":true},"peek":{"label":"Peek","page":"home"}});
         meta.ui = json!({"pages":[{"id":"home","title":"Home","nodes":[
-            {"type":"list","items":["First","Second"],"ordered":true},
-            {"type":"key-value","rows":[{"key":"Scope","value":"Local"}]},
+            {"type":"list","items":["First","Second","Profile"],"ordered":true},
+            {"type":"key-value","rows":[{"key":"Scope","value":"Profile"}]},
             {"type":"notice","text":"Ready","style":"success"},
             {"type":"card","title":"Tools","nodes":[
                 {"type":"stepper","key":"limit","step":2},
@@ -3800,8 +3879,12 @@ mod tests {
         let items: Vec<_> = current.items().collect();
         assert!(matches!(items[0], Item::Static { line, .. } if line.text == "1. First"));
         assert!(matches!(items[1], Item::Static { line, .. } if line.text == "2. Second"));
-        assert!(matches!(items[2], Item::KeyValue { key, value } if key == "Scope" && value == "Local"));
-        assert!(matches!(items[3], Item::Static { line, .. } if line.text == "Ready" && line.tone == Tone::Good));
+        assert!(matches!(items[3], Item::KeyValue { key, value } if key == "Scope" && value == "Profile"));
+        let localized = build_with_config(&paths, "plugins", &catalog, "0.1.0", &view, &Config { language: crate::i18n::Language::Ru, ..Config::default() });
+        let translated: Vec<_> = localized.items().collect();
+        assert!(matches!(translated[2], Item::Static { line, .. } if line.text == "3. Профиль"));
+        assert!(matches!(translated[3], Item::KeyValue { value, .. } if value == "Профиль"));
+        assert!(matches!(items[4], Item::Static { line, .. } if line.text == "Ready" && line.tone == Tone::Good));
         assert_eq!(current.buttons().iter().filter(|button| button.label == "Apply").count(), 1);
         let click = |page: &Page, label: &str| page.buttons().into_iter().find(|button| button.label == label).unwrap().action.clone();
         let plus = click(&current, "+2");
@@ -4077,6 +4160,10 @@ mod tests {
         assert_eq!(header, None, "the card explains the hooks it held back");
         assert_eq!(title, "Turned off after a crash");
         assert_eq!(text, "Settings page and Message hooks crashed Discord on this build");
+        let localized = guard_block(&paths, Some(&status), crate::i18n::Language::Ru).unwrap();
+        assert!(
+            matches!(localized, Block::Section(section) if matches!(&section.items[0], Item::Warning { text, .. } if text == "Сбой Discord в этой сборке вызвали: Settings page и Message hooks"))
+        );
         assert_eq!((button.label.as_str(), button.action), ("Turn back on", Action::TurnBackOn));
 
         assert_eq!(act(&paths, &Action::TurnBackOn, true, &mut View::default()).unwrap(), None);
@@ -4206,6 +4293,28 @@ mod tests {
         let popup = grid.popup.as_ref().expect("its settings are open");
         assert_eq!(popup.warning, Some(warning));
         assert!(matches!(&grid.cards[popup.card], Card::Plugin { settings: Some(_), .. }));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn localized_update_details_preserve_versions_and_paths() {
+        let paths = scratch("localized-update-details");
+        let install = paths.root.join("install");
+        fs::create_dir_all(&install).unwrap();
+        fs::write(install.join(crate::LOADER_FILE), b"old").unwrap();
+        let mut config = Config::load(&paths);
+        config.language = crate::i18n::Language::Ru;
+        let files = [(crate::LOADER_FILE.into(), b"new".to_vec())];
+        update::stage(&paths, &files, "0.2.0", 1).unwrap();
+        let build_at = |version| build_with_config(&paths, "updates", &Catalog::new(), version, &View::default(), &config);
+        assert!(build_at("0.1.0").notes().any(|note| note == "Версия 0.2.0 установится при перезапуске Discord"));
+        update::apply_staged(&paths, &install, "0.1.0").unwrap();
+        let page = build_at("0.2.0");
+        assert!(page.notes().any(|note| note.starts_with("Версия 0.1.0 сохранена для отката.")));
+        assert!(
+            page.items()
+                .any(|item| matches!(item, Item::Button { label, button, .. } if label == "Вернуться к версии 0.1.0" && button.action == Action::RollBack))
+        );
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -4400,7 +4509,7 @@ mod tests {
 
     #[test]
     fn the_search_box_narrows_the_plugins() {
-        assert!(matches("CustomProfile", "custom-profile", "Custom Profile", None));
+        assert!(matches_localized(crate::i18n::Language::En, "CustomProfile", "custom-profile", "Custom Profile", None));
         let paths = scratch("search");
         let catalog = silent_typing();
         let mut view = View::default();
@@ -4847,6 +4956,10 @@ mod tests {
         let status = |version: &str| build(&paths, "updates", &Catalog::new(), version, &View::default()).header.status.unwrap();
         assert_eq!(status("0.1.0").text, "0.2.0 is ready to install");
         assert!(status("0.2.0").text.starts_with("Up to date"), "installed since the check: {:?}", status("0.2.0"));
+        let mut config = Config::load(&paths);
+        config.language = crate::i18n::Language::Ru;
+        config.save(&paths).unwrap();
+        assert_eq!(status("0.1.0").text, "Версия 0.2.0 готова к установке");
         _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -4865,10 +4978,49 @@ mod tests {
     }
 
     #[test]
+    fn dropdown_search_matches_source_and_translation() {
+        let id = DropdownId::Setting(0);
+        let options = vec![button("None", Action::CheckUpdates), button("Other", Action::CheckUpdates)];
+        for query in ["нет", "NONE", "нет none"] {
+            let view = View { dropdown: Some(id), find: query.into(), ..View::default() };
+            let menu = browse(id, &view, options.clone(), "choices", crate::i18n::Language::Ru);
+            assert_eq!(menu.options.len(), 1, "{query}");
+            assert_eq!(menu.options[0].label, "None");
+        }
+    }
+
+    #[test]
+    fn localized_dynamic_messages() {
+        let paths = scratch("localized-messages");
+        let mut config = Config::load(&paths);
+        config.language = crate::i18n::Language::Ru;
+        config.save(&paths).unwrap();
+        Status { held: Some(Held { failed: 3, suspects: vec!["Alpha".into(), "Beta".into()] }), ..Status::default() }.save(&paths).unwrap();
+        let view = View { privacy_confirmation: Some(crate::privacy_data::Purge::PluginStorage("alpha".into())), ..View::default() };
+        let page = build(&paths, "overview", &Catalog::new(), "0.1.0", &view);
+        assert!(
+            page.items().any(|item| matches!(item, Item::Warning { text, .. } if text.starts_with("Discord закрывался 3") && text.contains("Alpha и Beta")))
+        );
+        assert!(page.notes().any(|note| note.contains("данные плагина alpha")));
+        _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn turkish_search_matches_dotted_and_dotless_i() {
+        let lang = crate::i18n::Language::Tr;
+        let meta = PluginMeta { settings: json!({"plate":{"description":"Nameplate"}}), ..PluginMeta::default() };
+        assert!(matches_localized(lang, "isim", "example", "Example", Some(&meta)));
+        let id = DropdownId::Setting(0);
+        let view = View { dropdown: Some(id), find: "ISIM".into(), ..View::default() };
+        let menu = browse(id, &view, vec![button("Nameplate", Action::CheckUpdates)], "choices", lang);
+        assert_eq!(menu.options.len(), 1);
+    }
+
+    #[test]
     fn ids_read_well() {
         assert_eq!(prettify("message-logger"), "Message Logger");
         assert_eq!(prettify("show_all"), "Show All");
-        assert_eq!(listed(&["Pets"]), "Pets");
-        assert_eq!(listed(&["Pets", "Pictures", "Typing indicator"]), "Pets, Pictures and Typing indicator");
+        assert_eq!(listed(&["Pets"], crate::i18n::Language::En), "Pets");
+        assert_eq!(listed(&["Pets", "Pictures", "Typing indicator"], crate::i18n::Language::En), "Pets, Pictures and Typing indicator");
     }
 }
